@@ -1,0 +1,48 @@
+# Namespaces et comptes de service des runners de Raton.
+#
+#   raton-runners      gestionnaires des deux runners (une installation du chart chacun)
+#   raton-preparation  jobs de préparation : réseau limité à JFrog
+#   raton-analyse      jobs d'analyse : réseau limité à GitLab
+#
+# Pod Security Standards : niveau restricted en avertissement et en audit. Le passer en
+# application (enforce) une fois vérifié que les pods des jobs s'y conforment, profil
+# seccomp compris.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: raton-runners
+  labels:
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: raton-preparation
+  labels:
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: raton-analyse
+  labels:
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+# Compte de service des pods des jobs : aucun Role ne lui est lié, et son jeton n'est pas monté.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: raton-job
+  namespace: raton-preparation
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: raton-job
+  namespace: raton-analyse
+automountServiceAccountToken: false

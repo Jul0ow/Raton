@@ -153,14 +153,14 @@ La clé publique du DSN est masquée par `***` : ce n'est pas obligatoire hors `
 ## Reporté
 
 - **Empreinte stable et décisions humaines.** Pour reporter d'une version à l'autre la décision prise sur un constat (accepté, corrigé, écarté), il faudra une empreinte indépendante des numéros de ligne et un registre des décisions séparé des rapports, qui restent des preuves brutes. À traiter avec la synthèse et la revue différentielle ; le format des rapports n'a pas à changer pour cela.
-- **Import SARIF.** Semgrep, CodeQL, gitleaks, Trivy, Checkov et kubescape savent produire du SARIF. Un adaptateur le convertira en rapport Raton lors de la mise en place de l'outillage ; le format Raton reste le pivot, parce que SARIF ne porte ni périmètre, ni preuves de dossier, ni flux observés.
+- **Import SARIF.** Semgrep, CodeQL, Betterleaks, Trivy, Checkov et kubescape savent produire du SARIF. Un convertisseur par outil le traduit en rapport Raton ; le format Raton reste le pivot, parce que SARIF ne porte ni périmètre, ni preuves de dossier, ni flux observés. Mis en place avec les [contrôles déterministes](../controles.md) : le convertisseur lit le JSON de l'outil quand SARIF perd de l'information (décision 1, précisée le 2026-12-01).
 - **Sortie du juge.** Le rapport consolidé du juge (accord entre passes, divergences escaladées) sera défini avec le skill 9.
 
 ## Décisions
 
 Validées le 2026-11-10 :
 
-1. Un format pivot propre à Raton, alimenté par SARIF pour les outils, plutôt que SARIF partout.
+1. Un format pivot propre à Raton, alimenté par SARIF pour les outils, plutôt que SARIF partout. Précisé le 2026-12-01 : par le JSON de l'outil quand SARIF perd de l'information, comme la valeur d'un secret à masquer ou la version corrigée d'un paquet.
 2. Un rapport par exécution de contrôle, avec un périmètre vérifié et non vérifié obligatoire.
 3. Une liste fermée de 23 catégories, le détail étant porté par `regle` et `cwe`.
 4. Cinq niveaux de sévérité et trois niveaux de confiance, définis dans le guide.

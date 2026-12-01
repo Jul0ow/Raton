@@ -1,18 +1,15 @@
-# Pipeline de revue Raton : contrôles déterministes.
+# Composant GitLab CI/CD de Raton : contrôles déterministes.
 #
 # À inclure dans le dépôt de l'équipe infra, jamais dans celui de l'application : l'auteur
-# ne doit pas pouvoir modifier la revue de son propre code.
+# ne doit pas pouvoir modifier la revue de son propre code. Épingler le composant sur un
+# commit, comme le recommande GitLab, plutôt que sur une étiquette ou sur ~latest :
 #
+#   stages: [preparation, analyse]
 #   include:
-#     - project: <groupe>/raton
-#       ref: <SHA du commit de Raton retenu>
-#       file: ci/raton.gitlab-ci.yml
-#
-# Variables du projet (Paramètres > CI/CD > Variables) :
-#   RATON_IMAGE        image d'outillage, épinglée par digest :
-#                      jfrog.example.com/raton/outillage@sha256:…
-#   RATON_BASE_TRIVY   base de vulnérabilités de Trivy, par le dépôt distant de JFrog :
-#                      jfrog.example.com/ghcr/aquasecurity/trivy-db:2
+#     - component: $CI_SERVER_FQDN/<groupe>/raton/controles@<SHA du commit de Raton retenu>
+#       inputs:
+#         image: jfrog.example.com/raton/outillage@sha256:…
+#         base_trivy: jfrog.example.com/ghcr/aquasecurity/trivy-db:2
 #
 # Variables du lancement (pipeline manuel, ou déclenché par l'API) :
 #   RATON_APPLICATION  code de l'application, tel que dans sa fiche
@@ -23,31 +20,53 @@
 # Deux runners dédiés dans Kubernetes (voir ci/runners/) :
 #   raton-preparation  réseau limité à JFrog ; ne voit aucun dépôt
 #   raton-analyse      réseau limité à GitLab ; voit le dépôt, sans rien en exécuter
-
-workflow:
+spec:
+  inputs:
+    image:
+      description: Image d'outillage de Raton, épinglée par digest (…@sha256:…)
+      regex: ^\S+@sha256:[0-9a-f]{64}$
+    base_trivy:
+      description: Dépôt OCI de la base de vulnérabilités de Trivy, dans JFrog
+    runner_preparation:
+      description: Étiquette du runner de préparation, au réseau limité à JFrog
+      default: raton-preparation
+    runner_analyse:
+      description: Étiquette du runner d'analyse, au réseau limité à GitLab
+      default: raton-analyse
+    stage_preparation:
+      default: preparation
+    stage_analyse:
+      default: analyse
+    conservation:
+      description: Durée de conservation des artefacts de la revue, avant leur versement dans le dépôt
+      default: 30 days
+---
+.raton:lancement:
   rules:
     - if: $RATON_COMMIT && $RATON_PROJET && $RATON_FICHE && $RATON_APPLICATION
 
-stages: [preparation, analyse]
-
 raton:preparation:
-  stage: preparation
-  image: $RATON_IMAGE
-  tags: [raton-preparation]
+  extends: .raton:lancement
+  stage: $[[ inputs.stage_preparation ]]
+  image: $[[ inputs.image ]]
+  tags:
+    - $[[ inputs.runner_preparation ]]
   variables:
     GIT_STRATEGY: none  # la préparation ne voit aucun dépôt, pas même celui-ci
   script:
     - mkdir -p bases/trivy
-    - trivy image --download-db-only --db-repository "$RATON_BASE_TRIVY" --cache-dir bases/trivy --no-progress
+    - trivy image --download-db-only --db-repository "$[[ inputs.base_trivy ]]" --cache-dir bases/trivy --no-progress
     - controles.py inventorier bases > bases/inventaire.yaml
   artifacts:
     paths: [bases/]
     expire_in: 1 day
 
 raton:analyse:
-  stage: analyse
-  image: $RATON_IMAGE
-  tags: [raton-analyse]
+  extends: .raton:lancement
+  stage: $[[ inputs.stage_analyse ]]
+  image: $[[ inputs.image ]]
+  tags:
+    - $[[ inputs.runner_analyse ]]
   needs: [raton:preparation]
   variables:
     GIT_DEPTH: "1"  # de ce dépôt, seule la fiche sert
@@ -63,4 +82,4 @@ raton:analyse:
   artifacts:
     when: always  # un contrôle en échec garde son manifeste : il ne doit pas passer pour un contrôle sans constat
     paths: [revue/]
-    expire_in: 30 days
+    expire_in: $[[ inputs.conservation ]]

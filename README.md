@@ -20,7 +20,8 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/regles/` | règles et configuration des outils de contrôle, imposées au dépôt relu |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |
-| `ci/` | image d'outillage, pipeline GitLab de revue, configuration et réseau des runners ([contrôles déterministes](docs/controles.md)) |
+| `templates/` | composant GitLab CI/CD des contrôles déterministes, à inclure dans le dépôt de l'équipe infra |
+| `ci/` | image d'outillage et manifeste de ses outils, valeurs Helm et réseau des runners ([contrôles déterministes](docs/controles.md)) |
 | `corpus/` | applications piégées et leurs corrigés, pour mesurer ce que Raton détecte ; jamais utilisé pour relire une vraie application. `corpus/plateforme.yaml` sert d'exemple de fichier de plateforme |
 | `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md)) |
 | `tests/` | tests des schémas, du script et du corpus |
@@ -42,7 +43,7 @@ Les skills se lancent ainsi :
 
 Les skills DAT et matrice de flux ne démarrent pas sans la fiche de qualification validée : le métier en a reçu une copie de l'équipe infra.
 
-Les contrôles déterministes ne sont pas des skills : l'équipe infra les lance par le pipeline GitLab de [`ci/raton.gitlab-ci.yml`](ci/raton.gitlab-ci.yml), inclus dans son propre dépôt (voir [contrôles déterministes](docs/controles.md)).
+Les contrôles déterministes ne sont pas des skills : l'équipe infra les lance par le composant GitLab CI/CD [`templates/controles.yml`](templates/controles.yml), inclus dans son propre dépôt (voir [contrôles déterministes](docs/controles.md)).
 
 ## Tests
 

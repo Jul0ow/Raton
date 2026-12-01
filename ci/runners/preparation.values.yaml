@@ -1,0 +1,48 @@
+# Valeurs du chart Helm gitlab-runner : runner de préparation de Raton.
+#
+# Une installation du chart par runner. Chaque runner a ainsi son jeton, son namespace de
+# jobs, ses droits et son réseau, et l'un ne peut pas servir à l'autre.
+#
+#   1. Dans GitLab, créer le runner sur le projet de revue (Paramètres > CI/CD > Runners) :
+#      étiquette raton-preparation, protégé, verrouillé sur le projet. Les étiquettes et ces
+#      réglages se font là, pas dans ce fichier.
+#   2. Ranger son jeton (glrt-…) dans un secret du namespace des gestionnaires :
+#        kubectl -n raton-runners create secret generic raton-preparation-jeton \
+#          --from-literal=runner-token=glrt-… --from-literal=runner-registration-token=""
+#   3. Installer :
+#        helm install raton-preparation gitlab/gitlab-runner -n raton-runners \
+#          -f ci/runners/preparation.values.yaml
+#
+# Le gestionnaire tourne dans raton-runners ; les jobs dans raton-preparation, dont le
+# réseau est limité à JFrog (politiques-reseau.yaml). Images du gestionnaire et du conteneur
+# d'aide : à tirer de JFrog, épinglées, comme les autres runners de l'équipe infra.
+
+gitlabUrl: https://gitlab.example.com/
+concurrent: 4
+
+rbac:
+  create: true  # le chart crée le Role dans runners.jobNamespace : aucun droit ailleurs
+  # rules: à restreindre aux ressources que l'exécuteur Kubernetes utilise (pods, pods/exec,
+  # pods/attach, pods/log, secrets…), d'après la documentation du chart pour sa version.
+
+runners:
+  secret: raton-preparation-jeton
+  jobNamespace: raton-preparation
+  config: |
+    [[runners]]
+      [runners.kubernetes]
+        namespace = "{{ default .Release.Namespace .Values.runners.jobNamespace }}"
+        service_account = "raton-job"            # aucun droit sur l'API Kubernetes
+        automount_service_account_token = false
+        privileged = false
+        allow_privilege_escalation = false
+        allowed_images = ["jfrog.example.com/raton/outillage@sha256:*"]
+        helper_image = "jfrog.example.com/gitlab/gitlab-runner-helper@sha256:…"
+        cap_drop = ["ALL"]
+        cpu_limit = "2"
+        memory_limit = "4Gi"
+        [runners.kubernetes.pod_security_context]
+          run_as_non_root = true
+          run_as_user = 10001                    # UID_RATON de l'image
+          run_as_group = 10001
+          fs_group = 10001

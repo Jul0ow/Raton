@@ -259,7 +259,7 @@ flowchart LR
 | 4 | Dossier d'exploitation | auteur, équipe infra | — | dossier d'exploitation | à faire |
 | 5 | Palier Kubernetes | outils | Dockerfile, manifestes, qualification | rapport | à faire |
 | 6 | Chaîne d'approvisionnement | outils | manifestes, lockfiles, images | SBOM, rapport | à faire |
-| 7 | Secrets | outils (gitleaks), par le pipeline de l'équipe infra | code, historique git, fiche | rapport, manifeste d'exécution | proposé |
+| 7 | Secrets | outils (Betterleaks), par le pipeline de l'équipe infra | code, historique git, fiche | rapport, manifeste d'exécution | proposé |
 | 8 | Identité et accès | outils, agent | code, partie technique | rapport | à faire |
 | 9 | Revue par agents | agents ; l'équipe infra tranche | code ; dossier pour l'informé et le juge | reconstruction, rapports | à faire |
 | 10 | Analyse dynamique | outils, en bac à sable | application déployée, `flux.yaml` | rapport des flux observés | à faire |
@@ -278,7 +278,7 @@ Composants transverses :
 | Formats du dossier d'exploitation et de l'avis | à faire |
 | Scripts `dossier.py`, `constats.py` et `qualification.py` | en place |
 | Script `flux.py` : validation, écarts, génération des politiques réseau | en place |
-| Image d'outillage et pipeline GitLab : deux runners dédiés, préparation puis analyse (gitleaks, Trivy ; osv-scanner, Opengrep à venir) | proposé |
+| Image d'outillage et composant GitLab CI/CD : deux runners dédiés, préparation puis analyse (Betterleaks, Trivy ; osv-scanner, Opengrep, Checkov à venir) | proposé, en partie validé |
 | Script `controles.py` et format du manifeste d'exécution | proposé |
 | Corpus de test | un cas : `notes-de-frais` |
 

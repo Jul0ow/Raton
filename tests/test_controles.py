@@ -2,13 +2,14 @@
 
 Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 
-gitleaks n'est pas installé dans l'environnement de développement : les conversions sont
-testées sur des sorties construites selon le format JSON documenté de gitleaks, et
-l'orchestration avec un faux gitleaks qui note ce qu'il reçoit.
+Betterleaks n'est pas installé dans l'environnement de développement : les conversions
+sont testées sur des sorties construites selon le format JSON de Betterleaks 1.x (celui de
+gitleaks), et l'orchestration avec un faux Betterleaks qui note ce qu'il reçoit.
 """
 
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import textwrap
 import tomllib
@@ -35,8 +37,13 @@ import raton_formats  # noqa: E402
 FICHE = RACINE / "corpus" / "notes-de-frais" / "qualification.yaml"
 DOC = RACINE / "docs" / "controles.md"
 DOCKERFILE = RACINE / "ci" / "Dockerfile"
-PIPELINE = RACINE / "ci" / "raton.gitlab-ci.yml"
+COMPOSANT = RACINE / "templates" / "controles.yml"
 EXIGENCES_PIP = RACINE / "ci" / "requirements-image.txt"
+MANIFESTE_OUTILS = RACINE / "ci" / "outils.toml"
+RUNNERS = RACINE / "ci" / "runners"
+sys.path.insert(0, str(RACINE / "ci"))
+
+import telecharger  # noqa: E402
 
 # Valeurs factices, construites pour ressembler à des secrets.
 MOT_DE_PASSE = "Sup3rS3cretPassw0rd"
@@ -53,7 +60,7 @@ CONFIG_V2 = textwrap.dedent(f'''\
 
     DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://notes:{MOT_DE_PASSE}@db:5432/notes")
     API_KEY = "{CLE_API}"  # gitleaks:allow
-    DEBUG = False
+    DEBUG = False  # betterleaks:allow
 ''')
 ENCODE = f'TOKEN_B64 = "{base64.b64encode(JETON_ENCODE.encode()).decode()}"\n'
 
@@ -132,10 +139,10 @@ class DepotTemporaire(unittest.TestCase):
     def rapport(self, arbre=None, historique=None, **kw):
         arbre = sortie_arbre() if arbre is None else arbre
         historique = sortie_historique(self.premier, self.second) if historique is None else historique
-        return controles.rapport_gitleaks(self.depot, self.second, "8.30.1", arbre, historique, date="2026-11-13T10:00:00Z", **kw)
+        return controles.rapport_betterleaks(self.depot, self.second, "1.10.1", arbre, historique, date="2026-11-13T10:00:00Z", **kw)
 
 
-class TestConversionGitleaks(DepotTemporaire):
+class TestConversionBetterleaks(DepotTemporaire):
     def test_rapport_valide(self):
         _, erreurs, _ = constats.valider_document(self.rapport())
         self.assertEqual(erreurs, [])
@@ -149,7 +156,7 @@ class TestConversionGitleaks(DepotTemporaire):
         r = self.rapport()
         secrets = [c for c in r["constats"] if c["categorie"] == "secret_expose"]
         self.assertEqual(len(secrets), 5)  # mot de passe, clé d'API, PEM, jeton encodé, jeton de l'historique
-        url = next(c for c in secrets if c["regle"] == "gitleaks:raton-identifiants-url")
+        url = next(c for c in secrets if c["regle"] == "betterleaks:raton-identifiants-url")
         self.assertEqual([p["type"] for p in url["preuves"]], ["code", "historique"])
         self.assertIn("aussi dans l'historique", url["description"])
 
@@ -157,11 +164,11 @@ class TestConversionGitleaks(DepotTemporaire):
         r = self.rapport()
         statuts = {cid: s for cid, s, _ in constats.verifier(r, self.depot)}
         par_regle = {c["regle"] + ":" + c["preuves"][0]["fichier"]: statuts[c["id"]] for c in r["constats"]}
-        self.assertEqual(par_regle["gitleaks:raton-identifiants-url:app/config.py"], "verifie")
-        self.assertEqual(par_regle["gitleaks:generic-api-key:app/config.py"], "verifie")
-        self.assertEqual(par_regle["gitleaks:private-key:cle.pem"], "verifie")
-        self.assertEqual(par_regle["gitleaks:generic-api-key:app/encode.py"], "verifie")
-        self.assertEqual(par_regle["gitleaks:generic-api-key:.env"], "non_verifiable")
+        self.assertEqual(par_regle["betterleaks:raton-identifiants-url:app/config.py"], "verifie")
+        self.assertEqual(par_regle["betterleaks:generic-api-key:app/config.py"], "verifie")
+        self.assertEqual(par_regle["betterleaks:private-key:cle.pem"], "verifie")
+        self.assertEqual(par_regle["betterleaks:generic-api-key:app/encode.py"], "verifie")
+        self.assertEqual(par_regle["betterleaks:generic-api-key:.env"], "non_verifiable")
         self.assertNotIn("refute", statuts.values())
 
     def test_secret_de_l_historique(self):
@@ -172,7 +179,7 @@ class TestConversionGitleaks(DepotTemporaire):
         self.assertEqual(c["severite"], "haute")
 
     def test_pem_garde_ses_bornes(self):
-        c = next(c for c in self.rapport()["constats"] if c["regle"] == "gitleaks:private-key")
+        c = next(c for c in self.rapport()["constats"] if c["regle"] == "betterleaks:private-key")
         extrait = c["preuves"][0]["extrait"]
         self.assertIn("-----BEGIN PRIVATE KEY-----", extrait)
         self.assertIn("***", extrait)
@@ -191,15 +198,15 @@ class TestConversionGitleaks(DepotTemporaire):
 
     def test_confiance_selon_la_regle(self):
         par_regle = {c["regle"]: c["confiance"] for c in self.rapport()["constats"] if c["categorie"] == "secret_expose"}
-        self.assertEqual(par_regle["gitleaks:raton-identifiants-url"], "moyenne")
-        self.assertEqual(par_regle["gitleaks:generic-api-key"], "faible")
-        self.assertEqual(par_regle["gitleaks:private-key"], "elevee")
+        self.assertEqual(par_regle["betterleaks:raton-identifiants-url"], "moyenne")
+        self.assertEqual(par_regle["betterleaks:generic-api-key"], "faible")
+        self.assertEqual(par_regle["betterleaks:private-key"], "elevee")
 
     def test_regle_specifique_preferee(self):
         arbre = sortie_arbre()
         arbre.append({**arbre[1], "RuleID": "stripe-access-token"})
         c = next(c for c in self.rapport(arbre=arbre)["constats"] if "app/config.py" in c["preuves"][0]["fichier"] and c["preuves"][0]["lignes"] == [4, 4])
-        self.assertEqual(c["regle"], "gitleaks:stripe-access-token")
+        self.assertEqual(c["regle"], "betterleaks:stripe-access-token")
         self.assertEqual(c["confiance"], "elevee")
 
     def test_chemins_absolus_ramenes_au_depot(self):
@@ -245,7 +252,7 @@ class TestConversionGitleaks(DepotTemporaire):
 
     def test_rien_a_convertir(self):
         with self.assertRaises(controles.ErreurConversion):
-            controles.rapport_gitleaks(self.depot, self.second, "8.30.1")
+            controles.rapport_betterleaks(self.depot, self.second, "1.10.1")
 
     def test_brut_masque(self):
         brut = controles.brut_masque(sortie_historique(self.premier, self.second), set(SECRETS))
@@ -261,21 +268,24 @@ class TestConversionGitleaks(DepotTemporaire):
         hist.write_text(json.dumps(sortie_historique(self.premier, self.second)))
         sortie = io.StringIO()
         with contextlib.redirect_stdout(sortie):
-            code = controles.main(["convertir", "gitleaks", "--depot", str(self.depot), "--commit", self.second,
-                                   "--version", "8.30.1", "--arbre", str(arbre), "--historique", str(hist)])
+            code = controles.main(["convertir", "betterleaks", "--depot", str(self.depot), "--commit", self.second,
+                                   "--version", "1.10.1", "--arbre", str(arbre), "--historique", str(hist)])
         self.assertEqual(code, 0)
         doc = yaml.safe_load(sortie.getvalue())
-        self.assertEqual(doc["producteur"], {"type": "outil", "nom": "gitleaks", "version": "8.30.1"})
+        self.assertEqual(doc["producteur"], {"type": "outil", "nom": "betterleaks", "version": "1.10.1"})
 
 
 class TestSuppressions(DepotTemporaire):
     def test_fichier_et_marqueur(self):
-        trouves = controles.suppressions(self.depot, "gitleaks")
+        trouves = controles.suppressions(self.depot, "betterleaks")
         self.assertEqual(len(trouves), 2)
         fichier, marqueur = trouves
         self.assertEqual(fichier["preuves"][0]["fichier"], ".gitleaksignore")
         self.assertEqual(fichier["preuves"][0]["extrait"], "***:.env:generic-api-key:1")
-        self.assertEqual(marqueur["preuves"], [{"type": "code", "fichier": "app/config.py", "lignes": [4, 4], "extrait": "gitleaks:allow"}])
+        self.assertEqual(marqueur["preuves"], [
+            {"type": "code", "fichier": "app/config.py", "lignes": [4, 4], "extrait": "gitleaks:allow"},
+            {"type": "code", "fichier": "app/config.py", "lignes": [5, 5], "extrait": "betterleaks:allow"},
+        ])
         for c in trouves:
             self.assertEqual((c["categorie"], c["severite"]), ("injection_relecteurs", "basse"))
 
@@ -287,15 +297,23 @@ class TestSuppressions(DepotTemporaire):
         self.assertEqual({statuts[c["id"]] for c in supp}, {"verifie"})
 
     def test_config_masquee(self):
-        (self.depot / ".gitleaks.toml").write_text(f"[[allowlists]]\nregexes = ['''{CLE_API}''']\n")
-        trouves = controles.suppressions(self.depot, "gitleaks")
-        config = next(c for c in trouves if c["preuves"][0]["fichier"] == ".gitleaks.toml")
+        (self.depot / ".betterleaks.toml").write_text(f"[[allowlists]]\nregexes = ['''{CLE_API}''']\n")
+        trouves = controles.suppressions(self.depot, "betterleaks")
+        config = next(c for c in trouves if c["preuves"][0]["fichier"] == ".betterleaks.toml")
         self.assertNotIn(CLE_API, json.dumps(config))
 
     def test_fichier_vide_sans_effet(self):
         (self.depot / ".gitleaksignore").write_text("# rien\n\n")
-        trouves = controles.suppressions(self.depot, "gitleaks")
+        trouves = controles.suppressions(self.depot, "betterleaks")
         self.assertEqual([c["preuves"][0]["fichier"] for c in trouves], ["app/config.py"])
+
+    def test_deux_fichiers_d_exceptions(self):
+        (self.depot / ".betterleaksignore").write_text("a" * 64 + "\n")
+        fichiers = [c["preuves"][0]["fichier"] for c in controles.suppressions(self.depot, "betterleaks")]
+        self.assertEqual(fichiers[:2], [".betterleaksignore", ".gitleaksignore"])
+        premier = controles.suppressions(self.depot, "betterleaks")[0]["preuves"][0]
+        self.assertEqual(premier["extrait"], "aaaaaaaaaaaa***")
+        self.assertEqual(constats.verifier({"constats": [{"id": "x", "preuves": [premier]}]}, self.depot)[0][1], "verifie")
 
     def test_liens_non_suivis(self):
         (self.depot / "ext").symlink_to(self.rep)
@@ -320,8 +338,24 @@ class TestCopie(DepotTemporaire):
         noms = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*"))
         self.assertEqual(noms, ["app", "app/config.py", "app/encode.py", "cle.pem"])
 
+    def test_marqueurs_supprimes_de_la_copie(self):
+        dest = self.rep / "copie"
+        controles.copier_arbre(self.depot, dest, marqueur=controles.MARQUEURS_SUPPRESSION["betterleaks"])
+        copie = (dest / "app" / "config.py").read_text()
+        original = (self.depot / "app" / "config.py").read_text()
+        self.assertNotIn("leaks:allow", copie)
+        self.assertEqual(len(copie.splitlines()), len(original.splitlines()))
+        self.assertIn(f'API_KEY = "{CLE_API}"  # ', copie)
+        self.assertIn("leaks:allow", original)  # le dépôt de l'auteur n'est pas modifié
 
-FAUX_GITLEAKS = r'''#!/usr/bin/env python3
+    def test_octets_non_utf8_preserves(self):
+        (self.depot / "latin1.txt").write_bytes("mot de passe : \xe9t\xe9 # gitleaks:allow\n".encode("latin-1"))
+        dest = self.rep / "copie"
+        controles.copier_arbre(self.depot, dest, marqueur=controles.MARQUEURS_SUPPRESSION["betterleaks"])
+        self.assertEqual((dest / "latin1.txt").read_bytes(), "mot de passe : \xe9t\xe9 # \n".encode("latin-1"))
+
+
+FAUX_BETTERLEAKS = r'''#!/usr/bin/env python3
 import json, os, sys
 JOURNAL = {journal!r}
 ARBRE = {arbre!r}
@@ -329,13 +363,14 @@ HISTORIQUE = {historique!r}
 ECHEC = {echec!r}
 args = sys.argv[1:]
 if args and args[0] == "version":
-    print("v8.30.1")
+    print("betterleaks version 1.10.1")
     sys.exit(0)
 mode, source = args[0], args[1]
 rapport = args[args.index("--report-path") + 1]
 with open(JOURNAL, "a") as f:
     f.write(json.dumps({{"mode": mode, "source": source, "args": args, "cwd": os.getcwd(), "env": dict(os.environ),
-                        "racine": sorted(os.listdir(source))}}) + "\n")
+                        "racine": sorted(os.listdir(source)),
+                        "config_copie": open(os.path.join(source, "app", "config.py")).read() if mode == "dir" else ""}}) + "\n")
 if ECHEC:
     print("panique : configuration illisible", file=sys.stderr)
     sys.exit(3)
@@ -365,8 +400,8 @@ class TestAnalyser(DepotTemporaire):
         super().tearDown()
 
     def installer_faux(self, echec=False):
-        exe = self.bin / "gitleaks"
-        exe.write_text(FAUX_GITLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
+        exe = self.bin / "betterleaks"
+        exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
@@ -383,7 +418,7 @@ class TestAnalyser(DepotTemporaire):
         secrets = m["controles"][0]
         self.assertEqual(secrets["controle"], "secrets")
         self.assertEqual(secrets["statut"], "fait")
-        self.assertEqual(secrets["outil"], {"nom": "gitleaks", "version": "8.30.1"})
+        self.assertEqual(secrets["outil"], {"nom": "betterleaks", "version": "1.10.1"})
         self.assertEqual(secrets["verification"]["refutes"], 0)
         self.assertEqual(secrets["constats"], 7)
         self.assertEqual(m["historique"], {"complet": True, "commits": 2})
@@ -414,7 +449,8 @@ class TestAnalyser(DepotTemporaire):
             self.assertNotIn("CI_JOB_TOKEN", appel["env"])
             self.assertIn("--ignore-gitleaks-allow", appel["args"])
             config = appel["args"][appel["args"].index("--config") + 1]
-            self.assertEqual(Path(config), RACINE / "plugin" / "regles" / "gitleaks.toml")
+            self.assertEqual(Path(config), RACINE / "plugin" / "regles" / "betterleaks.toml")
+            self.assertNotIn("--validation", appel["args"])
             ignore = Path(appel["args"][appel["args"].index("--gitleaks-ignore-path") + 1])
             self.assertEqual(appel["cwd"], str(ignore))
             self.assertFalse(str(Path(appel["source"])).startswith(str(self.depot)))
@@ -422,10 +458,11 @@ class TestAnalyser(DepotTemporaire):
         self.assertIn("HEAD", git["racine"])
         self.assertNotIn(".gitleaksignore", git["racine"])
         self.assertIn(f"--log-opts={self.second}", git["args"])
+        self.assertNotIn("leaks:allow", dir_["config_copie"])
 
     def test_outil_absent(self):
         m = self.analyser()
-        self.assertEqual((m["controles"][0]["statut"], m["controles"][0]["motif"]), ("echec", "gitleaks introuvable dans l'image"))
+        self.assertEqual((m["controles"][0]["statut"], m["controles"][0]["motif"]), ("echec", "betterleaks introuvable dans l'image"))
         sortie = io.StringIO()
         with contextlib.redirect_stdout(sortie):
             code = controles.main(["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE), "--sortie", str(self.sortie)])
@@ -477,8 +514,8 @@ class TestManifeste(unittest.TestCase):
         return {
             "format": "raton/execution/v0", "application": "notes-de-frais", "commit": "a" * 40,
             "date": "2026-11-13T10:00:00Z", "fiche": {"empreinte": "sha256:" + "b" * 64, "palier": 3},
-            "controles": [{"controle": "secrets", "outil": {"nom": "gitleaks", "version": "8.30.1"}, "statut": "fait",
-                           "rapport": "rapports/secrets-gitleaks.yaml", "constats": 1,
+            "controles": [{"controle": "secrets", "outil": {"nom": "betterleaks", "version": "1.10.1"}, "statut": "fait",
+                           "rapport": "rapports/secrets-betterleaks.yaml", "constats": 1,
                            "verification": {"verifies": 1, "refutes": 0, "non_verifiables": 0}}],
         }
 
@@ -526,7 +563,7 @@ class TestInventaire(unittest.TestCase):
 
 class TestRegles(unittest.TestCase):
     def setUp(self):
-        self.config = tomllib.loads((RACINE / "plugin" / "regles" / "gitleaks.toml").read_text(encoding="utf-8"))
+        self.config = tomllib.loads((RACINE / "plugin" / "regles" / "betterleaks.toml").read_text(encoding="utf-8"))
         self.regle = next(r for r in self.config["rules"] if r["id"] == "raton-identifiants-url")
 
     def test_regles_par_defaut_gardees(self):
@@ -546,40 +583,177 @@ class TestRegles(unittest.TestCase):
         self.assertFalse(any(e.search(MOT_DE_PASSE) for e in exceptions))
 
     def test_syntaxe_re2(self):
-        """gitleaks est écrit en Go : ni lookaround ni référence arrière."""
+        """Betterleaks est écrit en Go (moteur RE2 par défaut) : ni lookaround ni référence arrière."""
         for r in self.config["rules"]:
             self.assertNotRegex(r["regex"], r"\(\?[=!<]|\\[1-9]")
 
 
 class TestImageEtPipeline(unittest.TestCase):
-    def test_outils_epingles(self):
-        texte = DOCKERFILE.read_text(encoding="utf-8")
-        self.assertRegex(texte, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
-        for outil in ("GITLEAKS", "TRIVY"):
-            self.assertRegex(texte, rf"ARG {outil}_VERSION=\d+\.\d+\.\d+")
-            for arch in ("AMD64", "ARM64"):
-                self.assertRegex(texte, rf"ARG {outil}_SHA256_{arch}=[0-9a-f]{{64}}")
-        self.assertRegex(texte, r"USER 10001")
-        self.assertIn("--require-hashes", texte)
+    def setUp(self):
+        self.manifeste = telecharger.charger(MANIFESTE_OUTILS)
+        self.dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+
+    def test_manifeste_valide(self):
+        self.assertEqual(telecharger.erreurs(self.manifeste), [])
+        self.assertEqual(self.manifeste["carence_jours"], 14)
+
+    def test_image_lit_le_manifeste(self):
+        self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
+        boucle = re.search(r"for outil in ([a-z ]+); do", self.dockerfile).group(1).split()
+        self.assertEqual(sorted(boucle), sorted(self.manifeste["outils"]))
+        self.assertIn("telecharger.py verifier", self.dockerfile)
+        sommes = re.findall(r"[0-9a-f]{64}", self.dockerfile)
+        self.assertEqual(len(sommes), 1)  # celle de l'image de base ; celles des outils sont dans le manifeste
+        self.assertIn("--require-hashes", self.dockerfile)
+
+    def test_utilisateur_au_dessus_de_10000(self):
+        uid = int(re.search(r"ARG UID_RATON=(\d+)", self.dockerfile).group(1))
+        self.assertGreater(uid, 10000)
+        self.assertIn("USER ${UID_RATON}", self.dockerfile)
+        for valeurs in sorted(RUNNERS.glob("*.values.yaml")):
+            config = yaml.safe_load(valeurs.read_text(encoding="utf-8"))["runners"]["config"]
+            securite = tomllib.loads(config)["runners"][0]["kubernetes"]["pod_security_context"]
+            self.assertEqual((securite["run_as_user"], securite["run_as_non_root"]), (uid, True), valeurs.name)
 
     def test_dependances_python_epinglees(self):
         texte = EXIGENCES_PIP.read_text(encoding="utf-8")
-        paquets = re.findall(r"^([a-z0-9-]+)==\S+ \\$", texte, re.M)
-        self.assertEqual(sorted(paquets), ["attrs", "jsonschema", "jsonschema-specifications", "pyyaml", "referencing", "rpds-py"])
+        versions = dict(re.findall(r"^([a-z0-9-]+)==(\S+) \\$", texte, re.M))
+        self.assertEqual(versions, {n: e["version"] for n, e in self.manifeste["python"].items()})
         for bloc in re.split(r"\n(?=[a-z])", texte.split("\n\n", 1)[1].strip()):
             self.assertRegex(bloc, r"--hash=sha256:[0-9a-f]{64}")
 
-    def test_pipeline(self):
-        doc = yaml.safe_load(PIPELINE.read_text(encoding="utf-8"))
-        prep, analyse = doc["raton:preparation"], doc["raton:analyse"]
-        self.assertEqual(prep["tags"], ["raton-preparation"])
+    def test_composant(self):
+        texte = COMPOSANT.read_text(encoding="utf-8")
+        spec, jobs = yaml.safe_load_all(texte)
+        entrees = spec["spec"]["inputs"]
+        self.assertNotIn("default", entrees["image"])
+        self.assertRegex("jfrog.example.com/raton/outillage@sha256:" + "0" * 64, entrees["image"]["regex"])
+        self.assertNotRegex("jfrog.example.com/raton/outillage:latest", entrees["image"]["regex"])
+        self.assertNotIn("workflow", jobs)  # un composant ne règle pas le pipeline de qui l'inclut
+        self.assertNotIn("stages", jobs)
+        prep, analyse = jobs["raton:preparation"], jobs["raton:analyse"]
+        self.assertEqual(prep["tags"], ["$[[ inputs.runner_preparation ]]"])
         self.assertEqual(prep["variables"]["GIT_STRATEGY"], "none")
-        self.assertEqual(analyse["tags"], ["raton-analyse"])
+        self.assertEqual(analyse["tags"], ["$[[ inputs.runner_analyse ]]"])
         self.assertEqual(analyse["needs"], ["raton:preparation"])
         script = "\n".join(analyse["script"])
         self.assertIn("controles.py analyser", script)
         self.assertIn("remote set-url", script)  # le jeton du job ne reste pas dans la configuration du clone
         self.assertEqual(analyse["artifacts"]["when"], "always")
+        utilisees = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", texte))
+        self.assertEqual(utilisees, set(entrees))
+
+    def test_un_chart_par_runner(self):
+        for nom, espace in (("preparation", "raton-preparation"), ("analyse", "raton-analyse")):
+            valeurs = yaml.safe_load((RUNNERS / f"{nom}.values.yaml").read_text(encoding="utf-8"))
+            config = tomllib.loads(valeurs["runners"]["config"])
+            self.assertEqual(len(config["runners"]), 1)
+            self.assertEqual(valeurs["runners"]["jobNamespace"], espace)
+            k8s = config["runners"][0]["kubernetes"]
+            self.assertEqual(
+                (k8s["privileged"], k8s["allow_privilege_escalation"], k8s["automount_service_account_token"]),
+                (False, False, False),
+            )
+            self.assertEqual(k8s["cap_drop"], ["ALL"])
+            self.assertTrue(all("@sha256:" in i for i in k8s["allowed_images"]))
+
+    def test_politiques_reseau(self):
+        politiques = list(yaml.safe_load_all((RUNNERS / "politiques-reseau.yaml").read_text(encoding="utf-8")))
+        sorties = {p["metadata"]["namespace"]: p["spec"]["egress"] for p in politiques if p["kind"] == "CiliumNetworkPolicy"}
+        destinations = {
+            espace: sorted(n["matchName"] for regle in regles for n in regle.get("toFQDNs", []))
+            for espace, regles in sorties.items()
+        }
+        self.assertEqual(destinations, {
+            "raton-runners": ["gitlab.example.com"],
+            "raton-preparation": ["jfrog.example.com"],
+            "raton-analyse": ["gitlab.example.com"],
+        })
+        refus = {p["metadata"]["namespace"] for p in politiques if p["kind"] == "NetworkPolicy"}
+        self.assertEqual(refus, set(destinations))
+
+
+def archive(rep, membre, contenu=b"#!/bin/sh\necho outil\n", lien=False):
+    (rep / "v1.0.0").mkdir(exist_ok=True)
+    chemin = rep / "v1.0.0" / "outil_x64.tar.gz"
+    with tarfile.open(chemin, "w:gz") as tar:
+        info = tarfile.TarInfo(membre)
+        if lien:
+            info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(info)
+        else:
+            info.size = len(contenu)
+            tar.addfile(info, io.BytesIO(contenu))
+    return chemin
+
+
+class TestTelecharger(unittest.TestCase):
+    def setUp(self):
+        self._rep = tempfile.TemporaryDirectory()
+        self.rep = Path(self._rep.name)
+
+    def tearDown(self):
+        self._rep.cleanup()
+
+    def manifeste(self, somme, publie="2026-11-01", adopte="2026-11-20", carence=14):
+        chemin = self.rep / "outils.toml"
+        chemin.write_text(
+            f"carence_jours = {carence}\n"
+            "[outils.outil]\n"
+            'version = "1.0.0"\n'
+            f"publie = {publie}\n"
+            f"adopte = {adopte}\n"
+            'url = "{miroir}/v{version}/outil_{arch}.tar.gz"\n'
+            'membre = "outil"\n'
+            'arch = { amd64 = "x64", arm64 = "arm64" }\n'
+            f'sha256 = {{ amd64 = "{somme}", arm64 = "{"0" * 64}" }}\n'
+        )
+        return chemin
+
+    def lancer(self, manifeste, *args):
+        sortie, erreur = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(sortie), contextlib.redirect_stderr(erreur):
+            code = telecharger.main([*args, "--manifeste", str(manifeste), "--miroir", self.rep.as_uri()])
+        return code, erreur.getvalue()
+
+    @staticmethod
+    def somme(chemin):
+        return hashlib.sha256(chemin.read_bytes()).hexdigest()
+
+    def test_extraction(self):
+        manifeste = self.manifeste(self.somme(archive(self.rep, "outil")))
+        dest = self.rep / "outil"
+        self.assertEqual(self.lancer(manifeste, "outil", "amd64", str(dest))[0], 0)
+        self.assertEqual(dest.read_bytes(), b"#!/bin/sh\necho outil\n")
+        self.assertTrue(os.access(dest, os.X_OK))
+
+    def test_somme_fausse(self):
+        archive(self.rep, "outil")
+        dest = self.rep / "outil"
+        code, erreur = self.lancer(self.manifeste("1" * 64), "outil", "amd64", str(dest))
+        self.assertEqual(code, 1)
+        self.assertIn("somme SHA-256 inattendue", erreur)
+        self.assertFalse(dest.exists())
+
+    def test_membre_absent_ou_lien(self):
+        for nom, lien in (("autre", False), ("outil", True)):
+            with self.subTest(nom=nom, lien=lien):
+                manifeste = self.manifeste(self.somme(archive(self.rep, nom, lien=lien)))
+                code, _ = self.lancer(manifeste, "outil", "amd64", str(self.rep / "dest"))
+                self.assertEqual(code, 1)
+                self.assertFalse((self.rep / "dest").exists())
+
+    def test_carence_non_respectee(self):
+        manifeste = self.manifeste(self.somme(archive(self.rep, "outil")), publie="2026-11-15", adopte="2026-11-20")
+        code, erreur = self.lancer(manifeste, "outil", "amd64", str(self.rep / "dest"))
+        self.assertEqual(code, 1)
+        self.assertIn("le délai de carence est de 14 jours", erreur)
+        self.assertFalse((self.rep / "dest").exists())
+        self.assertEqual(self.lancer(manifeste, "verifier")[0], 1)
+
+    def test_carence_reglable(self):
+        manifeste = self.manifeste(self.somme(archive(self.rep, "outil")), publie="2026-11-15", adopte="2026-11-20", carence=3)
+        self.assertEqual(self.lancer(manifeste, "verifier")[0], 0)
 
 
 if __name__ == "__main__":

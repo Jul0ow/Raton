@@ -1,6 +1,6 @@
 # Rédiger des constats
 
-Guide pour tout ce qui produit un rapport de contrôle : agents relecteurs, adaptateurs d'outils, humains. Le schéma fait foi : `../schemas/rapport.schema.json` et `../schemas/constat.schema.json`.
+Guide pour tout ce qui produit un rapport de contrôle : agents relecteurs, convertisseurs d'outils, humains. Le schéma fait foi : `../schemas/rapport.schema.json` et `../schemas/constat.schema.json`.
 
 ## Principes
 

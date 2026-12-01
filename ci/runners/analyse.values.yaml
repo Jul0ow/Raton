@@ -1,0 +1,38 @@
+# Valeurs du chart Helm gitlab-runner : runner d'analyse de Raton.
+#
+# Mêmes étapes que preparation.values.yaml, avec l'étiquette raton-analyse et le secret
+# raton-analyse-jeton :
+#
+#   helm install raton-analyse gitlab/gitlab-runner -n raton-runners \
+#     -f ci/runners/analyse.values.yaml
+#
+# Les jobs tournent dans raton-analyse, dont le réseau est limité à GitLab : c'est le seul
+# runner qui voit le code des applications.
+
+gitlabUrl: https://gitlab.example.com/
+concurrent: 4
+
+rbac:
+  create: true  # le chart crée le Role dans runners.jobNamespace : aucun droit ailleurs
+
+runners:
+  secret: raton-analyse-jeton
+  jobNamespace: raton-analyse
+  config: |
+    [[runners]]
+      [runners.kubernetes]
+        namespace = "{{ default .Release.Namespace .Values.runners.jobNamespace }}"
+        service_account = "raton-job"            # aucun droit sur l'API Kubernetes
+        automount_service_account_token = false
+        privileged = false
+        allow_privilege_escalation = false
+        allowed_images = ["jfrog.example.com/raton/outillage@sha256:*"]
+        helper_image = "jfrog.example.com/gitlab/gitlab-runner-helper@sha256:…"
+        cap_drop = ["ALL"]
+        cpu_limit = "4"
+        memory_limit = "8Gi"
+        [runners.kubernetes.pod_security_context]
+          run_as_non_root = true
+          run_as_user = 10001                    # UID_RATON de l'image
+          run_as_group = 10001
+          fs_group = 10001
