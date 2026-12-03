@@ -2,19 +2,27 @@
 """Télécharge un outil décrit dans le manifeste, vérifie sa somme et en extrait l'exécutable.
 
   telecharger.py verifier [--manifeste ci/outils.toml]
+  telecharger.py sommes OUTIL [--manifeste ci/outils.toml] [--miroir URL]
   telecharger.py OUTIL ARCH DESTINATION [--manifeste ci/outils.toml] [--miroir URL]
 
-« verifier » contrôle le manifeste : sommes bien formées, délai de carence respecté par
-chaque version adoptée. Le téléchargement fait d'abord ce contrôle pour l'outil demandé.
-Rien n'est extrait si la somme ne correspond pas. Seul le membre nommé est extrait, et
-seulement s'il s'agit d'un fichier ordinaire : ni chemin choisi par l'archive, ni lien.
+« verifier » contrôle le manifeste : dépôt, version, adresse, architectures et sommes bien
+formés. Le téléchargement fait d'abord ce contrôle pour l'outil demandé. Rien n'est extrait
+si la somme ne correspond pas. Seul le membre nommé est extrait, et seulement s'il s'agit
+d'un fichier ordinaire : ni chemin choisi par l'archive, ni lien.
+
+« sommes » recalcule les sommes d'un outil (nom dans le manifeste, ou son dépôt GitHub) pour
+la version inscrite, à partir des archives servies par le miroir, et les réécrit dans le
+manifeste. Renovate l'appelle après avoir changé la version (renovate.json). Il vérifie au
+passage que chaque archive contient bien l'exécutable attendu. Rien n'est exécuté.
+
+Le délai de carence n'est pas contrôlé ici : Renovate ne propose une version qu'une fois ce
+délai passé, d'après la date de publication donnée par la source (minimumReleaseAge).
 
 Sert à la construction de l'image d'outillage. Bibliothèque standard seulement : il tourne
 avant l'installation de toute dépendance.
 """
 
 import argparse
-import datetime as dt
 import hashlib
 import os
 import re
@@ -28,7 +36,10 @@ from pathlib import Path
 
 MANIFESTE = Path(__file__).resolve().parent / "outils.toml"
 TAILLE_MAX = 500_000_000
+ARCHITECTURES = ("amd64", "arm64")
 SOMME = re.compile(r"[0-9a-f]{64}")
+DEPOT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]*")
 
 
 class ErreurManifeste(Exception):
@@ -40,104 +51,163 @@ def charger(chemin=MANIFESTE):
         return tomllib.load(f)
 
 
-def _date(valeur, ou):
-    if isinstance(valeur, dt.date) and not isinstance(valeur, dt.datetime):
-        return valeur
-    raise ErreurManifeste(f"{ou} : date attendue (AAAA-MM-JJ)")
-
-
 def erreurs(manifeste):
-    """Ce qui ne va pas dans le manifeste : délai de carence non respecté, sommes ou
-    architectures manquantes."""
+    """Ce qui ne va pas dans le manifeste : dépôt, version, adresse, architectures ou
+    sommes absents ou mal formés."""
+    outils = manifeste.get("outils")
+    if not isinstance(outils, dict) or not outils:
+        return ["aucun outil dans le manifeste"]
     res = []
-    carence = manifeste.get("carence_jours")
-    if not isinstance(carence, int) or carence < 0:
-        return ["carence_jours : entier positif attendu"]
-    entrees = [(f"outils.{n}", e) for n, e in manifeste.get("outils", {}).items()]
-    entrees += [(f"python.{n}", e) for n, e in manifeste.get("python", {}).items()]
-    for ou, e in entrees:
-        try:
-            publie, adopte = _date(e.get("publie"), f"{ou}.publie"), _date(e.get("adopte"), f"{ou}.adopte")
-        except ErreurManifeste as err:
-            res.append(str(err))
-            continue
-        if (adopte - publie).days < carence:
-            res.append(
-                f"{ou} {e.get('version')} : adoptée {(adopte - publie).days} jour(s) après sa publication, "
-                f"le délai de carence est de {carence} jours"
-            )
-    for nom, e in manifeste.get("outils", {}).items():
-        for arch in ("amd64", "arm64"):
+    for nom, e in outils.items():
+        if not DEPOT.fullmatch(str(e.get("depot", ""))):
+            res.append(f"outils.{nom} : dépôt GitHub (« propriétaire/nom ») absent ou mal formé")
+        if not VERSION.fullmatch(str(e.get("version", ""))):
+            res.append(f"outils.{nom} : version absente ou mal formée")
+        for arch in ARCHITECTURES:
             if not SOMME.fullmatch(str(e.get("sha256", {}).get(arch, ""))):
                 res.append(f"outils.{nom} : somme SHA-256 {arch} absente ou mal formée")
             if arch not in e.get("arch", {}):
                 res.append(f"outils.{nom} : nom d'architecture {arch} absent")
         if "{version}" not in e.get("url", "") or "{miroir}" not in e.get("url", ""):
             res.append(f"outils.{nom} : l'URL doit contenir {{miroir}} et {{version}}")
+        if not e.get("membre"):
+            res.append(f"outils.{nom} : membre de l'archive absent")
     return res
+
+
+def trouver(manifeste, outil):
+    """Nom et entrée d'un outil, désigné par son nom dans le manifeste ou par son dépôt."""
+    for nom, e in manifeste.get("outils", {}).items():
+        if outil in (nom, e.get("depot")):
+            return nom, e
+    raise ErreurManifeste(f"{outil} : outil absent du manifeste")
 
 
 def adresse(outil, arch, miroir):
     return outil["url"].format(miroir=miroir.rstrip("/"), version=outil["version"], arch=outil["arch"][arch])
 
 
-def telecharger(url, attendu, membre, destination):
-    with tempfile.TemporaryFile() as f:
+def _archive(url):
+    """Télécharge l'archive dans un fichier temporaire ; renvoie le fichier et sa somme."""
+    f = tempfile.TemporaryFile()
+    try:
+        somme = hashlib.sha256()
         with urllib.request.urlopen(url, timeout=300) as reponse:
             lus = 0
             while bloc := reponse.read(1 << 20):
                 lus += len(bloc)
                 if lus > TAILLE_MAX:
                     raise ErreurManifeste(f"{url} : archive de plus de {TAILLE_MAX // 1_000_000} Mo")
+                somme.update(bloc)
                 f.write(bloc)
         f.seek(0)
-        somme = hashlib.sha256()
-        while bloc := f.read(1 << 20):
-            somme.update(bloc)
-        if somme.hexdigest() != attendu:
-            raise ErreurManifeste(f"{url} : somme SHA-256 inattendue {somme.hexdigest()}, attendue {attendu}")
-        f.seek(0)
+        return f, somme.hexdigest()
+    except BaseException:
+        f.close()
+        raise
+
+
+def _membre(archive, membre, url):
+    try:
+        info = archive.getmember(membre)
+    except KeyError:
+        raise ErreurManifeste(f"{url} : {membre} absent de l'archive") from None
+    if not info.isreg():
+        raise ErreurManifeste(f"{url} : {membre} n'est pas un fichier ordinaire")
+    return info
+
+
+def telecharger(url, attendu, membre, destination):
+    f, somme = _archive(url)
+    with f:
+        if somme != attendu:
+            raise ErreurManifeste(f"{url} : somme SHA-256 inattendue {somme}, attendue {attendu}")
         with tarfile.open(fileobj=f, mode="r:gz") as archive:
-            try:
-                info = archive.getmember(membre)
-            except KeyError:
-                raise ErreurManifeste(f"{url} : {membre} absent de l'archive") from None
-            if not info.isreg():
-                raise ErreurManifeste(f"{url} : {membre} n'est pas un fichier ordinaire")
+            info = _membre(archive, membre, url)
             with archive.extractfile(info) as source, open(destination, "wb") as cible:
                 shutil.copyfileobj(source, cible)
     os.chmod(destination, 0o755)
 
 
+def calculer_sommes(outil, miroir):
+    """Somme de l'archive de chaque architecture, après avoir vérifié qu'elle contient
+    l'exécutable attendu."""
+    sommes = {}
+    for arch in ARCHITECTURES:
+        url = adresse(outil, arch, miroir)
+        f, somme = _archive(url)
+        with f, tarfile.open(fileobj=f, mode="r:gz") as archive:
+            _membre(archive, outil["membre"], url)
+        sommes[arch] = somme
+    return sommes
+
+
+def ecrire_sommes(chemin, nom, sommes):
+    """Remplace la ligne sha256 de la section de l'outil, sans toucher au reste du fichier."""
+    texte = Path(chemin).read_text(encoding="utf-8")
+    entete = re.search(rf"^\[outils\.{re.escape(nom)}\]$", texte, re.M)
+    if entete is None:
+        raise ErreurManifeste(f"section [outils.{nom}] introuvable")
+    suivante = re.compile(r"^\[", re.M).search(texte, entete.end())
+    fin = suivante.start() if suivante else len(texte)
+    section = texte[entete.end():fin]
+    lignes = re.findall(r"^sha256 = .*$", section, re.M)
+    if len(lignes) != 1:
+        raise ErreurManifeste(f"[outils.{nom}] : une ligne « sha256 = … » attendue, {len(lignes)} trouvée(s)")
+    nouvelle = "sha256 = { " + ", ".join(f'{a} = "{sommes[a]}"' for a in ARCHITECTURES) + " }"
+    section = section.replace(lignes[0], nouvelle)
+    resultat = texte[:entete.end()] + section + texte[fin:]
+    relu = tomllib.loads(resultat)["outils"][nom]["sha256"]
+    if relu != sommes:
+        raise ErreurManifeste(f"[outils.{nom}] : sommes mal réécrites")
+    Path(chemin).write_text(resultat, encoding="utf-8")
+
+
+def _propres(problemes, nom):
+    return [p for p in problemes if p.startswith((f"outils.{nom} ", f"outils.{nom}."))]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="telecharger.py", description=__doc__.split("\n\n")[0])
-    parser.add_argument("outil", help="nom de l'outil dans le manifeste, ou « verifier »")
-    parser.add_argument("arch", nargs="?", choices=["amd64", "arm64"])
-    parser.add_argument("destination", nargs="?")
+    parser.add_argument("commande", help="« verifier », « sommes », ou le nom d'un outil à télécharger")
+    parser.add_argument("arguments", nargs="*", help="sommes : OUTIL ; téléchargement : ARCH DESTINATION")
     parser.add_argument("--manifeste", default=str(MANIFESTE))
     parser.add_argument("--miroir", default="https://github.com", help="dépôt générique de JFrog vers github.com")
     args = parser.parse_args(argv)
     try:
         manifeste = charger(args.manifeste)
         problemes = erreurs(manifeste)
-        if args.outil == "verifier":
+        if args.commande == "verifier":
+            if args.arguments:
+                parser.error("verifier ne prend pas d'argument")
             for p in problemes:
                 print(f"erreur : {p}", file=sys.stderr)
             if not problemes:
-                print(f"manifeste valide ; délai de carence : {manifeste['carence_jours']} jours")
+                print(f"manifeste valide : {', '.join(manifeste['outils'])}")
             return 1 if problemes else 0
-        if not args.arch or not args.destination:
-            parser.error("ARCH et DESTINATION sont obligatoires pour télécharger")
-        outil = manifeste.get("outils", {}).get(args.outil)
-        if outil is None:
-            raise ErreurManifeste(f"{args.outil} : outil absent du manifeste")
-        propres = [p for p in problemes if p.startswith((f"outils.{args.outil} ", f"outils.{args.outil}."))]
+        if args.commande == "sommes":
+            if len(args.arguments) != 1:
+                parser.error("sommes attend un seul argument : l'outil")
+            nom, outil = trouver(manifeste, args.arguments[0])
+            propres = [p for p in _propres(problemes, nom) if "somme SHA-256" not in p]
+            if propres:
+                raise ErreurManifeste(" ; ".join(propres))
+            sommes = calculer_sommes(outil, args.miroir)
+            ecrire_sommes(args.manifeste, nom, sommes)
+            for arch in ARCHITECTURES:
+                print(f"{nom} {outil['version']} {arch} : {sommes[arch]}")
+            return 0
+        if len(args.arguments) != 2 or args.arguments[0] not in ARCHITECTURES:
+            parser.error(f"téléchargement : ARCH ({' ou '.join(ARCHITECTURES)}) et DESTINATION sont obligatoires")
+        arch, destination = args.arguments
+        nom, outil = trouver(manifeste, args.commande)
+        propres = _propres(problemes, nom)
         if propres:
             raise ErreurManifeste(" ; ".join(propres))
-        telecharger(adresse(outil, args.arch, args.miroir), outil["sha256"][args.arch], outil["membre"], args.destination)
-        print(f"{args.destination} : {args.outil} {outil['version']}, somme vérifiée ({outil['sha256'][args.arch][:12]}…)")
+        telecharger(adresse(outil, arch, args.miroir), outil["sha256"][arch], outil["membre"], destination)
+        print(f"{destination} : {nom} {outil['version']}, somme vérifiée ({outil['sha256'][arch][:12]}…)")
         return 0
-    except (ErreurManifeste, OSError, tomllib.TOMLDecodeError) as e:
+    except (ErreurManifeste, OSError, tarfile.TarError, tomllib.TOMLDecodeError) as e:
         print(f"erreur : {e}", file=sys.stderr)
         return 1
 

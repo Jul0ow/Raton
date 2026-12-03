@@ -22,6 +22,7 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |
 | `templates/` | composant GitLab CI/CD des contrôles déterministes, à inclure dans le dépôt de l'équipe infra |
 | `ci/` | image d'outillage et manifeste de ses outils, valeurs Helm et réseau des runners ([contrôles déterministes](docs/controles.md)) |
+| `renovate.json` | mises à jour de l'outillage par Renovate, après un délai de carence ([mettre à jour un outil](docs/controles.md#mettre-à-jour-un-outil)) |
 | `corpus/` | applications piégées et leurs corrigés, pour mesurer ce que Raton détecte ; jamais utilisé pour relire une vraie application. `corpus/plateforme.yaml` sert d'exemple de fichier de plateforme |
 | `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md)) |
 | `tests/` | tests des schémas, du script et du corpus |

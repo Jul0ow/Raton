@@ -10,9 +10,9 @@
 #     --build-arg PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple \
 #     -t jfrog.example.com/raton/outillage:<version> .
 #
-# Les versions, les dates et les sommes des outils sont dans ci/outils.toml. La construction
-# échoue si une somme ne correspond pas ou si le délai de carence n'est pas respecté.
-# Mettre à jour un outil : docs/controles.md, « Mettre à jour un outil ».
+# Les versions et les sommes des outils sont dans ci/outils.toml ; la construction échoue si
+# une somme ne correspond pas. Renovate tient à jour les outils, les dépendances Python et
+# l'image de base, après le délai de carence (renovate.json, docs/controles.md).
 
 ARG IMAGE_PYTHON=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 

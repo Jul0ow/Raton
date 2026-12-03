@@ -1,0 +1,45 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Mises à jour de l'outillage de Raton : outils de l'image (ci/outils.toml), dépendances Python (ci/requirements-image.txt) et image de base (ci/Dockerfile). Voir docs/controles.md, « Mettre à jour un outil ».",
+    "Seul ci/ est lu : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour."
+  ],
+  "includePaths": ["ci/**"],
+  "enabledManagers": ["custom.regex", "pip_requirements", "dockerfile"],
+  "minimumReleaseAge": "14 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  "dependencyDashboard": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Outils de l'image, publiés sur GitHub : chaque section de ci/outils.toml commence par depot puis version.",
+      "managerFilePatterns": ["/^ci/outils\\.toml$/"],
+      "matchStrings": [
+        "\\[outils\\.[a-z0-9-]+\\]\\ndepot = \"(?<depName>[^\"]+)\"\\nversion = \"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Après le changement de version d'un outil, recalculer ses sommes à partir des archives servies par JFrog. Remplacer jfrog.example.com par le miroir de l'équipe infra.",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["ci/outils.toml"],
+      "postUpgradeTasks": {
+        "commands": [
+          "python3 -I ci/telecharger.py sommes {{{depName}}} --miroir https://jfrog.example.com/artifactory/github"
+        ],
+        "fileFilters": ["ci/outils.toml"],
+        "executionMode": "update",
+        "installTools": { "python": {} }
+      }
+    },
+    {
+      "description": "Une version majeure change souvent les options, les règles ou la sortie d'un outil : le convertisseur est à revoir avant. Elle attend un accord dans le tableau de bord.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

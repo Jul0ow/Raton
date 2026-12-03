@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable. La 8 attend une réponse, et la relecture du 2026-12-01 a ouvert les décisions 11 à 16.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03. La décision 17, Renovate pour les mises à jour de l'outillage, est à valider.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -121,6 +121,33 @@ Fichiers :
   - Les jobs de préparation joignent JFrog.
   - Les jobs d'analyse joignent GitLab : le conteneur d'aide du runner y clone le dépôt et y dépose les artefacts, et il partage le réseau du pod du job.
 
+### Créer un runner ou réutiliser un runner existant
+
+Un runner exécute tout job qu'on lui confie, avec son réseau, ses droits et ce qu'il garde d'un job à l'autre. La question à se poser : **un job malveillant sur ce runner pourrait-il nuire aux autres jobs qu'il sert ?** La documentation de sécurité de GitLab le rappelle : toute personne qui a le rôle Developer sur un projet peut compromettre l'environnement des runners de ce projet.
+
+Créer un runner séparé quand les jobs diffèrent par :
+
+- **la confiance** : un job qui manipule du code non fiable ne partage pas son runner avec des jobs de déploiement ou porteurs de secrets. GitLab conseille des runners dédiés aux jobs sensibles, restreints aux branches protégées ;
+- **le réseau** : avec Kubernetes, un runner a un namespace de jobs, donc une politique réseau. Deux besoins de sortie différents font deux runners : c'est le cas de la préparation (JFrog) et de l'analyse (GitLab) ;
+- **les privilèges** : un job qui demande le mode privilégié, pour construire des images avec Docker-in-Docker par exemple, a son propre runner, et seulement sur des branches protégées ;
+- **l'environnement** : une autre architecture, un GPU, des nœuds dédiés ;
+- **l'équipe qui en répond**, quand l'exploitation, le budget ou les quotas diffèrent.
+
+Réutiliser un runner existant quand seuls changent :
+
+- **l'image** : elle se choisit par job, pas par runner, dans la limite de `allowed_images` ;
+- **les ressources** : avec l'exécuteur Kubernetes, un job ajuste son processeur et sa mémoire par des variables (`KUBERNETES_CPU_REQUEST`, `KUBERNETES_MEMORY_LIMIT`…), sans dépasser les plafonds `*_overwrite_max_allowed` fixés par l'équipe infra. Sans plafond, ces variables sont ignorées ;
+- **les projets**, s'ils ont le même niveau de confiance : un runner de groupe les sert tous, plutôt qu'un runner par projet à entretenir.
+
+Pour tout runner :
+
+- des étiquettes, et « Run untagged jobs » décoché : un job n'y arrive que s'il le demande ;
+- la portée la plus étroite : projet, verrouillé, plutôt que groupe ; groupe plutôt qu'instance ;
+- une durée maximale de job ;
+- pas de cache partagé entre des projets de confiance différente. L'exécuteur Kubernetes crée un pod par job : rien d'autre ne passe d'un job au suivant.
+
+Pour Raton, les deux runners ne servent que le projet de revue, verrouillés sur lui ; ils ne servent à aucun autre pipeline, et aucun autre runner ne sert la revue.
+
 ### Accès au dépôt de l'application : `CI_JOB_TOKEN`
 
 Le job d'analyse clone le dépôt de l'application avec son jeton de job :
@@ -183,19 +210,17 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 
 **Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy fait exception, pour la seule phase de préparation.
 
-**Le manifeste des outils**, [`ci/outils.toml`](../ci/outils.toml), est la seule source des versions. Pour chaque outil, il donne :
+**Le manifeste des outils**, [`ci/outils.toml`](../ci/outils.toml), est la seule source des versions des outils. Pour chaque outil, il donne :
 
+- le dépôt GitHub où l'outil publie ses versions ;
 - la version ;
-- la date de publication et la date d'adoption ;
 - l'adresse de téléchargement ;
 - la somme SHA-256 par architecture.
 
-Il donne aussi la version et les dates des dépendances Python. Le délai de carence y est réglable (`carence_jours`, 14 par défaut).
-
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
-- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, vérifie que chaque version respecte le délai de carence, télécharge l'archive par JFrog, vérifie sa somme et n'en extrait que l'exécutable. La construction échoue au moindre écart.
-- Les dépendances Python sont installées avec leurs sommes ([`ci/requirements-image.txt`](../ci/requirements-image.txt)), en roues seulement, sans aucun paquet source à construire. Les tests vérifient qu'elles ont les versions du manifeste.
+- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog, vérifie sa somme et n'en extrait que l'exécutable. La construction échoue au moindre écart.
+- Les dépendances Python sont installées avec leurs sommes ([`ci/requirements-image.txt`](../ci/requirements-image.txt)), en roues seulement, sans aucun paquet source à construire.
 - Paquets Debian et image de base passent aussi par JFrog.
 - Les scripts et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
@@ -207,12 +232,35 @@ Il donne aussi la version et les dates des dépendances Python. Le délai de car
 
 Un outil de sécurité est une dépendance comme une autre. En mars 2026, la chaîne de publication de Trivy a été compromise : un binaire 0.69.4 piégé est resté disponible environ trois heures, des images 0.69.5 et 0.69.6 ont été publiées sur Docker Hub, et les tags de l'action GitHub `trivy-action` ont été réécrits ([CVE-2026-33634](https://osv.dev/vulnerability/GHSA-69fq-xp46-6x23)). D'où cette procédure :
 
-1. **Choisir une version publiée depuis au moins `carence_jours` jours** (14 par défaut). Ce délai de carence laisse le temps de découvrir une publication piégée. Trivy 0.76.1 a ainsi été préféré à 0.76.2, publié le 2026-11-05.
-2. **Vérifier la signature** du fichier des sommes de la version (cosign, pour Trivy), puis recopier les sommes dans le manifeste, avec la date de publication et la date du jour.
-3. **Mesurer avant d'adopter.** Lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
-4. **Publier l'image** dans JFrog, puis changer son digest dans l'entrée `image` du composant, dans le dépôt de l'équipe infra.
+**Renovate tient les versions à jour**, avec la configuration [`renovate.json`](../renovate.json). Il ne lit que `ci/` : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour.
 
-Relever le délai de carence oblige à reconfirmer les versions épinglées qui ne le respectent plus : la construction échoue tant que leur date d'adoption n'a pas été reportée. Elle ne peut l'être qu'une fois la version assez ancienne.
+| Fichier | Ce que Renovate met à jour | Où il lit les versions et leurs dates |
+|---|---|---|
+| `ci/outils.toml` | la version de chaque outil, puis ses sommes | les versions publiées sur GitHub |
+| `ci/requirements-image.txt` | les versions et les sommes des dépendances Python, avec hashin | PyPI |
+| `ci/Dockerfile` | l'étiquette et le digest de l'image de base | Docker Hub |
+
+1. **Le délai de carence** est de 14 jours (`minimumReleaseAge`). Renovate ne propose une version que 14 jours après sa publication, d'après la date donnée par la source. Avant, il n'ouvre aucune demande de fusion (`internalChecksFilter: strict`). Une version dont il ne connaît pas la date n'est jamais proposée (`minimumReleaseAgeBehaviour: timestamp-required`). Pour changer le délai, on change cette valeur ; une règle `packageRules` peut aussi le régler pour un seul outil. Ce délai laisse le temps de découvrir une publication piégée : Trivy 0.76.1 a ainsi été préféré à 0.76.2, publié le 2026-11-05.
+2. **Les sommes** sont recalculées dans la même demande de fusion. Après avoir changé la version d'un outil, Renovate lance `telecharger.py sommes`, qui télécharge les archives par JFrog, vérifie qu'elles contiennent l'exécutable attendu et réécrit les sommes. Rien n'est exécuté.
+3. **Une version majeure attend un accord** dans le tableau de bord de Renovate : elle change souvent les options, les règles ou la sortie de l'outil, et le convertisseur est à revoir avant. C'est le cas de Betterleaks 2.
+4. **L'équipe infra relit la demande de fusion** :
+   - vérifier la signature du fichier de sommes publié (cosign, pour Trivy) et le comparer aux sommes calculées ;
+   - lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
+5. **Publier l'image** dans JFrog, puis changer son digest dans l'entrée `image` du composant, dans le dépôt de l'équipe infra.
+
+Ce que Renovate demande à l'équipe infra :
+
+- **un Renovate auto-hébergé** sur votre GitLab, par exemple dans un pipeline planifié ;
+- **la commande des sommes autorisée** dans sa configuration globale (`allowedCommands`), par exemple `^python3 -I ci/telecharger\.py sommes [A-Za-z0-9_./-]+ --miroir https://jfrog\.example\.com/\S+$`, et `jfrog.example.com` remplacé dans `renovate.json` ;
+- **l'accès aux dates de publication**, que Renovate lit à la source :
+  - pour les outils, l'API GitHub, avec un jeton GitHub en lecture seule (`GITHUB_COM_TOKEN`) pour ne pas être limité ;
+  - pour l'image de base, Docker Hub, seul registre Docker dont Renovate lit les dates ;
+  - pour les dépendances Python, pypi.org, ou JFrog si la génération des métadonnées `upload-time` y est activée.
+
+  Sans date, une mise à jour n'est jamais proposée : le délai ne peut pas être contourné par erreur, mais la dépendance cesse d'être suivie. Le tableau de bord de Renovate la montre alors en attente.
+- **le réseau du job Renovate** : GitLab, ces sources, et JFrog pour les archives des outils.
+
+Renovate sait aussi mettre à jour l'inclusion du composant dans le dépôt de l'équipe infra, mais seulement si elle désigne une version (`@1.2.0`) et non un commit. Garder le SHA (décision 11), ou passer à une étiquette de version protégée pour que Renovate la suive, reste au choix de l'équipe infra.
 
 Les sommes de cette proposition ont été relevées sur les fichiers de sommes publiés : le 2026-11-13 pour Trivy, le 2026-12-01 pour Betterleaks. Leurs signatures n'ont pas été vérifiées dans la session de développement : c'est la première chose à faire avant de construire l'image.
 
@@ -229,7 +277,7 @@ Betterleaks est le successeur de gitleaks, par son auteur, sous licence MIT. git
   - des options renommées ;
   - plus aucun fichier de configuration chargé automatiquement.
 
-  Passer en version 2 demandera de réécrire le convertisseur et les règles. Ce sera fait quand la 2.0.0 sera publiée depuis le délai de carence, et mesuré sur le corpus.
+  Passer en version 2 demandera de réécrire le convertisseur et les règles. Renovate proposera la 2.0.0 une fois le délai de carence passé ; comme toute version majeure, elle attendra un accord, puis la mesure sur le corpus.
 
 ## Les demandes d'ignorer de l'auteur
 
@@ -433,7 +481,8 @@ Le même pipeline pourra copier les bases d'osv-scanner, et le jeu de règles de
 
 [`ci/telecharger.py`](../ci/telecharger.py) :
 
-- `verifier` contrôle le manifeste des outils et le délai de carence ;
+- `verifier` contrôle le manifeste des outils ;
+- `sommes` recalcule les sommes d'un outil après un changement de version ; Renovate l'appelle ;
 - appelé avec un nom d'outil, il le télécharge pour la construction de l'image.
 
 Betterleaks n'a pas pu tourner dans la session de développement : on n'y exécute pas de code téléchargé.
@@ -449,7 +498,7 @@ Validées le 2026-12-01 :
 
 - (1) **Le pipeline vit dans le dépôt de l'équipe infra**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab.
 - (2) **Une phase registre**, au réseau limité à JFrog, ne recevra que la liste des paquets et des images extraite par l'analyse. Elle sera construite avec la chaîne d'approvisionnement.
-- (3) **L'image** : un outil n'y entre qu'avec son convertisseur, ses tests et un cas du corpus. Délai de carence de 14 jours par défaut, réglable dans le manifeste des outils ; sommes vérifiées ; mesure sur le corpus avant toute mise à jour.
+- (3) **L'image** : un outil n'y entre qu'avec son convertisseur, ses tests et un cas du corpus. Délai de carence de 14 jours par défaut, réglable (dans `renovate.json` si la décision 17 est validée) ; sommes vérifiées ; mesure sur le corpus avant toute mise à jour.
 - (4) **Les demandes d'ignorer de l'auteur** sont neutralisées, c'est-à-dire supprimées de ce que l'outil analyse, et deviennent des constats `injection_relecteurs` de sévérité basse.
 - (5) **Un rapport par contrôle et par outil.** Le convertisseur lit le JSON de l'outil quand SARIF perd de l'information. C'est une précision de la décision 1 du format des constats.
 - (6) **Les sévérités** : un outil ne donne jamais seul `critique` ; un secret, au commit relu comme dans l'historique, est de sévérité haute ; la confiance dépend de la précision de la règle.
@@ -457,18 +506,19 @@ Validées le 2026-12-01 :
 - (9) **Les secrets arrivent par variables d'environnement**, à défaut par fichiers. Une valeur par défaut dans le code est un écart. Un flux vers le coffre reste déclarable dans la matrice, mais signalé comme écart au standard du SI.
 - (10) **Les contrôles 5 à 8 sont des jobs du pipeline, pas des skills.** Ils ne demandent ni entretien ni jugement : un script suffit. Claude intervient avant, pour constituer le dossier, et après, pour la revue par agents et la synthèse. Un skill pourra plus tard aider l'équipe infra à lire les résultats, ou l'auteur à lancer le pré-contrôle.
 
-En attente :
+Validées le 2026-12-03 :
 
 - (8) **Betterleaks tourne sans `--redact`** pour que Raton masque lui-même, pour les quatre raisons données plus haut. Les sorties conservées sont masquées et ne gardent pas l'identité des auteurs de commits.
-
-À valider, issues de la relecture du 2026-12-01 :
-
 - (11) **Le pipeline est un composant du catalogue CI/CD**, inclus épinglé sur un commit, avec des entrées typées.
 - (12) **Betterleaks 1.10.1 remplace gitleaks.** Le passage à la version 2 se fera quand la 2.0.0 aura passé le délai de carence, avec un convertisseur et des règles réécrits.
 - (13) **Les jobs tournent sous l'UID 10001**, réglable à la construction de l'image, plutôt que 1001, pour les raisons données plus haut.
 - (14) **Une installation du chart `gitlab-runner` par runner**, gestionnaires dans `raton-runners`, jobs dans leur namespace.
 - (15) **Les rapports Raton sont aussi convertis au format Code Quality**, pour les afficher dans GitLab Premium.
 - (16) **Les bases de Trivy passent par un dépôt distant de JFrog**, puis, si l'équipe infra le souhaite, par un pipeline planifié qui en garde des copies datées.
+
+À valider, issue de la relecture du 2026-12-03 :
+
+- (17) **Renovate met à jour l'outillage** : outils, dépendances Python et image de base, après un délai de carence de 14 jours (`minimumReleaseAge`) lu sur la date de publication à la source. Les champs de dates du manifeste disparaissent. Les sommes des outils sont recalculées dans la même demande de fusion ; une version majeure attend un accord.
 
 ## Reporté
 

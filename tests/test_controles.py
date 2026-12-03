@@ -40,6 +40,7 @@ DOCKERFILE = RACINE / "ci" / "Dockerfile"
 COMPOSANT = RACINE / "templates" / "controles.yml"
 EXIGENCES_PIP = RACINE / "ci" / "requirements-image.txt"
 MANIFESTE_OUTILS = RACINE / "ci" / "outils.toml"
+RENOVATE = RACINE / "renovate.json"
 RUNNERS = RACINE / "ci" / "runners"
 sys.path.insert(0, str(RACINE / "ci"))
 
@@ -595,7 +596,7 @@ class TestImageEtPipeline(unittest.TestCase):
 
     def test_manifeste_valide(self):
         self.assertEqual(telecharger.erreurs(self.manifeste), [])
-        self.assertEqual(self.manifeste["carence_jours"], 14)
+        self.assertEqual(telecharger.trouver(self.manifeste, "aquasecurity/trivy")[0], "trivy")
 
     def test_image_lit_le_manifeste(self):
         self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
@@ -618,7 +619,7 @@ class TestImageEtPipeline(unittest.TestCase):
     def test_dependances_python_epinglees(self):
         texte = EXIGENCES_PIP.read_text(encoding="utf-8")
         versions = dict(re.findall(r"^([a-z0-9-]+)==(\S+) \\$", texte, re.M))
-        self.assertEqual(versions, {n: e["version"] for n, e in self.manifeste["python"].items()})
+        self.assertGreaterEqual(set(versions), {"jsonschema", "pyyaml"})
         for bloc in re.split(r"\n(?=[a-z])", texte.split("\n\n", 1)[1].strip()):
             self.assertRegex(bloc, r"--hash=sha256:[0-9a-f]{64}")
 
@@ -673,9 +674,35 @@ class TestImageEtPipeline(unittest.TestCase):
         self.assertEqual(refus, set(destinations))
 
 
-def archive(rep, membre, contenu=b"#!/bin/sh\necho outil\n", lien=False):
+    def test_renovate_delai_de_carence(self):
+        config = json.loads(RENOVATE.read_text(encoding="utf-8"))
+        self.assertEqual(config["minimumReleaseAge"], "14 days")
+        self.assertEqual(config["minimumReleaseAgeBehaviour"], "timestamp-required")  # sans date de publication, pas de mise à jour
+        self.assertEqual(config["internalChecksFilter"], "strict")  # aucune demande de fusion avant la fin du délai
+        self.assertEqual(config["includePaths"], ["ci/**"])  # jamais les applications du corpus
+        # Motif par défaut du gestionnaire pip_requirements de Renovate.
+        self.assertRegex("ci/requirements-image.txt", r"(^|/)[\w-]*requirements([-._]\w+)?\.(txt|pip)$")
+        (regle,) = [r for r in config["packageRules"] if "postUpgradeTasks" in r]
+        taches = regle["postUpgradeTasks"]
+        (commande,) = taches["commands"]
+        self.assertTrue(commande.startswith("python3 -I ci/telecharger.py sommes {{{depName}}} --miroir https://"))
+        self.assertEqual(taches["fileFilters"], ["ci/outils.toml"])
+
+    def test_renovate_lit_le_manifeste(self):
+        config = json.loads(RENOVATE.read_text(encoding="utf-8"))
+        (gestionnaire,) = config["customManagers"]
+        self.assertTrue(any(re.search(m.strip("/"), "ci/outils.toml") for m in gestionnaire["managerFilePatterns"]))
+        # Renovate écrit les groupes nommés (?<nom>…), Python (?P<nom>…).
+        motif = re.compile(gestionnaire["matchStrings"][0].replace("(?<", "(?P<"))
+        trouves = {m["depName"]: m["currentValue"] for m in motif.finditer(MANIFESTE_OUTILS.read_text(encoding="utf-8"))}
+        self.assertEqual(trouves, {e["depot"]: e["version"] for e in self.manifeste["outils"].values()})
+        version = re.compile(gestionnaire["extractVersionTemplate"].replace("(?<", "(?P<"))
+        self.assertEqual(version.match("v1.10.1")["version"], "1.10.1")
+
+
+def archive(rep, membre, contenu=b"#!/bin/sh\necho outil\n", lien=False, arch="x64"):
     (rep / "v1.0.0").mkdir(exist_ok=True)
-    chemin = rep / "v1.0.0" / "outil_x64.tar.gz"
+    chemin = rep / "v1.0.0" / f"outil_{arch}.tar.gz"
     with tarfile.open(chemin, "w:gz") as tar:
         info = tarfile.TarInfo(membre)
         if lien:
@@ -695,18 +722,24 @@ class TestTelecharger(unittest.TestCase):
     def tearDown(self):
         self._rep.cleanup()
 
-    def manifeste(self, somme, publie="2026-11-01", adopte="2026-11-20", carence=14):
+    def manifeste(self, somme, depot="editeur/outil"):
         chemin = self.rep / "outils.toml"
         chemin.write_text(
-            f"carence_jours = {carence}\n"
+            "# Manifeste de test\n\n"
             "[outils.outil]\n"
+            f'depot = "{depot}"\n'
             'version = "1.0.0"\n'
-            f"publie = {publie}\n"
-            f"adopte = {adopte}\n"
             'url = "{miroir}/v{version}/outil_{arch}.tar.gz"\n'
             'membre = "outil"\n'
             'arch = { amd64 = "x64", arm64 = "arm64" }\n'
             f'sha256 = {{ amd64 = "{somme}", arm64 = "{"0" * 64}" }}\n'
+            "\n[outils.autre]\n"
+            'depot = "editeur/autre"\n'
+            'version = "2.0.0"\n'
+            'url = "{miroir}/autre/v{version}/autre_{arch}.tar.gz"\n'
+            'membre = "autre"\n'
+            'arch = { amd64 = "x64", arm64 = "arm64" }\n'
+            f'sha256 = {{ amd64 = "{"a" * 64}", arm64 = "{"b" * 64}" }}\n'
         )
         return chemin
 
@@ -743,17 +776,43 @@ class TestTelecharger(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertFalse((self.rep / "dest").exists())
 
-    def test_carence_non_respectee(self):
-        manifeste = self.manifeste(self.somme(archive(self.rep, "outil")), publie="2026-11-15", adopte="2026-11-20")
-        code, erreur = self.lancer(manifeste, "outil", "amd64", str(self.rep / "dest"))
+    def test_depot_obligatoire(self):
+        code, erreur = self.lancer(self.manifeste("1" * 64, depot=""), "verifier")
         self.assertEqual(code, 1)
-        self.assertIn("le délai de carence est de 14 jours", erreur)
-        self.assertFalse((self.rep / "dest").exists())
-        self.assertEqual(self.lancer(manifeste, "verifier")[0], 1)
+        self.assertIn("outils.outil : dépôt GitHub", erreur)
 
-    def test_carence_reglable(self):
-        manifeste = self.manifeste(self.somme(archive(self.rep, "outil")), publie="2026-11-15", adopte="2026-11-20", carence=3)
-        self.assertEqual(self.lancer(manifeste, "verifier")[0], 0)
+    def test_sommes_recalculees(self):
+        manifeste = self.manifeste("1" * 64)
+        sommes = {
+            arch: self.somme(archive(self.rep, "outil", contenu=f"outil {arch}".encode(), arch=nom))
+            for arch, nom in (("amd64", "x64"), ("arm64", "arm64"))
+        }
+        avant = manifeste.read_text(encoding="utf-8")
+        code, erreur = self.lancer(manifeste, "sommes", "editeur/outil")  # Renovate passe le dépôt
+        self.assertEqual(code, 0, erreur)
+        apres = manifeste.read_text(encoding="utf-8")
+        self.assertEqual(tomllib.loads(apres)["outils"]["outil"]["sha256"], sommes)
+        changees = [(a, b) for a, b in zip(avant.splitlines(), apres.splitlines()) if a != b]
+        self.assertEqual(len(changees), 1)  # seule la ligne des sommes de l'outil, l'autre outil intact
+        self.assertTrue(changees[0][1].startswith("sha256 = { amd64 = "))
+        dest = self.rep / "dest"
+        self.assertEqual(self.lancer(manifeste, "outil", "arm64", str(dest))[0], 0)
+        self.assertEqual(dest.read_bytes(), b"outil arm64")
+
+    def test_sommes_refusees_sans_executable(self):
+        manifeste = self.manifeste("1" * 64)
+        archive(self.rep, "outil", arch="x64")
+        archive(self.rep, "outil-renomme", arch="arm64")
+        avant = manifeste.read_text(encoding="utf-8")
+        code, erreur = self.lancer(manifeste, "sommes", "outil")
+        self.assertEqual(code, 1)
+        self.assertIn("outil absent de l'archive", erreur)
+        self.assertEqual(manifeste.read_text(encoding="utf-8"), avant)
+
+    def test_outil_inconnu(self):
+        code, erreur = self.lancer(self.manifeste("1" * 64), "sommes", "editeur/inconnu")
+        self.assertEqual(code, 1)
+        self.assertIn("absent du manifeste", erreur)
 
 
 if __name__ == "__main__":
