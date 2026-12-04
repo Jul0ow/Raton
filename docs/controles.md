@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, la 17 (Renovate pour les mises à jour de l'outillage) le 2026-12-04.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, la 17 (Renovate pour les mises à jour de l'outillage) le 2026-12-04. La décision 18, Renovate limité à JFrog, est à valider.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -210,20 +210,18 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 
 **Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy fait exception, pour la seule phase de préparation.
 
-**Le manifeste des outils**, [`ci/outils.toml`](../ci/outils.toml), est la seule source des versions des outils. Pour chaque outil, il donne l'adresse de téléchargement, puis une ligne par architecture :
+**Le manifeste des outils**, [`ci/outils.toml`](../ci/outils.toml), est la seule source des versions des outils. Pour chaque outil, il donne :
 
 - le dépôt GitHub où l'outil publie ses versions ;
 - l'étiquette exacte de la version, « v » compris ;
-- le nom de l'architecture dans le nom de l'archive ;
-- la somme SHA-256 de l'archive.
-
-Renovate met à jour la version et la somme de chaque ligne. Si les architectures d'un outil n'ont plus la même version, la construction s'arrête.
+- l'adresse de téléchargement ;
+- la somme SHA-256 par architecture.
 
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
 - [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog, vérifie sa somme et n'en extrait que l'exécutable. La construction échoue au moindre écart.
-- Les dépendances Python sont installées avec leurs sommes ([`ci/requirements-image.txt`](../ci/requirements-image.txt)), en roues seulement, sans aucun paquet source à construire.
-- Paquets Debian et image de base passent aussi par JFrog.
+- Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
+- Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
 - Les scripts et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
   - Sans espace de noms utilisateur, l'UID d'un conteneur est aussi celui du nœud, et les UID bas comme 1001 y désignent souvent de vrais comptes ou d'autres images.
@@ -234,39 +232,44 @@ Renovate met à jour la version et la somme de chaque ligne. Si les architecture
 
 Un outil de sécurité est une dépendance comme une autre. En mars 2026, la chaîne de publication de Trivy a été compromise : un binaire 0.69.4 piégé est resté disponible environ trois heures, des images 0.69.5 et 0.69.6 ont été publiées sur Docker Hub, et les tags de l'action GitHub `trivy-action` ont été réécrits ([CVE-2026-33634](https://osv.dev/vulnerability/GHSA-69fq-xp46-6x23)). D'où cette procédure :
 
-**Renovate tient les versions à jour**, avec la configuration [`renovate.json`](../renovate.json). Il ne lit que `ci/` : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour.
+**Renovate tient les versions à jour**, avec la configuration [`renovate.json`](../renovate.json). Il ne lit que `ci/` : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour. Il ne joint que GitLab et JFrog : tout ce qu'il propose doit d'abord être arrivé dans JFrog.
 
-| Fichier | Ce que Renovate met à jour | Où il lit les versions et leurs dates |
-|---|---|---|
-| `ci/outils.toml` | la version et la somme de chaque architecture | les versions publiées sur GitHub et leur fichier de sommes |
-| `ci/requirements-image.txt` | les versions et les sommes des dépendances Python, avec hashin | PyPI |
-| `ci/Dockerfile` | l'étiquette et le digest de l'image de base | Docker Hub |
+| Fichier | Ce que Renovate met à jour | Où il lit les versions | Date retenue pour le délai |
+|---|---|---|---|
+| `ci/outils.toml` | la version de chaque outil, puis ses sommes | les dossiers de versions du dépôt générique de JFrog qui reprend les chemins de GitHub | l'arrivée de la version dans JFrog |
+| `ci/requirements-image.in`, puis `.txt` | les versions, puis les sommes avec pip-compile | le dépôt PyPI de JFrog | la publication sur PyPI (`upload-time`) |
+| `ci/Dockerfile` | l'étiquette et le digest de l'image de base | le dépôt Docker de JFrog | aucune : accord humain |
 
-1. **Le délai de carence** est de 14 jours (`minimumReleaseAge`). Renovate ne propose une version que 14 jours après sa publication, d'après la date donnée par la source. Avant, il n'ouvre aucune demande de fusion (`internalChecksFilter: strict`). Une version dont il ne connaît pas la date n'est jamais proposée (`minimumReleaseAgeBehaviour: timestamp-required`). Pour changer le délai, on change cette valeur ; une règle `packageRules` peut aussi le régler pour un seul outil. Ce délai laisse le temps de découvrir une publication piégée : Trivy 0.76.1 a ainsi été préféré à 0.76.2, publié le 2026-11-05.
-2. **Les sommes changent avec la version**, dans la même demande de fusion, sans script. La source `github-release-attachments` de Renovate retrouve la somme épinglée dans le fichier de sommes de la version actuelle, en déduit le nom de l'archive, puis lit la somme de la même archive dans le fichier de sommes de la nouvelle version.
-   - Renovate ne lit ainsi que les fichiers de moins de 5 Ko joints à la version. Ceux de Trivy et de Betterleaks font 2,1 Ko et 618 octets ; au-delà, il téléchargerait et hacherait les archives elles-mêmes.
-   - S'il ne retrouve pas la somme épinglée, il garde l'ancienne somme : la construction échoue alors sur la somme de la nouvelle archive. L'erreur se voit, rien de faux n'est construit.
-   - Une même version republiée avec d'autres archives n'est jamais acceptée : Renovate ne propose une nouvelle somme qu'avec une nouvelle version.
+1. **Le délai de carence** est de 14 jours (`minimumReleaseAge`). Avant, Renovate n'ouvre aucune demande de fusion (`internalChecksFilter: strict`). Une version dont il ne connaît pas la date n'est pas proposée (`minimumReleaseAgeBehaviour: timestamp-required`). Pour changer le délai, on change cette valeur ; une règle `packageRules` peut aussi le régler pour une seule dépendance. Ce délai laisse le temps de découvrir une publication piégée : Trivy 0.76.1 a ainsi été préféré à 0.76.2, publié le 2026-11-05.
+   - **Outils** : le délai court depuis la date du dossier de la version dans JFrog, c'est-à-dire son arrivée. Elle est postérieure à la publication : le délai réel est au moins de 14 jours.
+   - **Python** : il court depuis la publication sur PyPI, que JFrog transmet si la génération des métadonnées `upload-time` est activée sur le dépôt.
+   - **Image de base** : par JFrog, Renovate ne connaît pas la date de publication, qu'il ne lit que sur Docker Hub. La mise à jour n'est ouverte qu'après un accord dans le tableau de bord de Renovate : vérifier d'abord que la version a passé le délai.
+2. **Les sommes changent avec la version**, dans la même demande de fusion :
+   - pour un outil, Renovate lance `telecharger.py sommes` après avoir changé la version. Le script télécharge les archives par JFrog, vérifie qu'elles contiennent l'exécutable attendu et réécrit les sommes. Rien n'est exécuté ;
+   - pour Python, Renovate relance pip-compile avec la commande inscrite en tête de `requirements-image.txt`. pip-compile relève les sommes dans l'index de JFrog. Un paquet nouveau tiré par une mise à jour apparaît dans `requirements-image.txt` sans être passé par le délai : l'épingler dans `requirements-image.in` ;
+   - pour l'image de base, le digest suit l'étiquette.
 3. **Une version majeure attend un accord** dans le tableau de bord de Renovate : elle change souvent les options, les règles ou la sortie de l'outil, et le convertisseur est à revoir avant. C'est le cas de Betterleaks 2.
 4. **L'équipe infra relit la demande de fusion** :
-   - vérifier la signature du fichier de sommes publié (cosign, pour Trivy) : c'est de lui que viennent les nouvelles sommes ;
+   - comparer les sommes d'un outil au fichier de sommes publié avec la version, et vérifier la signature de ce fichier (cosign, pour Trivy). Les sommes calculées sont celles des archives arrivées dans JFrog : c'est ce contrôle qui garantit qu'elles sont celles de l'éditeur ;
    - lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
 5. **Publier l'image** dans JFrog, puis changer son digest dans l'entrée `image` du composant, dans le dépôt de l'équipe infra.
 
 Ce que Renovate demande à l'équipe infra :
 
-- **un Renovate auto-hébergé** sur votre GitLab, par exemple dans un pipeline planifié ;
-- **l'accès aux dates de publication**, que Renovate lit à la source :
-  - pour les outils, l'API GitHub, avec un jeton GitHub en lecture seule (`GITHUB_COM_TOKEN`) pour ne pas être limité ; les fichiers de sommes se téléchargent aussi depuis GitHub ;
-  - pour l'image de base, Docker Hub, seul registre Docker dont Renovate lit les dates ;
-  - pour les dépendances Python, pypi.org, ou JFrog si la génération des métadonnées `upload-time` y est activée.
+- **un Renovate auto-hébergé** sur votre GitLab, par exemple dans un pipeline planifié, avec **l'image `-full`** tirée par JFrog. L'image par défaut installe ses outils (Python, pip-tools…) à l'exécution, depuis Internet ; l'image `-full` les contient déjà ;
+- **les identifiants de JFrog** dans sa configuration globale (`hostRules`), si les dépôts ne sont pas lisibles anonymement ;
+- **la commande des sommes autorisée** dans sa configuration globale (`allowedCommands`), par exemple `^python3 -I ci/telecharger\.py sommes [A-Za-z0-9_./-]+ --miroir https://jfrog\.example\.com/\S+$` ;
+- **dans JFrog** :
+  - un dépôt générique où chaque version d'outil arrive sous les chemins de GitHub : `<dépôt GitHub>/releases/download/<étiquette>/<archive>`, avec les archives des deux architectures. Renovate liste le dossier `releases/download/` de chaque outil : une version n'existe pour lui qu'une fois son dossier créé dans JFrog. Avec un dépôt distant vers github.com, ce dossier n'apparaît qu'une fois l'archive téléchargée une première fois ;
+  - un dépôt PyPI distant avec la génération des métadonnées `upload-time` activée ;
+  - un dépôt Docker distant vers Docker Hub, qui liste les étiquettes ;
+- **remplacer `jfrog.example.com`** et les noms de dépôts dans `renovate.json`, `ci/Dockerfile` et `ci/requirements-image.in`.
 
-  Sans date, une mise à jour n'est jamais proposée : le délai ne peut pas être contourné par erreur, mais la dépendance cesse d'être suivie. Le tableau de bord de Renovate la montre alors en attente.
-- **le réseau du job Renovate** : GitLab et ces sources. Aucune commande à autoriser : Renovate n'exécute rien du dépôt.
+Une version que Renovate ne trouve pas dans JFrog, ou dont il ne connaît pas la date, n'est pas proposée : rien ne contourne le délai. Le risque est inverse : un outil qui vieillit sans que personne le voie. Le tableau de bord de Renovate montre les dépendances en attente et les recherches en échec ; il faut le consulter.
 
 Renovate sait aussi mettre à jour l'inclusion du composant dans le dépôt de l'équipe infra, mais seulement si elle désigne une version (`@1.2.0`) et non un commit. Garder le SHA (décision 11), ou passer à une étiquette de version protégée pour que Renovate la suive, reste au choix de l'équipe infra.
 
-Les sommes de cette proposition ont été relevées sur les fichiers de sommes publiés : le 2026-11-13 pour Trivy, le 2026-12-01 pour Betterleaks, puis comparées de nouveau à ces fichiers le 2026-12-04. Leurs signatures n'ont pas été vérifiées dans la session de développement : c'est la première chose à faire avant de construire l'image.
+Les sommes de cette proposition ont été relevées sur les fichiers de sommes publiés : le 2026-11-13 pour Trivy, le 2026-12-01 pour Betterleaks, puis comparées de nouveau à ces fichiers le 2026-12-04. Le premier `requirements-image.txt` a été écrit à la main au format de pip-compile, avec les sommes relevées sur PyPI le 2026-11-13 ; la première exécution de pip-compile le complétera. Leurs signatures n'ont pas été vérifiées dans la session de développement : c'est la première chose à faire avant de construire l'image.
 
 ### Betterleaks plutôt que gitleaks
 
@@ -486,6 +489,7 @@ Le même pipeline pourra copier les bases d'osv-scanner, et le jeu de règles de
 [`ci/telecharger.py`](../ci/telecharger.py) :
 
 - `verifier` contrôle le manifeste des outils ;
+- `sommes` recalcule les sommes d'un outil, à partir des archives servies par JFrog, après un changement de version ; Renovate l'appelle ;
 - appelé avec un nom d'outil, il le télécharge pour la construction de l'image.
 
 Betterleaks n'a pas pu tourner dans la session de développement : on n'y exécute pas de code téléchargé.
@@ -522,6 +526,14 @@ Validées le 2026-12-03 :
 Validée le 2026-12-04 :
 
 - (17) **Renovate met à jour l'outillage** : outils, dépendances Python et image de base, après un délai de carence de 14 jours (`minimumReleaseAge`) lu sur la date de publication à la source. Les champs de dates du manifeste disparaissent. Renovate change la version et la somme ensemble, d'après le fichier de sommes publié ; aucun script ne calcule de somme. Une version majeure attend un accord.
+
+À valider :
+
+- (18) **Renovate ne joint que GitLab et JFrog.** Elle remplace, dans la décision 17, la lecture des dates et des sommes à la source.
+  - Il lit les versions des outils dans les dossiers d'un dépôt générique de JFrog, où l'équipe infra les fait arriver ; le délai de carence court depuis leur arrivée.
+  - Il recalcule les sommes des outils avec `telecharger.py sommes`, commande autorisée dans sa configuration globale. À défaut, on retirerait les sommes des outils : la construction ferait alors confiance à JFrog.
+  - Les dépendances Python passent à pip-compile, seul moyen de mettre à jour leurs sommes par JFrog.
+  - L'image de base, sans date par JFrog, est mise à jour après un accord dans le tableau de bord.
 
 ## Reporté
 

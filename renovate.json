@@ -1,11 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Mises à jour de l'outillage de Raton : outils de l'image (ci/outils.toml), dépendances Python (ci/requirements-image.txt) et image de base (ci/Dockerfile). Voir docs/controles.md, « Mettre à jour un outil ».",
+    "Mises à jour de l'outillage de Raton : outils de l'image (ci/outils.toml), dépendances Python (ci/requirements-image.in et .txt) et image de base (ci/Dockerfile). Voir docs/controles.md, « Mettre à jour un outil ».",
+    "Renovate ne joint que GitLab et JFrog. Remplacer jfrog.example.com par le vôtre, ici comme dans ci/Dockerfile et ci/requirements-image.in.",
     "Seul ci/ est lu : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour."
   ],
   "includePaths": ["ci/**"],
-  "enabledManagers": ["custom.regex", "pip_requirements", "dockerfile"],
+  "enabledManagers": ["custom.regex", "pip-compile", "dockerfile"],
+  "pip-compile": {
+    "managerFilePatterns": ["/^ci/requirements-image\\.txt$/"]
+  },
   "minimumReleaseAge": "14 days",
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "internalChecksFilter": "strict",
@@ -13,15 +17,35 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Outils de l'image, publiés sur GitHub : une ligne par architecture dans ci/outils.toml. La source github-release-attachments retrouve la somme actuelle dans le fichier de sommes de la version actuelle, puis lit celle de la même archive dans la nouvelle version.",
+      "description": "Outils de l'image : Renovate liste les dossiers de versions du dépôt générique de JFrog qui reprend les chemins de GitHub, avec leur date d'arrivée dans JFrog. Chaque section de ci/outils.toml commence par depot puis version.",
       "managerFilePatterns": ["/^ci/outils\\.toml$/"],
       "matchStrings": [
-        "(?:amd64|arm64) = \\{ depot = \"(?<depName>[^\"]+)\", version = \"(?<currentValue>[^\"]+)\", archive = \"[^\"]+\", sha256 = \"(?<currentDigest>[0-9a-f]{64})\" \\}"
+        "\\[outils\\.[a-z0-9-]+\\]\\ndepot = \"(?<depName>[^\"]+)\"\\nversion = \"(?<currentValue>[^\"]+)\""
       ],
-      "datasourceTemplate": "github-release-attachments"
+      "datasourceTemplate": "artifactory",
+      "registryUrlTemplate": "https://jfrog.example.com/artifactory/github/",
+      "packageNameTemplate": "{{{depName}}}/releases/download/"
     }
   ],
   "packageRules": [
+    {
+      "description": "Après le changement de version d'un outil, recalculer ses sommes à partir des archives servies par JFrog. La commande doit être autorisée dans la configuration globale de Renovate (allowedCommands).",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["ci/outils.toml"],
+      "postUpgradeTasks": {
+        "commands": [
+          "python3 -I ci/telecharger.py sommes {{{depName}}} --miroir https://jfrog.example.com/artifactory/github"
+        ],
+        "fileFilters": ["ci/outils.toml"],
+        "executionMode": "update"
+      }
+    },
+    {
+      "description": "Image de base : par JFrog, Renovate ne connaît pas la date de publication, qu'il ne lit que sur Docker Hub. La mise à jour est proposée sans attendre, mais n'est ouverte qu'après accord dans le tableau de bord : vérifier d'abord que la version a passé le délai de carence.",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "dependencyDashboardApproval": true
+    },
     {
       "description": "Une version majeure change souvent les options, les règles ou la sortie d'un outil : le convertisseur est à revoir avant. Elle attend un accord dans le tableau de bord.",
       "matchUpdateTypes": ["major"],

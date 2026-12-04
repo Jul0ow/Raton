@@ -1,0 +1,19 @@
+# Dépendances Python des scripts de Raton, source de requirements-image.txt.
+#
+# Chaque paquet est épinglé ici, y compris ceux que jsonschema tire : Renovate les met à
+# jour un par un après le délai de carence, puis relance pip-compile, qui réécrit
+# requirements-image.txt avec les sommes de chaque fichier. Un paquet qui apparaîtrait dans
+# requirements-image.txt sans figurer ici n'a pas eu de délai de carence : l'ajouter ici.
+#
+# Tout passe par le dépôt PyPI de JFrog ; remplacer jfrog.example.com par le vôtre. Le
+# dépôt doit générer les métadonnées upload-time, d'où Renovate tire les dates.
+# Régénérer à la main, depuis la racine du dépôt, avec la commande inscrite en tête de
+# requirements-image.txt.
+--index-url https://jfrog.example.com/artifactory/api/pypi/pypi/simple
+
+attrs==26.1.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+pyyaml==6.0.3
+referencing==0.37.0
+rpds-py==2026.6.3

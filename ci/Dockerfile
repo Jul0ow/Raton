@@ -5,21 +5,25 @@
 # Construite par l'équipe infra et poussée dans JFrog ; le pipeline l'utilise par digest
 # (entrée « image » du composant). Contexte de construction : la racine du dépôt Raton.
 #
-#   docker build -f ci/Dockerfile \
-#     --build-arg MIROIR_GITHUB=https://jfrog.example.com/artifactory/github \
-#     --build-arg PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple \
-#     -t jfrog.example.com/raton/outillage:<version> .
+#   docker build -f ci/Dockerfile -t jfrog.example.com/raton/outillage:<version> .
+#
+# Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et
+# Debian. Remplacer jfrog.example.com par le vôtre, ici (IMAGE_PYTHON, MIROIR_GITHUB,
+# PIP_INDEX_URL) comme dans renovate.json et requirements-image.in.
 #
 # Les versions et les sommes des outils sont dans ci/outils.toml ; la construction échoue si
 # une somme ne correspond pas. Renovate tient à jour les outils, les dépendances Python et
-# l'image de base, après le délai de carence (renovate.json, docs/controles.md).
+# l'image de base (renovate.json, docs/controles.md, « Mettre à jour un outil »).
 
-ARG IMAGE_PYTHON=python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
+# Image Python officielle de Docker Hub, par le dépôt Docker distant de JFrog. Renovate y
+# lit l'étiquette et le digest.
+ARG IMAGE_PYTHON=jfrog.example.com/docker/library/python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
 # --- Outils : archives téléchargées par JFrog, sommes vérifiées, seul l'exécutable gardé ---
 FROM ${IMAGE_PYTHON} AS outils
 ARG TARGETARCH
-ARG MIROIR_GITHUB=https://github.com
+# Dépôt générique de JFrog où arrivent les versions des outils, sous les chemins de GitHub.
+ARG MIROIR_GITHUB=https://jfrog.example.com/artifactory/github
 COPY ci/outils.toml ci/telecharger.py /tmp/raton/
 RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
@@ -32,7 +36,7 @@ RUN set -eu; \
 
 # --- Image finale --------------------------------------------------------------------
 FROM ${IMAGE_PYTHON}
-ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple
 # Utilisateur des jobs. Au-dessus de 10000 : sans espace de noms utilisateur, l'UID du
 # conteneur est celui du nœud, et les UID bas y désignent souvent de vrais comptes. Trivy
 # (KSV020) et Checkov (CKV_K8S_40) signalent un UID inférieur. Le changer ici impose de
@@ -49,6 +53,9 @@ RUN apt-get update \
 #   COPY ac-interne.crt /usr/local/share/ca-certificates/
 #   RUN update-ca-certificates
 
+# requirements-image.txt est produit par pip-compile à partir de requirements-image.in.
+# pip l'installe avec --require-hashes --only-binary=:all: --no-deps : aucun paquet source,
+# donc aucun setup.py exécuté, et rien d'autre que ce qui est listé.
 COPY ci/requirements-image.txt /tmp/requirements-image.txt
 RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
       --index-url "$PIP_INDEX_URL" -r /tmp/requirements-image.txt \
