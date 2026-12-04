@@ -1,14 +1,13 @@
-# Outils de l'image d'outillage : versions et sommes épinglées.
+# Outils de l'image d'outillage : versions épinglées.
 #
 # Ce fichier est la seule source des versions des outils. Renovate les tient à jour
 # (renovate.json, à la racine du dépôt), en ne passant que par JFrog :
 #   - il lit les versions arrivées dans le dépôt générique de JFrog qui reprend les chemins
 #     de GitHub (<depot>/releases/download/<version>/), avec leur date d'arrivée ;
 #   - il ne propose une version qu'une fois passé le délai de carence, compté depuis cette
-#     date ;
-#   - dans la même demande de fusion, il recalcule les sommes avec « telecharger.py sommes »,
-#     à partir des archives servies par JFrog.
-# La construction de l'image (ci/telecharger.py) refuse une archive dont la somme diffère.
+#     date.
+# Les archives ne sont pas vérifiées par une somme : l'équipe infra fait confiance à JFrog
+# (décision 18 de docs/controles.md).
 #
 # Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
 # intercalée : c'est ce que lit Renovate. « depot » est le dépôt GitHub où l'outil publie
@@ -23,7 +22,6 @@ role = "secrets dans l'arbre et l'historique git"
 url = "{miroir}/{depot}/releases/download/{version}/betterleaks_{numero}_linux_{arch}.tar.gz"
 membre = "betterleaks"
 arch = { amd64 = "x64", arm64 = "arm64" }
-sha256 = { amd64 = "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e", arm64 = "62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf" }
 
 [outils.trivy]
 depot = "aquasecurity/trivy"
@@ -32,4 +30,3 @@ role = "base de vulnérabilités ; puis CVE, licences, SBOM et configuration du 
 url = "{miroir}/{depot}/releases/download/{version}/trivy_{numero}_Linux-{arch}.tar.gz"
 membre = "trivy"
 arch = { amd64 = "64bit", arm64 = "ARM64" }
-sha256 = { amd64 = "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0", arm64 = "e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f" }

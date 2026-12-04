@@ -11,15 +11,16 @@
 # Debian. Remplacer jfrog.example.com par le vôtre, ici (IMAGE_PYTHON, MIROIR_GITHUB,
 # PIP_INDEX_URL) comme dans renovate.json et requirements-image.in.
 #
-# Les versions et les sommes des outils sont dans ci/outils.toml ; la construction échoue si
-# une somme ne correspond pas. Renovate tient à jour les outils, les dépendances Python et
-# l'image de base (renovate.json, docs/controles.md, « Mettre à jour un outil »).
+# Les versions des outils sont dans ci/outils.toml. Leurs archives ne sont pas vérifiées par
+# une somme : l'équipe infra fait confiance à JFrog ; la somme reçue est écrite dans le
+# journal. Renovate tient à jour les outils, les dépendances Python et l'image de base
+# (renovate.json, docs/controles.md, « Mettre à jour un outil »).
 
 # Image Python officielle de Docker Hub, par le dépôt Docker distant de JFrog. Renovate y
 # lit l'étiquette et le digest.
 ARG IMAGE_PYTHON=jfrog.example.com/docker/library/python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
-# --- Outils : archives téléchargées par JFrog, sommes vérifiées, seul l'exécutable gardé ---
+# --- Outils : archives téléchargées par JFrog, seul l'exécutable gardé ------------------
 FROM ${IMAGE_PYTHON} AS outils
 ARG TARGETARCH
 # Dépôt générique de JFrog où arrivent les versions des outils, sous les chemins de GitHub.

@@ -2,7 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "Mises à jour de l'outillage de Raton : outils de l'image (ci/outils.toml), dépendances Python (ci/requirements-image.in et .txt) et image de base (ci/Dockerfile). Voir docs/controles.md, « Mettre à jour un outil ».",
-    "Renovate ne joint que GitLab et JFrog. Remplacer jfrog.example.com par le vôtre, ici comme dans ci/Dockerfile et ci/requirements-image.in.",
+    "Renovate ne joint que GitLab et JFrog, et ne lance aucune commande du dépôt. Remplacer jfrog.example.com par le vôtre, ici comme dans ci/Dockerfile et ci/requirements-image.in.",
     "Seul ci/ est lu : le corpus contient des applications d'exemple, qui ne doivent pas être mises à jour."
   ],
   "includePaths": ["ci/**"],
@@ -28,18 +28,6 @@
     }
   ],
   "packageRules": [
-    {
-      "description": "Après le changement de version d'un outil, recalculer ses sommes à partir des archives servies par JFrog. La commande doit être autorisée dans la configuration globale de Renovate (allowedCommands).",
-      "matchManagers": ["custom.regex"],
-      "matchFileNames": ["ci/outils.toml"],
-      "postUpgradeTasks": {
-        "commands": [
-          "python3 -I ci/telecharger.py sommes {{{depName}}} --miroir https://jfrog.example.com/artifactory/github"
-        ],
-        "fileFilters": ["ci/outils.toml"],
-        "executionMode": "update"
-      }
-    },
     {
       "description": "Image de base : par JFrog, Renovate ne connaît pas la date de publication, qu'il ne lit que sur Docker Hub. La mise à jour est proposée sans attendre, mais n'est ouverte qu'après accord dans le tableau de bord : vérifier d'abord que la version a passé le délai de carence.",
       "matchDatasources": ["docker"],
