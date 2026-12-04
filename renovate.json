@@ -13,29 +13,15 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Outils de l'image, publiés sur GitHub : chaque section de ci/outils.toml commence par depot puis version.",
+      "description": "Outils de l'image, publiés sur GitHub : une ligne par architecture dans ci/outils.toml. La source github-release-attachments retrouve la somme actuelle dans le fichier de sommes de la version actuelle, puis lit celle de la même archive dans la nouvelle version.",
       "managerFilePatterns": ["/^ci/outils\\.toml$/"],
       "matchStrings": [
-        "\\[outils\\.[a-z0-9-]+\\]\\ndepot = \"(?<depName>[^\"]+)\"\\nversion = \"(?<currentValue>[^\"]+)\""
+        "(?:amd64|arm64) = \\{ depot = \"(?<depName>[^\"]+)\", version = \"(?<currentValue>[^\"]+)\", archive = \"[^\"]+\", sha256 = \"(?<currentDigest>[0-9a-f]{64})\" \\}"
       ],
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$"
+      "datasourceTemplate": "github-release-attachments"
     }
   ],
   "packageRules": [
-    {
-      "description": "Après le changement de version d'un outil, recalculer ses sommes à partir des archives servies par JFrog. Remplacer jfrog.example.com par le miroir de l'équipe infra.",
-      "matchManagers": ["custom.regex"],
-      "matchFileNames": ["ci/outils.toml"],
-      "postUpgradeTasks": {
-        "commands": [
-          "python3 -I ci/telecharger.py sommes {{{depName}}} --miroir https://jfrog.example.com/artifactory/github"
-        ],
-        "fileFilters": ["ci/outils.toml"],
-        "executionMode": "update",
-        "installTools": { "python": {} }
-      }
-    },
     {
       "description": "Une version majeure change souvent les options, les règles ou la sortie d'un outil : le convertisseur est à revoir avant. Elle attend un accord dans le tableau de bord.",
       "matchUpdateTypes": ["major"],

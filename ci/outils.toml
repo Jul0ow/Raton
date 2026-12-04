@@ -1,31 +1,30 @@
 # Outils de l'image d'outillage : versions et sommes épinglées.
 #
 # Ce fichier est la seule source des versions des outils. Renovate les tient à jour
-# (renovate.json, à la racine du dépôt) :
-#   - il ne propose une version qu'une fois passé le délai de carence, d'après la date de
-#     publication que donne GitHub ;
-#   - dans la même demande de fusion, il recalcule les sommes avec « telecharger.py sommes ».
-# La construction de l'image (ci/telecharger.py) refuse une archive dont la somme diffère.
+# (renovate.json, à la racine du dépôt) : il ne propose une version qu'une fois passé le
+# délai de carence, et change dans la même demande de fusion la version et la somme de
+# chaque architecture. Il lit la nouvelle somme dans le fichier de sommes publié avec la
+# version. La construction de l'image (ci/telecharger.py) refuse une archive dont la somme
+# diffère.
 #
-# Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
-# intercalée : c'est ce que lit Renovate. « depot » est le dépôt GitHub où l'outil publie
-# ses versions. Les dépendances Python sont dans requirements-image.txt, que Renovate lit
-# directement.
+# Une ligne par architecture, que lit Renovate : ses champs restent dans cet ordre.
+#   depot    dépôt GitHub où l'outil publie ses versions ;
+#   version  étiquette exacte de la version sur GitHub, « v » compris ;
+#   archive  nom de l'architecture dans le nom de l'archive ;
+#   sha256   somme de l'archive.
+# Dans l'URL, {numero} est la version sans son « v ».
+# Les dépendances Python sont dans requirements-image.txt, que Renovate lit directement.
 
 [outils.betterleaks]
-depot = "betterleaks/betterleaks"
-version = "1.10.1"
 role = "secrets dans l'arbre et l'historique git"
-url = "{miroir}/betterleaks/betterleaks/releases/download/v{version}/betterleaks_{version}_linux_{arch}.tar.gz"
+url = "{miroir}/{depot}/releases/download/{version}/betterleaks_{numero}_linux_{archive}.tar.gz"
 membre = "betterleaks"
-arch = { amd64 = "x64", arm64 = "arm64" }
-sha256 = { amd64 = "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e", arm64 = "62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf" }
+amd64 = { depot = "betterleaks/betterleaks", version = "v1.10.1", archive = "x64", sha256 = "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e" }
+arm64 = { depot = "betterleaks/betterleaks", version = "v1.10.1", archive = "arm64", sha256 = "62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf" }
 
 [outils.trivy]
-depot = "aquasecurity/trivy"
-version = "0.76.1"
 role = "base de vulnérabilités ; puis CVE, licences, SBOM et configuration du déploiement"
-url = "{miroir}/aquasecurity/trivy/releases/download/v{version}/trivy_{version}_Linux-{arch}.tar.gz"
+url = "{miroir}/{depot}/releases/download/{version}/trivy_{numero}_Linux-{archive}.tar.gz"
 membre = "trivy"
-arch = { amd64 = "64bit", arm64 = "ARM64" }
-sha256 = { amd64 = "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0", arm64 = "e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f" }
+amd64 = { depot = "aquasecurity/trivy", version = "v0.76.1", archive = "64bit", sha256 = "c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0" }
+arm64 = { depot = "aquasecurity/trivy", version = "v0.76.1", archive = "ARM64", sha256 = "e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f" }
