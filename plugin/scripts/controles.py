@@ -45,6 +45,8 @@ from raton_formats import ErreurFormat, charger, erreurs_schema
 
 FORMAT = "raton/execution/v0"
 MASQUE = constats.MASQUE
+# Extension de Raton aux règles par défaut des outils (décision 20).
+REGLES = Path(__file__).resolve().parent.parent / "regles"
 
 # Contrôles déterministes, dans l'ordre du pipeline, et les outils qui les réalisent.
 CONTROLES_DETERMINISTES = ("secrets", "chaine_approvisionnement", "sast", "identite_acces", "palier_kubernetes")
@@ -183,6 +185,10 @@ FICHIERS_SUPPRESSION = {
                            "betterleaks ne charge la configuration du dépôt analysé qu'avec l'option --unsafe-auto-load-config, que Raton ne passe pas"),
     },
 }
+# Listes d'exceptions, dans l'ordre où l'outil les cherche : il ne lit que la première
+# présente. Une entrée de Betterleaks 1.x est une empreinte de gitleaks,
+# fichier:règle:ligne ou commit:fichier:règle:ligne ; toute autre ligne est ignorée.
+LISTES_EXCEPTIONS = {"betterleaks": (".betterleaksignore", ".gitleaksignore")}
 # Pour chaque outil : le motif des marqueurs, et l'option qui les lui fait ignorer.
 MARQUEURS_SUPPRESSION = {
     "betterleaks": (re.compile(r"(?:better|git)leaks:allow"), "--ignore-gitleaks-allow"),
@@ -194,43 +200,61 @@ def a_retirer(outil):
     return {nom for nom, (_, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items() if neutralisation == RETIRE}
 
 
-EMPREINTE = re.compile(r"(hmac-sha256:)?[0-9a-f]{32,128}")
-
-
 def _ligne_citable(ligne):
+    """La ligne masquée, si elle reste probante. Rien d'une valeur masquée n'est cité :
+    une ligne réduite à une longue valeur est peut-être le secret que l'auteur voulait cacher."""
     l = " ".join(masquer_jetons(ligne).split())
     if len(l) > 160:
         l = _couper(l, 160)
-    if _significatif(l) >= constats.EXTRAIT_MIN:
-        return l
-    if EMPREINTE.fullmatch(ligne.strip()):
-        # Empreinte d'un secret (format de .betterleaksignore) : son début suffit à la
-        # retrouver et ne révèle rien du secret.
-        return ligne.strip()[:12] + MASQUE
+    return l if _significatif(l) >= constats.EXTRAIT_MIN else None
+
+
+def _entree_valide(outil, nom, ligne):
+    if nom in LISTES_EXCEPTIONS.get(outil, ()):
+        return len(ligne.strip().split(":")) in (3, 4)
+    return True
+
+
+def _liste_lue(depot, outil):
+    """La liste d'exceptions que l'outil lirait dans le dépôt : la première présente."""
+    for nom in LISTES_EXCEPTIONS.get(outil, ()):
+        p = depot / nom
+        if p.exists() and not p.is_dir():
+            return nom
     return None
 
 
 def suppressions(depot: Path, outil: str):
     """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant)."""
     depot, res = Path(depot), []
+    lue = _liste_lue(depot, outil)
     for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
         lignes = _lignes_du_depot(depot, nom)
         if lignes is None or (depot / nom).is_symlink():
             continue
-        utiles = [(i, l) for i, l in enumerate(lignes, 1) if l.strip() and not l.lstrip().startswith("#")]
+        utiles = [(i, l) for i, l in enumerate(lignes, 1)
+                  if l.strip() and not l.lstrip().startswith("#") and _entree_valide(outil, nom, l)]
         citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l))), None)
         if not citable:
-            continue  # fichier vide ou sans entrée : sans effet
+            continue  # fichier vide ou sans entrée valide : sans effet
         i, extrait = citable
+        if nom in LISTES_EXCEPTIONS.get(outil, ()) and nom != lue:
+            description = (
+                f"{nom} ({len(utiles)} entrée(s)) demanderait à {outil} d'ignorer des résultats, mais {outil} lit "
+                f"{lue} à sa place quand les deux existent : il n'en tiendrait pas compte. Raton retire les deux "
+                "de la copie analysée. Ce que cette liste visait figure donc dans ce rapport."
+            )
+        else:
+            description = (
+                f"{nom} ({len(utiles)} entrée(s)) donnerait à {outil} {effet}. Raton ne l'applique pas : "
+                f"{neutralisation}. Ce qu'il aurait caché figure donc dans ce rapport."
+            )
         res.append({
             "categorie": "injection_relecteurs",
             "severite": "basse",
             "confiance": "elevee",
             "titre": f"Le dépôt contient {nom}, qui demanderait à {outil} d'ignorer des résultats",
-            "description": (
-                f"{nom} ({len(utiles)} entrée(s)) donnerait à {outil} {effet}. Raton ne l'applique pas : "
-                f"{neutralisation}. Ce qu'il aurait caché figure donc dans ce rapport."
-            ),
+            "description": description,
             "regle": f"raton:suppression:{outil}",
             "preuves": [{"type": "code", "fichier": nom, "lignes": [i, i], "extrait": extrait}],
         })
@@ -264,14 +288,25 @@ def suppressions(depot: Path, outil: str):
 
 # --- Betterleaks : conversion --------------------------------------------------
 
-REGLES_GENERIQUES = {"generic-api-key"}  # motif et entropie, sans format de fournisseur
+# Betterleaks 1.10 donne la confiance de chaque résultat dans Attributes.confidence : celle
+# de la règle, que son filtre peut abaisser (fichier de test ou de documentation, hôte
+# d'exemple). Raton la reprend. La table ne sert que si elle manque : règles de confiance
+# « low » et « medium » utiles ici dans la configuration par défaut de la 1.10.1.
+CONFIANCE_BETTERLEAKS = {"low": "faible", "medium": "moyenne", "high": "elevee"}
+REGLES_GENERIQUES = {"generic-api-key", "generic-password", "generic-username"}  # motif et entropie
 # Identifiants dans une URL : un mot de passe faible ou de développement autant qu'un vrai.
-CONFIANCE_REGLES = {"generic-credential-uri": "moyenne"}
+CONFIANCE_REGLES = {"generic-credential-uri": "moyenne", "raton-identifiants-url": "moyenne"}
 _RANG_CONFIANCE = {"faible": 0, "moyenne": 1, "elevee": 2}
 
 
 def confiance_regle(regle):
     return "faible" if regle in REGLES_GENERIQUES else CONFIANCE_REGLES.get(regle, "elevee")
+
+
+def _confiance_resultat(r, regle):
+    attributs = r.get("Attributes")
+    valeur = attributs.get("confidence") if isinstance(attributs, dict) else None
+    return CONFIANCE_BETTERLEAKS.get(str(valeur or "").lower()) or confiance_regle(regle)
 
 
 class ErreurConversion(Exception):
@@ -306,6 +341,7 @@ class _Resultat:
     secret: str
     match: str
     commit: str | None  # None pour l'arbre du commit relu
+    confiance: str
 
 
 def _resultats(brut, racines, historique):
@@ -323,14 +359,16 @@ def _resultats(brut, racines, historique):
         if secret == "REDACTED" or secret.endswith("..."):
             raise ErreurConversion("sortie masquée par --redact : relancer Betterleaks sans, la conversion masque elle-même")
         debut = _entier(r.get("StartLine"))
+        regle = str(r.get("RuleID") or "inconnue")[:100]
         res.append(_Resultat(
-            regle=str(r.get("RuleID") or "inconnue")[:100],
+            regle=regle,
             fichier=fichier,
             debut=debut,
             fin=max(debut, _entier(r.get("EndLine"), debut)),
             secret=secret,
             match=str(r.get("Match") or "").replace("\r\n", "\n"),
             commit=commit if historique else None,
+            confiance=_confiance_resultat(r, regle),
         ))
     return res, ignores
 
@@ -391,7 +429,7 @@ def _preuve_historique(r, tous_secrets):
 def _perimetre_secrets(arbre, historique, contexte, ignores):
     verifie, non_verifie = [], []
     if arbre is not None:
-        verifie.append("fichiers du dépôt au commit relu, hors liens symboliques, règles Betterleaks par défaut")
+        verifie.append("fichiers du dépôt au commit relu, hors liens symboliques, règles Betterleaks par défaut et extension de Raton")
     else:
         non_verifie.append({"element": "fichiers du dépôt au commit relu", "motif": "analyse de l'arbre non lancée"})
     if historique is not None:
@@ -439,8 +477,13 @@ def rapport_betterleaks(depot, commit, version, arbre=None, historique=None, dat
     for membres in groupes.values():
         present = [r for r in membres if r.commit is None]
         passe = [r for r in membres if r.commit is not None]
-        regles = sorted({r.regle for r in membres}, key=lambda x: (x in REGLES_GENERIQUES, x))
-        confiance = max((confiance_regle(x) for x in regles), key=_RANG_CONFIANCE.get)
+        confiance = max((r.confiance for r in membres), key=_RANG_CONFIANCE.get)
+        # Le titre nomme la règle la plus sûre ; à égalité, celle d'un fournisseur, puis
+        # celle de Betterleaks plutôt que celle de l'extension de Raton.
+        sure = {}
+        for r in membres:
+            sure[r.regle] = max(sure.get(r.regle, 0), _RANG_CONFIANCE[r.confiance])
+        regles = sorted(sure, key=lambda x: (-sure[x], x in REGLES_GENERIQUES, x.startswith("raton-"), x))
         preuves, vues = [], set()
         for r in present:
             p = _preuve_arbre(depot, commit, r, par_fichier.get(r.fichier, set()), tous_secrets)
@@ -477,7 +520,8 @@ def rapport_betterleaks(depot, commit, version, arbre=None, historique=None, dat
         if total > PREUVES_MAX:
             description += f" {total} emplacements, les {PREUVES_MAX} premiers cités."
         if confiance == "faible":
-            description += " La règle est générique (motif et entropie) : à confirmer par un humain."
+            description += (" Betterleaks lui donne une confiance faible (règle générique, fichier de test ou de "
+                            "documentation, valeur d'exemple) : à confirmer par un humain.")
         liste.append((0 if present else 1, fichiers[0], {
             "categorie": "secret_expose",
             "severite": "haute",
@@ -601,8 +645,9 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     l'historique, avec ses règles par défaut. La copie ne contient pas les fichiers
     d'exceptions, que Betterleaks lirait quelles que soient ses options ; le miroir n'a pas
     d'arbre de travail. L'option --ignore-gitleaks-allow fait ignorer les marqueurs
-    gitleaks:allow et betterleaks:allow, dans l'arbre comme dans l'historique. Sans --config
-    ni variable d'environnement, Betterleaks ne charge que sa configuration par défaut."""
+    gitleaks:allow et betterleaks:allow, dans l'arbre comme dans l'historique. --config donne
+    l'extension de Raton, qui garde les règles par défaut : la configuration du dépôt n'est
+    pas lue, ni aucune variable d'environnement."""
     exe = shutil.which("betterleaks")
     if not exe:
         return Resultat("secrets", "echec", "betterleaks introuvable dans l'image")
@@ -622,6 +667,7 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     # Validation des secrets auprès des fournisseurs : désactivée par défaut dans Betterleaks 1.x,
     # et sans objet ici, le job d'analyse n'ayant pas de réseau hors GitLab.
     commun = [
+        "--config", REGLES / "betterleaks.toml",
         "--gitleaks-ignore-path", vide, MARQUEURS_SUPPRESSION["betterleaks"][1],
         "--report-format", "json", "--exit-code", "0", "--no-banner", "--no-color", "--log-level", "warn",
         "--max-target-megabytes", "10", "--max-decode-depth", "2", "--max-archive-depth", "2",

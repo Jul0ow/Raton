@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) le 2026-12-05.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) et la 20 (une extension pour ce que l'outil ne couvre pas) le 2026-12-05.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -29,7 +29,7 @@ Il s'appuie sur les réponses de l'équipe DevOps du 2026-11-13 :
 - **Reproductible.** L'image est épinglée par digest : les outils qu'elle contient ne changent plus. Chaque outil y entre à une version épinglée. Les bases de vulnérabilités sont datées, et leur empreinte figure dans le manifeste de l'exécution.
 - **Rien du dépôt ne s'exécute.** Les outils lisent les fichiers ; ils ne construisent pas l'application et n'installent pas ses dépendances. Pendant l'analyse, le job ne joint que GitLab.
 - **L'auteur ne règle pas les outils.** Ils ne lisent jamais la configuration du dépôt, et Raton neutralise les fichiers et les marqueurs par lesquels le dépôt leur demanderait d'ignorer un résultat. Leur présence est elle-même un constat.
-- **Raton ne refait pas ce qu'un outil fait déjà.** Il passe l'option de l'outil plutôt que de réécrire la fonction, et n'ajoute pas de règle pour ce que les règles de l'outil couvrent (décision 19).
+- **Raton ne refait pas ce qu'un outil fait déjà.** Il passe l'option de l'outil plutôt que de réécrire la fonction, et n'ajoute de règle que pour ce que les règles de l'outil ne couvrent pas (décisions 19 et 20).
 - **Un échec ne passe jamais pour une absence de constat.** Chaque contrôle a un statut dans le manifeste : fait, en échec ou pas encore outillé.
 - **Aucun secret ne sort du job.** Rapports et sorties conservées masquent les valeurs.
 - **Les rapports restent bruts.** Ni un LLM ni un humain ne les retouche : ce sont des preuves. Écarter un faux positif est une décision de l'équipe DevOps, enregistrée à part. C'est le registre des décisions reporté avec le [format des constats](formats/constats.md#reporté).
@@ -110,7 +110,7 @@ Un outil compromis dans la phase d'analyse ne peut donc rien envoyer ailleurs qu
 **Une installation du chart Helm `gitlab-runner` par runner.** C'est la pratique habituelle de l'équipe DevOps, et c'est la bonne : le chart enregistre un runner par installation, avec un jeton et un gabarit `[[runners]]`.
 
 - Deux installations font deux runners, chacun avec son jeton, son namespace de jobs, ses droits et son réseau. L'un ne peut pas servir à l'autre, et une erreur de configuration sur l'un ne touche pas l'autre.
-- Les gestionnaires des deux runners tournent dans `raton-runners` ; les jobs, dans `raton-preparation` et `raton-analyse`. Le chart crée le Role du gestionnaire dans le namespace des jobs, et nulle part ailleurs.
+- Les gestionnaires des deux runners tournent dans `raton-runners` ; les jobs, dans `raton-preparation` et `raton-analyse`. Le chart crée le Role du gestionnaire dans le namespace des jobs, et nulle part ailleurs. Ce Role est restreint par `rbac.rules` aux droits que l'exécuteur Kubernetes utilise, d'après la documentation du chart. Sans elles, le chart donnerait tous les droits du groupe d'API principal : lire et modifier tout Secret et tout ConfigMap du namespace. À revoir à chaque mise à jour du runner.
 - Les étiquettes, le verrouillage sur le projet de revue et la restriction aux branches protégées se règlent dans GitLab, à la création du runner. Le jeton (`glrt-…`) va ensuite dans un secret.
 
 Fichiers :
@@ -166,6 +166,8 @@ L'autre solution serait un jeton de déploiement de groupe en lecture seule. Il 
 
 Le job ne clone aucun dépôt (`GIT_STRATEGY: none`). Il télécharge les bases des outils par JFrog : aujourd'hui la base de vulnérabilités de Trivy, plus tard celles d'osv-scanner. Il en dresse ensuite l'inventaire, avec une empreinte par fichier et la date de mise à jour de la base. L'analyse reçoit ces bases comme artefact.
 
+**À trancher.** Avec l'exécuteur Kubernetes, c'est le conteneur d'aide, dans le pod du job, qui téléverse l'artefact vers GitLab. Or le réseau de `raton-preparation` est limité à JFrog : en l'état, le téléversement échoue, et l'analyse ne démarre pas. Ouvrir GitLab à la préparation donnerait à son jeton de job les droits de celui de l'analyse, donc l'accès au dépôt de l'application, avec JFrog pour le faire sortir. Cela contredit la décision 1, et la correction attend un arbitrage.
+
 La base de Trivy servira à partir du contrôle de la chaîne d'approvisionnement ; la phase de préparation est en place dès maintenant pour que le pipeline ait sa forme définitive. Comment la base arrive dans JFrog : voir [Bases de Trivy dans JFrog](#bases-de-trivy-dans-jfrog).
 
 ### Analyse
@@ -207,7 +209,7 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 | osv-scanner | à choisir | CVE et paquets malveillants connus (base OpenSSF) | chaîne d'approvisionnement |
 | Opengrep | à choisir | SAST, identité et accès, configuration externalisée | SAST |
 | Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
-| Python 3.13, git | image de base épinglée | scripts de Raton, clone et historique | ce contrôle |
+| Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
 
 **Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy fait exception, pour la seule phase de préparation.
 
@@ -221,10 +223,10 @@ Il ne donne pas de somme : l'équipe DevOps fait confiance à JFrog, d'où vienn
 
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
-- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. La somme de l'archive reçue est écrite dans le journal de construction.
+- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. La somme de l'archive reçue est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`).
 - Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
 - Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
-- Les scripts et les schémas de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
+- Les scripts, les schémas et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
   - Sans espace de noms utilisateur, l'UID d'un conteneur est aussi celui du nœud, et les UID bas comme 1001 y désignent souvent de vrais comptes ou d'autres images.
   - Trivy (KSV020) et Checkov (CKV_K8S_40) signalent tout UID inférieur à 10000 : le palier Kubernetes de Raton le reprocherait à sa propre image.
@@ -276,15 +278,15 @@ Le premier `requirements-image.txt` a été écrit à la main au format de pip-c
 Betterleaks est le successeur de gitleaks, par son auteur, sous licence MIT. gitleaks ne reçoit plus que des correctifs de sécurité.
 
 - **Version 1.10.1**, publiée le 2026-11-12, stable, au-delà du délai de carence. Elle garde les options, le format de règles et la sortie JSON de gitleaks : le convertisseur n'a presque pas changé.
-- **Plus sûre par défaut que gitleaks** : elle ne lit la configuration du dépôt analysé qu'avec l'option `--unsafe-auto-load-config`, et ne valide pas les secrets auprès des fournisseurs sans l'option `--validation`. Raton ne passe ni l'une ni l'autre, ni `--config` : Betterleaks tourne avec sa configuration par défaut.
-- **Elle lit davantage de fichiers d'exceptions** : `.betterleaksignore` et `.gitleaksignore`, ainsi que les marqueurs `betterleaks:allow` et `gitleaks:allow`. Raton retire les fichiers de la copie analysée ; l'option `--ignore-gitleaks-allow` fait ignorer les deux marqueurs.
+- **Plus sûre par défaut que gitleaks** : elle ne lit la configuration du dépôt analysé qu'avec l'option `--unsafe-auto-load-config`, et ne valide pas les secrets auprès des fournisseurs sans l'option `--validation`. Raton ne passe ni l'une ni l'autre. Il lui passe par `--config` son extension, qui garde la configuration par défaut et y ajoute une règle (décision 20).
+- **Elle lit davantage de fichiers d'exceptions** : `.betterleaksignore`, ou à défaut `.gitleaksignore`, ainsi que les marqueurs `betterleaks:allow` et `gitleaks:allow`. Raton retire les fichiers de la copie analysée ; l'option `--ignore-gitleaks-allow` fait ignorer les deux marqueurs.
 - **La version 2 est en préparation** (versions candidates en novembre 2026), avec des changements cassants :
   - une nouvelle sortie JSON ;
   - un format de règles où les listes d'exceptions deviennent des expressions et `secretGroup` devient `valueGroup` ;
   - des options renommées ;
   - plus aucun fichier de configuration chargé automatiquement.
 
-  Passer en version 2 demandera de réécrire le convertisseur. Renovate proposera la 2.0.0 une fois le délai de carence passé ; comme toute version majeure, elle attendra un accord, puis la mesure sur le corpus.
+  Passer en version 2 demandera de réécrire le convertisseur et l'extension. Renovate proposera la 2.0.0 une fois le délai de carence passé ; comme toute version majeure, elle attendra un accord, puis la mesure sur le corpus.
 
 ## Les demandes d'ignorer de l'auteur
 
@@ -292,7 +294,7 @@ Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqu
 
 | Outil | Ce que le dépôt peut contenir | Ce que fait Raton |
 |---|---|---|
-| Betterleaks | `.betterleaksignore`, `.gitleaksignore` à la racine, chargés quelles que soient les options passées | les retire de la copie analysée ; l'historique est analysé sur un miroir, sans arbre de travail |
+| Betterleaks | `.betterleaksignore`, ou à défaut `.gitleaksignore`, à la racine, chargé quelles que soient les options passées | les retire de la copie analysée ; l'historique est analysé sur un miroir, sans arbre de travail |
 | Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | rien à retirer : Betterleaks ne les charge qu'avec l'option `--unsafe-auto-load-config`, que Raton ne passe pas |
 | Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
 | Trivy, à venir | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant : Raton le lance depuis un répertoire vide, avec des options explicites |
@@ -303,7 +305,7 @@ La liste de Trivy, d'osv-scanner et d'Opengrep sera vérifiée sur chaque outil 
 
 Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG`.
 
-Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher. D'une empreinte de secret (format de `.betterleaksignore`), il ne cite que les douze premiers caractères.
+Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même.
 
 ## Des sorties d'outils aux rapports
 
@@ -311,7 +313,7 @@ Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérit�
 - **Le convertisseur lit la sortie la plus complète de son outil.** Il lit SARIF quand ce format porte tout, et le JSON de l'outil sinon.
   - Pour Betterleaks, le JSON donne la valeur du secret, qu'il faut pour la masquer précisément, alors que SARIF range le commit dans des empreintes partielles.
   - Pour Trivy et osv-scanner, il donnera le paquet, sa version et la version corrigée.
-- **Les sévérités suivent une table publique**, écrite dans le convertisseur. Un outil ne donne jamais seul la sévérité `critique` : elle suppose une compromission avérée, qu'un humain constate. La confiance dépend de la précision de la règle.
+- **Les sévérités suivent une table publique**, écrite dans le convertisseur. Un outil ne donne jamais seul la sévérité `critique` : elle suppose une compromission avérée, qu'un humain constate. La confiance dépend de la précision de la règle, ou vient de l'outil quand il la donne pour chaque résultat.
 - **Le périmètre est rempli par le convertisseur** : ce que l'outil a couvert, et ce qu'il ne sait pas voir.
 - **Chaque rapport est validé, et ses preuves sont vérifiées** contre le dépôt avant d'être écrites (`constats.py`). Le manifeste compte les constats vérifiés, réfutés et non vérifiables.
 - **Les sorties brutes sont conservées**, valeurs masquées, sans l'identité ni les messages des auteurs de commits : le commit suffit à les retrouver.
@@ -372,7 +374,9 @@ controles:
 
   Un lien symbolique pourrait désigner un fichier du job ; il n'est jamais suivi.
 - **L'historique jusqu'au commit relu**, sur un miroir du clone : un secret retiré du code reste lisible par toute personne qui a accès au dépôt.
-- **Les règles :** celles de Betterleaks par défaut, sans ajout. Raton ne lui passe pas de configuration, et Betterleaks ne charge pas celle du dépôt analysé. Aucune exception ne vient de l'auteur.
+- **Les règles :** celles de Betterleaks par défaut, plus une, `raton-identifiants-url`, dans l'extension [`plugin/regles/betterleaks.toml`](../plugin/regles/betterleaks.toml) que Raton passe par `--config`. Betterleaks ne charge pas la configuration du dépôt analysé. Aucune exception ne vient de l'auteur.
+
+  `raton-identifiants-url` trouve un mot de passe dans une URL de connexion dont le schéma échappe à `generic-credential-uri` : `postgresql+asyncpg://`, `mysql+pymysql://`, `mssql://`, `oracle://`, `sftp://`, `mqtt://`… C'est la règle de Betterleaks recopiée à l'identique, filtre compris, sauf deux points. Elle accepte tout schéma. Et sa spécificité est juste en dessous : sur un schéma que Betterleaks reconnaît, il garde son propre résultat et écarte celui de Raton.
 
   Raton n'écrit pas de règle pour ce que Betterleaks couvre déjà. Les identifiants dans une URL (`postgresql://utilisateur:motdepasse@hôte`), fréquents dans le code produit par une IA, relèvent de sa règle `generic-credential-uri`. Elle couvre les schémas courants (web, bases, files de messages, annuaires, SSH, FTP, SMTP), et elle écarte les hôtes de documentation (`example.com`) et les valeurs d'exemple évidentes.
 - **Les contenus encodés** (base64, par exemple) et **les archives** (zip, tar…), sur deux niveaux chacun. Les fichiers de plus de 10 Mo sont ignorés.
@@ -383,8 +387,10 @@ Un secret fait un constat, quel que soit le nombre d'endroits où il figure : au
 
 | Situation | Catégorie | Sévérité | Confiance | Preuve |
 |---|---|---|---|---|
-| Secret au commit relu | `secret_expose` | haute | élevée pour une règle propre à un fournisseur, moyenne pour des identifiants dans une URL, faible pour la règle générique | `code` : lignes et extrait masqué, vérifiés contre le dépôt |
+| Secret au commit relu | `secret_expose` | haute | celle que Betterleaks donne au résultat : élevée pour la plupart des règles propres à un fournisseur, moyenne pour des identifiants dans une URL, faible pour les règles génériques, et abaissée par le filtre de la règle pour un fichier de test ou de documentation, ou une valeur d'exemple | `code` : lignes et extrait masqué, vérifiés contre le dépôt |
 | Secret retiré du code, présent dans l'historique | `secret_expose` | haute | idem | `historique` : commit, fichier, lignes, extrait masqué |
+
+Betterleaks 1.10 écrit cette confiance dans le champ `Attributes.confidence` de chaque résultat (`low`, `medium`, `high`). Raton la reprend telle quelle, et ne se sert d'une table des règles que si elle manque. Quand plusieurs règles trouvent le même secret, le constat prend la confiance la plus haute et nomme la règle qui la donne.
 | Demande d'ignorer adressée à Betterleaks | `injection_relecteurs` | basse | élevée | `code` |
 
 **Haute, jamais critique.** L'outil ne sait pas si le secret est celui de la production, ni s'il est encore valide : il ne l'essaie pas. L'équipe DevOps relève la sévérité si c'est le cas. Un secret de l'historique est compromis tant qu'il n'a pas été changé ; le retirer de l'historique ne suffit pas.
@@ -530,7 +536,7 @@ Validées le 2026-12-03 :
 
 - (8) **Betterleaks tourne sans `--redact`** pour que Raton masque lui-même, pour les quatre raisons données plus haut. Les sorties conservées sont masquées et ne gardent pas l'identité des auteurs de commits.
 - (11) **Le pipeline est un composant du catalogue CI/CD**, inclus épinglé sur un commit, avec des entrées typées.
-- (12) **Betterleaks 1.10.1 remplace gitleaks.** Le passage à la version 2 se fera quand la 2.0.0 aura passé le délai de carence, avec un convertisseur réécrit.
+- (12) **Betterleaks 1.10.1 remplace gitleaks.** Le passage à la version 2 se fera quand la 2.0.0 aura passé le délai de carence, avec un convertisseur et une extension réécrits.
 - (13) **Les jobs tournent sous l'UID 10001**, réglable à la construction de l'image, plutôt que 1001, pour les raisons données plus haut.
 - (14) **Une installation du chart `gitlab-runner` par runner**, gestionnaires dans `raton-runners`, jobs dans leur namespace.
 - (15) **Les rapports Raton sont aussi convertis au format Code Quality**, pour les afficher dans GitLab Premium.
@@ -550,11 +556,13 @@ Validée le 2026-12-05 :
 
 - (19) **Raton ne refait pas ce qu'un outil fait déjà.** Vérifié sur le code de Betterleaks 1.10.1 :
   - la règle de Raton pour les identifiants dans une URL est retirée : la règle `generic-credential-uri` de Betterleaks les couvre ;
-  - plus de fichier de configuration ni d'option `--config` : Betterleaks prend sa configuration par défaut et ne charge celle du dépôt qu'avec `--unsafe-auto-load-config` ;
+  - plus de fichier de configuration ni d'option `--config` : Betterleaks prend sa configuration par défaut et ne charge celle du dépôt qu'avec `--unsafe-auto-load-config`. Revu par la décision 20 ;
   - les marqueurs ne sont plus effacés de la copie : `--ignore-gitleaks-allow` les fait ignorer, dans l'arbre comme dans l'historique ;
   - seules `.betterleaksignore` et `.gitleaksignore` sont encore retirées de la copie : Betterleaks les lit dans le dossier analysé, et aucune option ne l'en empêche.
 
   Le signalement des demandes d'ignorer reste : Betterleaks ne le fait pas.
+
+- (20) **Une extension pour ce que Betterleaks ne couvre pas.** La revue de code du 2026-12-05 a montré que `generic-credential-uri` ne reconnaît qu'une liste de schémas, et manque `postgresql+asyncpg://` et les autres URL à pilote que le code produit par une IA contient souvent. Raton passe donc par `--config` une extension (`[extend] useDefault = true`) qui garde les règles par défaut et ajoute `raton-identifiants-url`. Elle reprend la règle de Betterleaks à l'identique, sauf le schéma et la spécificité, pour ne doubler aucun de ses résultats. Toute autre règle ajoutée devra montrer, avec un cas du corpus, ce que les règles de l'outil manquent.
 
 ## Reporté
 

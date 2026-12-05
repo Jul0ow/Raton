@@ -210,6 +210,29 @@ class TestConversionBetterleaks(DepotTemporaire):
         self.assertEqual(c["regle"], "betterleaks:stripe-access-token")
         self.assertEqual(c["confiance"], "elevee")
 
+    def test_confiance_donnee_par_betterleaks(self):
+        """Betterleaks 1.10 écrit la confiance de chaque résultat dans Attributes ; le filtre
+        de generic-credential-uri l'abaisse pour un fichier de test, par exemple."""
+        arbre = [{**sortie_arbre()[0], "Attributes": {"confidence": "low", "path": "app/config.py"}}]
+        c = self.rapport(arbre=arbre, historique=[])["constats"][0]
+        self.assertEqual(c["confiance"], "faible")
+        self.assertIn("confiance faible", c["description"])
+        arbre = [{**sortie_arbre()[1], "RuleID": "fournisseur-x", "Attributes": {"confidence": "medium"}}]
+        self.assertEqual(self.rapport(arbre=arbre, historique=[])["constats"][0]["confiance"], "moyenne")
+
+    def test_confiance_par_defaut_sans_attribut(self):
+        arbre = [{**sortie_arbre()[0], "RuleID": "generic-password"}]
+        self.assertEqual(self.rapport(arbre=arbre, historique=[])["constats"][0]["confiance"], "faible")
+        arbre = [{**sortie_arbre()[0], "Attributes": {"confidence": "inconnue"}}]
+        self.assertEqual(self.rapport(arbre=arbre, historique=[])["constats"][0]["confiance"], "moyenne")
+
+    def test_titre_par_la_regle_la_plus_sure(self):
+        cle = sortie_arbre()[1]
+        arbre = [{**cle, "RuleID": "aaa-motif", "Attributes": {"confidence": "low"}},
+                 {**cle, "RuleID": "zzz-fournisseur", "Attributes": {"confidence": "high"}}]
+        c = self.rapport(arbre=arbre, historique=[])["constats"][0]
+        self.assertEqual((c["regle"], c["confiance"]), ("betterleaks:zzz-fournisseur", "elevee"))
+
     def test_chemins_absolus_ramenes_au_depot(self):
         copie = self.rep / "copie"
         r = self.rapport(arbre=sortie_arbre(f"{copie}/"), racines=[copie])
@@ -309,12 +332,29 @@ class TestSuppressions(DepotTemporaire):
         self.assertEqual([c["preuves"][0]["fichier"] for c in trouves], ["app/config.py"])
 
     def test_deux_fichiers_d_exceptions(self):
-        (self.depot / ".betterleaksignore").write_text("a" * 64 + "\n")
-        fichiers = [c["preuves"][0]["fichier"] for c in controles.suppressions(self.depot, "betterleaks")]
-        self.assertEqual(fichiers[:2], [".betterleaksignore", ".gitleaksignore"])
-        premier = controles.suppressions(self.depot, "betterleaks")[0]["preuves"][0]
-        self.assertEqual(premier["extrait"], "aaaaaaaaaaaa***")
-        self.assertEqual(constats.verifier({"constats": [{"id": "x", "preuves": [premier]}]}, self.depot)[0][1], "verifie")
+        """Betterleaks ne lit que la première liste présente : .betterleaksignore."""
+        (self.depot / ".betterleaksignore").write_text("app/config.py:generic-api-key:4\n")
+        trouves = controles.suppressions(self.depot, "betterleaks")
+        self.assertEqual([c["preuves"][0]["fichier"] for c in trouves[:2]], [".betterleaksignore", ".gitleaksignore"])
+        lue, ignoree = trouves[:2]
+        self.assertEqual(lue["preuves"][0]["extrait"], "app/config.py:generic-api-key:4")
+        self.assertIn("donnerait à betterleaks", lue["description"])
+        self.assertIn("lit .betterleaksignore à sa place", ignoree["description"])
+        self.assertEqual(constats.verifier({"constats": [{"id": "x", "preuves": lue["preuves"]}]}, self.depot)[0][1], "verifie")
+
+    def test_valeur_nue_jamais_citee(self):
+        """Une ligne réduite à une longue valeur n'est pas une entrée de Betterleaks 1.x : c'est
+        peut-être le secret que l'auteur voulait cacher. Rien n'en est cité."""
+        valeur = "3f9a1c7e2b4d" + "0" * 20
+        (self.depot / ".betterleaksignore").write_text(f"{valeur}\nhmac-sha256:{'b' * 64}\n")
+        trouves = controles.suppressions(self.depot, "betterleaks")
+        texte = json.dumps(trouves)
+        self.assertNotIn("3f9a1c7e", texte)
+        self.assertNotIn("bbbbbbbb", texte)
+        self.assertNotIn(".betterleaksignore", [c["preuves"][0]["fichier"] for c in trouves])
+        # présente, elle est lue à la place de .gitleaksignore, même sans entrée valide
+        ignoree = next(c for c in trouves if c["preuves"][0]["fichier"] == ".gitleaksignore")
+        self.assertIn("lit .betterleaksignore à sa place", ignoree["description"])
 
     def test_liens_non_suivis(self):
         (self.depot / "ext").symlink_to(self.rep)
@@ -330,6 +370,64 @@ class TestSuppressions(DepotTemporaire):
             code = controles.main(["suppressions", str(self.depot)])
         self.assertEqual(code, 1)
         self.assertEqual(len(yaml.safe_load(sortie.getvalue())), 2)
+
+
+class TestExtensionBetterleaks(unittest.TestCase):
+    """plugin/regles/betterleaks.toml : les règles par défaut, plus raton-identifiants-url.
+    Betterleaks ne tourne pas ici : l'expression est vérifiée avec re, dont la syntaxe
+    utilisée est commune avec RE2."""
+
+    # Schémas que generic-credential-uri de Betterleaks 1.10.1 reconnaît.
+    COUVERTS = r"(?i)^(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)$"
+
+    def setUp(self):
+        self.config = tomllib.loads((RACINE / "plugin" / "regles" / "betterleaks.toml").read_text(encoding="utf-8"))
+        self.regle = next(r for r in self.config["rules"] if r["id"] == "raton-identifiants-url")
+        self.regex = re.compile(self.regle["regex"])
+
+    def test_regles_par_defaut_gardees(self):
+        self.assertTrue(self.config["extend"]["useDefault"])
+        self.assertNotIn("path", self.config["extend"])  # Betterleaks refuse path et useDefault ensemble
+        self.assertNotIn("allowlists", self.config)  # aucune exception globale
+        self.assertEqual([r["id"] for r in self.config["rules"]], ["raton-identifiants-url"])
+
+    def test_syntaxe_re2(self):
+        """Betterleaks est écrit en Go (RE2) : ni lookaround ni référence arrière."""
+        for r in self.config["rules"]:
+            self.assertNotRegex(r["regex"], r"\(\?[=!<]|\\[1-9]")
+            self.assertEqual(r["keywords"], [k.lower() for k in r["keywords"]])
+
+    def test_groupe_du_secret(self):
+        self.assertEqual(self.regex.groupindex["password"], self.regle["secretGroup"])
+
+    def test_schemas_que_betterleaks_ne_couvre_pas(self):
+        for url, mot in [
+            ("postgresql+asyncpg://app:Sup3rS3cretPw@db.internal:5432/app", "Sup3rS3cretPw"),
+            ("mysql+pymysql://app:Mysq1Secret@mysql.internal/app", "Mysq1Secret"),
+            ("mssql://sa:Pa55word!x@sql.internal:1433/app", "Pa55word!x"),
+            ("oracle://scott:T1gerT1ger@ora.internal:1521/ORCL", "T1gerT1ger"),
+            ("sftp://depot:Sftp-Secret9@sftp.internal/in", "Sftp-Secret9"),
+            ("mqtt://capteur:MqttS3cret@broker.internal:1883", "MqttS3cret"),
+        ]:
+            m = self.regex.search(f'DATABASE_URL = os.environ.get("DATABASE_URL", "{url}")')
+            self.assertIsNotNone(m, url)
+            self.assertEqual(m.group(self.regle["secretGroup"]), mot)
+            self.assertNotRegex(m.group("scheme"), self.COUVERTS)
+
+    def test_doublons_ecartes_par_betterleaks(self):
+        """Sur un schéma couvert, generic-credential-uri trouve le même secret sur la même
+        ligne avec une spécificité plus haute : Betterleaks écarte le résultat de Raton."""
+        self.assertLess(self.regle["specificity"], 30)
+        self.assertEqual(self.regle["confidence"], "medium")
+        m = self.regex.search("postgresql://salles:Mot2Passe@reservation-salles.postgres.internal:5432/salles")
+        self.assertRegex(m.group("scheme"), self.COUVERTS)
+
+    def test_rien_sans_mot_de_passe(self):
+        for texte in ("https://git.example.com/api/v4/projects/412", "postgresql://salles@db.internal/salles"):
+            self.assertIsNone(self.regex.search(texte), texte)
+
+    def test_dans_l_image(self):
+        self.assertRegex(DOCKERFILE.read_text(encoding="utf-8"), r"(?m)^COPY plugin/regles/ /opt/raton/regles/")
 
 
 class TestCopie(DepotTemporaire):
@@ -451,8 +549,9 @@ class TestAnalyser(DepotTemporaire):
         for appel in (dir_, git):
             self.assertNotIn("CI_JOB_TOKEN", appel["env"])
             self.assertIn("--ignore-gitleaks-allow", appel["args"])
-            # Configuration par défaut de Betterleaks : ni fichier passé, ni chargement de celle du dépôt.
-            self.assertNotIn("--config", appel["args"])
+            # L'extension de Raton, qui garde les règles par défaut ; jamais la configuration du dépôt.
+            config = appel["args"][appel["args"].index("--config") + 1]
+            self.assertEqual(Path(config), RACINE / "plugin" / "regles" / "betterleaks.toml")
             self.assertNotIn("--unsafe-auto-load-config", appel["args"])
             self.assertFalse({"BETTERLEAKS_CONFIG", "GITLEAKS_CONFIG", "BETTERLEAKS_CONFIG_TOML", "GITLEAKS_CONFIG_TOML"} & appel["env"].keys())
             self.assertNotIn("--validation", appel["args"])
@@ -637,6 +736,43 @@ class TestImageEtPipeline(unittest.TestCase):
         utilisees = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", texte))
         self.assertEqual(utilisees, set(entrees))
 
+    def test_entrees_du_script_contraintes(self):
+        """Une entrée insérée dans une ligne de commande a une expression qui n'y laisse
+        passer ni guillemet ni substitution."""
+        texte = COMPOSANT.read_text(encoding="utf-8")
+        spec, jobs = yaml.safe_load_all(texte)
+        entrees = spec["spec"]["inputs"]
+        scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
+        dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
+        self.assertEqual(dans_le_shell, {"base_trivy"})
+        for nom in dans_le_shell:
+            # GitLab évalue l'expression avec RE2, où $ est la fin du texte : \Z en Python.
+            regex = re.sub(r"\$$", r"\\Z", entrees[nom]["regex"])
+            for valeur in ("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
+                           "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64):
+                self.assertRegex(valeur, regex)
+            for valeur in ('x" ; curl https://ailleurs ; "', "jfrog.example.com/$(id)", "jfrog.example.com/`id`",
+                           "jfrog.example.com/a b", "jfrog.example.com", "jfrog.example.com/db\n"):
+                self.assertNotRegex(valeur, regex)
+
+    def test_droits_du_gestionnaire_restreints(self):
+        """Sans rbac.rules, le chart donne tous les droits du groupe principal, Secrets compris."""
+        regles = []
+        for nom in ("preparation", "analyse"):
+            rbac = yaml.safe_load((RUNNERS / f"{nom}.values.yaml").read_text(encoding="utf-8"))["rbac"]
+            self.assertTrue(rbac["create"])
+            self.assertFalse(rbac.get("clusterWideAccess", False))
+            self.assertTrue(rbac["rules"], nom)
+            for r in rbac["rules"]:
+                # Chaque règle nomme groupe, ressources et verbes : le chart met * à la place d'un champ vide.
+                self.assertTrue(r["apiGroups"] and r["resources"] and r["verbs"], r)
+                self.assertNotIn("*", r["apiGroups"] + r["resources"] + r["verbs"], r)
+                self.assertNotIn("configmaps", r["resources"])
+                if "secrets" in r["resources"]:
+                    self.assertFalse({"list", "watch"} & set(r["verbs"]))
+            regles.append(rbac["rules"])
+        self.assertEqual(regles[0], regles[1])
+
     def test_un_chart_par_runner(self):
         for nom, espace in (("preparation", "raton-preparation"), ("analyse", "raton-analyse")):
             valeurs = yaml.safe_load((RUNNERS / f"{nom}.values.yaml").read_text(encoding="utf-8"))
@@ -710,8 +846,9 @@ class TestImageEtPipeline(unittest.TestCase):
 
 
 def archive(rep, membre, contenu=b"#!/bin/sh\necho outil\n", lien=False, arch="x64"):
-    (rep / "v1.0.0").mkdir(exist_ok=True)
-    chemin = rep / "v1.0.0" / f"outil_{arch}.tar.gz"
+    dossier = rep / "editeur" / "outil" / "releases" / "download" / "v1.0.0"
+    dossier.mkdir(parents=True, exist_ok=True)
+    chemin = dossier / f"outil_{arch}.tar.gz"
     with tarfile.open(chemin, "w:gz") as tar:
         info = tarfile.TarInfo(membre)
         if lien:
@@ -731,22 +868,26 @@ class TestTelecharger(unittest.TestCase):
     def tearDown(self):
         self._rep.cleanup()
 
-    def manifeste(self, depot="editeur/outil"):
+    def manifeste(self, depot="editeur/outil", url="{miroir}/{depot}/releases/download/{version}/outil_{arch}.tar.gz"):
         chemin = self.rep / "outils.toml"
         chemin.write_text(
             "[outils.outil]\n"
             f'depot = "{depot}"\n'
             'version = "v1.0.0"\n'
-            'url = "{miroir}/{version}/outil_{arch}.tar.gz"\n'
+            f'url = "{url}"\n'
             'membre = "outil"\n'
             'arch = { amd64 = "x64", arm64 = "arm64" }\n'
         )
         return chemin
 
-    def lancer(self, manifeste, *args):
+    def lancer(self, manifeste, *args, miroir=True):
         sortie, erreur = io.StringIO(), io.StringIO()
+        options = ["--miroir", self.rep.as_uri()] if miroir else []
         with contextlib.redirect_stdout(sortie), contextlib.redirect_stderr(erreur):
-            code = telecharger.main([*args, "--manifeste", str(manifeste), "--miroir", self.rep.as_uri()])
+            try:
+                code = telecharger.main([*args, "--manifeste", str(manifeste), *options])
+            except SystemExit as e:
+                code = e.code
         return code, sortie.getvalue(), erreur.getvalue()
 
     def test_extraction(self):
@@ -770,6 +911,41 @@ class TestTelecharger(unittest.TestCase):
         code, _, erreur = self.lancer(self.manifeste(depot=""), "verifier")
         self.assertEqual(code, 1)
         self.assertIn("outils.outil : dépôt GitHub", erreur)
+
+    def test_adresse_dans_le_dossier_de_l_outil(self):
+        """Sans somme (décision 18), l'adresse est le seul garde-fou : elle doit passer par le
+        miroir et par le dossier de l'outil que Renovate suit."""
+        for url in ("https://ailleurs.example/{miroir}/{depot}/{version}/{arch}.tgz",
+                    "{miroir}/autre/outil/releases/download/{version}/outil_{arch}.tar.gz",
+                    "{miroir}/{depot}/../../autre/{version}/outil_{arch}.tar.gz"):
+            with self.subTest(url=url):
+                code, _, erreur = self.lancer(self.manifeste(url=url), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn("outils.outil : l'URL", erreur)
+
+    def test_manifeste_mal_forme_sans_trace(self):
+        for contenu, attendu in (
+            ('[outils]\noutil = "v1"\n', "doit être une table"),
+            ('[outils.outil]\ndepot = "e/o"\nversion = "v1"\nmembre = "o"\narch = { amd64 = "a", arm64 = "b" }\n'
+             'url = "{miroir}/{depot}/{version}/{plateforme}/{arch}"\n', "ne peut contenir que"),
+            ('[outils.outil]\ndepot = "e/o"\nversion = "v1"\nmembre = "o"\narch = "x64"\n'
+             'url = "{miroir}/{depot}/{version}/{arch}"\n', "architecture amd64"),
+        ):
+            with self.subTest(attendu=attendu):
+                chemin = self.rep / "mal.toml"
+                chemin.write_text(contenu)
+                for args in (("verifier",), ("outil", "amd64", str(self.rep / "dest"))):
+                    code, _, erreur = self.lancer(chemin, *args)
+                    self.assertEqual(code, 1)
+                    self.assertIn(attendu, erreur)
+                    self.assertNotIn("Traceback", erreur)
+
+    def test_miroir_obligatoire(self):
+        archive(self.rep, "outil")
+        code, _, erreur = self.lancer(self.manifeste(), "outil", "amd64", str(self.rep / "dest"), miroir=False)
+        self.assertEqual(code, 2)
+        self.assertIn("--miroir", erreur)
+        self.assertFalse((self.rep / "dest").exists())
 
     def test_outil_inconnu(self):
         code, _, erreur = self.lancer(self.manifeste(), "inconnu", "amd64", str(self.rep / "dest"))

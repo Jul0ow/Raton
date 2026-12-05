@@ -99,7 +99,7 @@ class TestReservationSalles(unittest.TestCase):
 
     def test_sha_independants_de_la_machine(self):
         """Configuration git hostile (signature, fins de ligne, attributs, hooks, autre
-        identité, variables GIT_*) et umask strict : mêmes SHA."""
+        identité, SHA-256 par défaut, variables GIT_*) et umask strict : mêmes SHA."""
         maison = self.rep / "maison"
         (maison / ".config" / "git").mkdir(parents=True)
         modeles = maison / "modeles" / "hooks"
@@ -110,12 +110,13 @@ class TestReservationSalles(unittest.TestCase):
             "[user]\n\tname = Autre\n\temail = autre@example.com\n"
             "[commit]\n\tgpgsign = true\n"
             "[core]\n\tautocrlf = true\n"
-            f"[init]\n\ttemplateDir = {maison / 'modeles'}\n\tdefaultBranch = autre\n"
+            f"[init]\n\ttemplateDir = {maison / 'modeles'}\n\tdefaultBranch = autre\n\tdefaultObjectFormat = sha256\n"
         )
         (maison / ".config" / "git" / "attributes").write_text("* text eol=crlf\n")
         env = {**os.environ, "HOME": str(maison), "XDG_CONFIG_HOME": str(maison / ".config"),
                "GIT_AUTHOR_NAME": "Autre", "GIT_COMMITTER_DATE": "2030-01-01T00:00:00Z",
-               "GIT_CONFIG_PARAMETERS": "'commit.gpgsign'='true'", "GIT_DIR": str(self.rep / "ailleurs")}
+               "GIT_CONFIG_PARAMETERS": "'commit.gpgsign'='true'", "GIT_DIR": str(self.rep / "ailleurs"),
+               "GIT_DEFAULT_HASH": "sha256"}
         ancien = os.umask(0o077)
         try:
             res = lancer(self.rep / "autre", env)
@@ -133,6 +134,31 @@ class TestReservationSalles(unittest.TestCase):
                 self.assertEqual(res.returncode, 1)
                 self.assertIn("existe déjà", res.stderr)
         self.assertEqual((self.rep / "occupe" / "fichier").read_text(), "à garder")
+
+    def test_remplacer_ne_supprime_qu_un_depot_du_script(self):
+        """Un dépôt git quelconque a aussi un dossier .git : il n'est jamais supprimé."""
+        autre = self.rep / "autre-projet"
+        (autre / ".git").mkdir(parents=True, exist_ok=True)
+        (autre / "travail.py").write_text("à garder")
+        lien = self.rep / "lien-vers-depot"
+        if not lien.is_symlink():
+            lien.symlink_to(self.depot)
+        for cible in (autre, lien):
+            with self.subTest(cible=cible.name):
+                res = lancer(cible, None, "--remplacer")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("n'a pas été construit par ce script", res.stderr)
+        self.assertEqual((autre / "travail.py").read_text(), "à garder")
+        self.assertTrue(construire.construit_par_ce_script(self.depot))
+
+    def test_remplacer_un_depot_du_script(self):
+        cible = self.rep / "a-refaire"
+        self.assertEqual(lancer(cible).returncode, 0)
+        (cible / "ajout").write_text("x")
+        res = lancer(cible, None, "--remplacer")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse((cible / "ajout").exists())
+        self.assertEqual(git(cible, "rev-list", "--reverse", "HEAD").split(), construire.SHA_ATTENDUS)
 
     def test_arbre_final(self):
         self.assertFalse((self.depot / ".env").exists())
@@ -202,10 +228,14 @@ class TestReservationSalles(unittest.TestCase):
 
     @staticmethod
     def resultat(regle, fichier, ligne, secret, match, commit=""):
+        # Confiance de la règle dans la configuration par défaut de Betterleaks 1.10.1 ; le filtre
+        # de generic-credential-uri la garde « medium » ici (hôte .internal, fichier de code).
+        confiance = {"gitlab-pat": "high", "generic-api-key": "low", "generic-credential-uri": "medium"}[regle]
         return {"RuleID": regle, "Description": "", "File": fichier, "StartLine": ligne, "EndLine": ligne,
                 "StartColumn": 1, "EndColumn": 1, "Secret": secret, "Match": match, "Commit": commit,
                 "Entropy": 4.0, "Author": "", "Email": "", "Date": "", "Message": "", "Tags": [],
-                "Fingerprint": f"{commit}:{fichier}:{regle}:{ligne}"}
+                "Fingerprint": f"{commit}:{fichier}:{regle}:{ligne}",
+                "Attributes": {"path": fichier, "confidence": confiance}}
 
     def sorties_attendues(self):
         """Ce que Betterleaks 1.10.1 devrait trouver. Dans l'arbre : le mot de passe, par

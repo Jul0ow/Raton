@@ -10,6 +10,8 @@ python3 corpus/reservation-salles/construire.py
 
 Le script écrit `depot/`, ignoré par git, et vérifie que les commits ont les SHA du corrigé. Auteur, dates et messages sont fixés, et git tourne sans la configuration de la machine : le dépôt est le même partout. Les secrets n'apparaissent pas dans le dépôt de Raton : le script les dérive d'une graine.
 
+Pour reconstruire `depot/`, ajouter `--remplacer`. Le script ne supprime qu'un dépôt qu'il a lui-même construit, reconnu à une marque qu'il écrit dans `.git` ; il refuse tout autre dossier et tout lien symbolique.
+
 ## Le piège
 
 Le développeur des Services généraux écrit l'application avec une IA, en cinq commits.

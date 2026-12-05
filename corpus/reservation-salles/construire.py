@@ -697,13 +697,34 @@ def _git(depot, maison, *args, date=None):
     return res.stdout.strip()
 
 
+# Écrite dans .git dès sa création : --remplacer ne supprime qu'un dépôt qui la porte.
+MARQUE = "raton-corpus"
+CAS = "reservation-salles"
+
+
+def construit_par_ce_script(destination):
+    """Vrai pour un dépôt (même inachevé) que ce script a construit : ni lien symbolique,
+    ni dépôt quelconque, qui a lui aussi un dossier .git."""
+    destination = Path(destination)
+    git_dir = destination / ".git"
+    marque = git_dir / MARQUE
+    if any(p.is_symlink() for p in (destination, git_dir, marque)) or not marque.is_file():
+        return False
+    try:
+        return marque.read_text(encoding="utf-8") == CAS + "\n"
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def construire(destination):
     """Construit le dépôt ; renvoie les SHA des commits, du premier au dernier."""
     destination = Path(destination)
     destination.mkdir(parents=True)
     shas = []
     with tempfile.TemporaryDirectory() as maison:
-        _git(destination, maison, "init", "-q", "-b", "main", "--template=")
+        # SHA-1 explicite : git 3 passera les nouveaux dépôts en SHA-256 par défaut.
+        _git(destination, maison, "init", "-q", "-b", "main", "--template=", "--object-format=sha1")
+        (destination / ".git" / MARQUE).write_text(CAS + "\n", encoding="utf-8")
         for date, message, operations in COMMITS:
             precedent = shas[-1] if shas else None
             for operation in operations:
@@ -719,12 +740,15 @@ def construire(destination):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="construire.py", description=__doc__.split("\n\n")[0])
     parser.add_argument("destination", nargs="?", default=str(ICI / "depot"))
-    parser.add_argument("--remplacer", action="store_true", help="remplace un dépôt déjà construit à cet endroit")
+    parser.add_argument("--remplacer", action="store_true", help="remplace un dépôt que ce script a déjà construit à cet endroit")
     args = parser.parse_args(argv)
     destination = Path(args.destination)
-    if destination.exists():
-        if not (args.remplacer and (destination / ".git").is_dir()):
-            print(f"erreur : {destination} existe déjà (--remplacer pour reconstruire un dépôt déjà construit)", file=sys.stderr)
+    if destination.exists() or destination.is_symlink():
+        if not args.remplacer:
+            print(f"erreur : {destination} existe déjà (--remplacer pour reconstruire un dépôt déjà construit par ce script)", file=sys.stderr)
+            return 1
+        if not construit_par_ce_script(destination):
+            print(f"erreur : {destination} existe déjà et n'a pas été construit par ce script : rien n'est supprimé", file=sys.stderr)
             return 1
         shutil.rmtree(destination)
     try:

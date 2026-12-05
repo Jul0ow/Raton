@@ -65,10 +65,11 @@ RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes --only-bina
 COPY --from=outils /opt/raton/bin/ /usr/local/bin/
 COPY plugin/scripts/ /opt/raton/scripts/
 COPY plugin/schemas/ /opt/raton/schemas/
+COPY plugin/regles/ /opt/raton/regles/
 COPY plugin/references/ /opt/raton/references/
 
 # Fichiers à root, en lecture seule pour l'utilisateur des jobs : un outil compromis ne
-# peut pas modifier les scripts ni les schémas de Raton.
+# peut pas modifier les scripts, les schémas ni les règles de Raton.
 RUN find /opt/raton -name __pycache__ -prune -exec rm -rf {} + \
  && chmod 0755 /opt/raton/scripts/*.py \
  && useradd --uid "$UID_RATON" --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin raton

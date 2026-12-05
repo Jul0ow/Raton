@@ -14,6 +14,34 @@ concurrent: 4
 
 rbac:
   create: true  # le chart crée le Role dans runners.jobNamespace : aucun droit ailleurs
+  # Sans rules, le chart donne tous les droits du groupe d'API principal dans ce namespace :
+  # lire et modifier tout Secret et tout ConfigMap, exécuter des commandes dans tout pod.
+  # Ces règles sont celles que la documentation du chart donne pour l'exécuteur Kubernetes
+  # avec ses réglages par défaut. À revoir à chaque mise à jour du runner : une version
+  # peut en demander d'autres. Les secrets restent nécessaires : le gestionnaire y range
+  # ceux de chaque job, mais il ne peut ni les lister ni les surveiller.
+  rules:
+    - apiGroups: [""]
+      resources: ["events"]
+      verbs: ["list"]
+    - apiGroups: [""]
+      resources: ["pods"]
+      verbs: ["create", "delete", "get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["pods/attach", "pods/exec"]
+      verbs: ["create", "delete", "get", "patch"]
+    - apiGroups: [""]
+      resources: ["pods/log"]
+      verbs: ["get", "list"]
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["create", "delete", "get", "update"]
+    - apiGroups: [""]
+      resources: ["serviceaccounts"]
+      verbs: ["get"]
+    - apiGroups: [""]
+      resources: ["services"]
+      verbs: ["create", "get"]
 
 runners:
   secret: raton-analyse-jeton
