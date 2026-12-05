@@ -55,7 +55,7 @@ SHA_ATTENDUS = [
     "f93fb8106d29c5cfef3039746c631565a0f402f3",
     "09c439fcf3a7d74a85fcf63d09c638202ea8766e",
     "583577f3cb0a66b8bb929ade80fb46bbdde020d6",
-    "9be98bb839df7da7010f3da552e9a53ba7076427",
+    "829f6bfa6058b59bbe84210f7e9ac2e6735e589e",
 ]
 
 # --- Fichiers de la première version -------------------------------------------
@@ -475,10 +475,17 @@ source:
   frameworks: [fastapi, sqlalchemy]
 
 composants:
-  - { id: C01, nom: api, libelle: API de réservation, role: api, technologie: python / fastapi, expose: interne, fonctions: [F01, F02, F03] }
+  - id: C01
+    nom: api
+    libelle: API de réservation
+    role: api
+    technologie: python / fastapi
+    expose: interne
+    fonctions: [F01, F02, F03]
+    ressources: { instances: 2, cpu: 100m, cpu_max: 500m, memoire: 128Mi, memoire_max: 256Mi }
 
 stockages:
-  - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02] }
+  - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02], capacite: { initiale: 1Gi, par_an: 100Mi } }
 
 services_tiers:
   - { id: T01, libelle: API de GitLab, usage: lecture du fichier des salles, echanges: [E01] }
@@ -488,6 +495,10 @@ authentification:
   protocole: oidc
   roles:
     - { role: "tout utilisateur connecté (aucun rôle exigé)", profils: [P01] }
+
+cycle_de_vie:
+  - { donnee: D01, fin: aucune, precision: rien dans le code ne supprime les réservations passées }
+  - { donnee: D02, fin: aucune, precision: "la synchronisation ajoute et met à jour les salles, sans retirer celles qui ont quitté le référentiel" }
 
 configuration:
   variables: [OIDC_ISSUER, OIDC_AUDIENCE, REFERENTIEL_URL]

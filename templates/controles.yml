@@ -1,6 +1,6 @@
 # Composant GitLab CI/CD de Raton : contrôles déterministes.
 #
-# À inclure dans le dépôt de l'équipe infra, jamais dans celui de l'application : l'auteur
+# À inclure dans le dépôt de l'équipe DevOps, jamais dans celui de l'application : l'auteur
 # ne doit pas pouvoir modifier la revue de son propre code. Épingler le composant sur un
 # commit, comme le recommande GitLab, plutôt que sur une étiquette ou sur ~latest :
 #

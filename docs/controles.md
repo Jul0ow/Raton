@@ -6,7 +6,7 @@ Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'a
 
 Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi le premier contrôle outillé, celui des **secrets**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
 
-Il s'appuie sur les réponses de l'équipe infra du 2026-11-13 :
+Il s'appuie sur les réponses de l'équipe DevOps du 2026-11-13 :
 
 1. un runner GitLab dédié, dans Kubernetes ;
 2. GitLab Premium et JFrog Enterprise, mais pas d'outil de sécurité : Raton apporte les siens, Trivy au moins ;
@@ -17,7 +17,7 @@ Il s'appuie sur les réponses de l'équipe infra du 2026-11-13 :
 7. des secrets fournis par variables d'environnement, à défaut par fichiers ;
 8. l'auteur arrive avec son Dockerfile et son chart Helm ;
 9. des rapports d'outils jamais retouchés ;
-10. des rapports rangés dans le dépôt de l'équipe infra, à côté de la fiche.
+10. des rapports rangés dans le dépôt de l'équipe DevOps, à côté de la fiche.
 
 ## Vocabulaire
 
@@ -32,14 +32,14 @@ Il s'appuie sur les réponses de l'équipe infra du 2026-11-13 :
 - **Raton ne refait pas ce qu'un outil fait déjà.** Il passe l'option de l'outil plutôt que de réécrire la fonction, et n'ajoute pas de règle pour ce que les règles de l'outil couvrent (décision 19).
 - **Un échec ne passe jamais pour une absence de constat.** Chaque contrôle a un statut dans le manifeste : fait, en échec ou pas encore outillé.
 - **Aucun secret ne sort du job.** Rapports et sorties conservées masquent les valeurs.
-- **Les rapports restent bruts.** Ni un LLM ni un humain ne les retouche : ce sont des preuves. Écarter un faux positif est une décision de l'équipe infra, enregistrée à part. C'est le registre des décisions reporté avec le [format des constats](formats/constats.md#reporté).
+- **Les rapports restent bruts.** Ni un LLM ni un humain ne les retouche : ce sont des preuves. Écarter un faux positif est une décision de l'équipe DevOps, enregistrée à part. C'est le registre des décisions reporté avec le [format des constats](formats/constats.md#reporté).
 
 ## Vue d'ensemble
 
 ```mermaid
 flowchart LR
-  E(("Équipe<br/>infra"))
-  INFRA[("Dépôt de l'équipe infra<br/>fiche de qualification")]
+  E(("DevOps"))
+  INFRA[("Dépôt de l'équipe DevOps<br/>fiche de qualification")]
   APP[("Dépôt de l'application<br/>au commit SHA")]
   JF[("JFrog<br/>miroir")]
 
@@ -69,15 +69,15 @@ flowchart LR
 
 ## Où le pipeline tourne
 
-**Dans le dépôt de l'équipe infra, jamais dans celui de l'application.** Le pipeline d'un dépôt se définit dans ce dépôt : l'auteur pourrait modifier la revue de son propre code.
+**Dans le dépôt de l'équipe DevOps, jamais dans celui de l'application.** Le pipeline d'un dépôt se définit dans ce dépôt : l'auteur pourrait modifier la revue de son propre code.
 
 **Un composant GitLab CI/CD.** Raton fournit le pipeline sous forme de composant, [`templates/controles.yml`](../templates/controles.yml), publiable au catalogue CI/CD de votre GitLab. Composants et catalogue sont disponibles dans tous les tiers, Premium compris. Par rapport à un simple fichier inclus, le composant apporte :
 
 - **des versions** : chaque publication porte une étiquette sémantique ;
 - **des entrées typées** : une entrée obligatoire manquante, ou une image qui n'est pas désignée par un digest, arrête le pipeline avant tout job ;
-- **un catalogue** où l'équipe infra retrouve le composant et ses versions.
+- **un catalogue** où l'équipe DevOps retrouve le composant et ses versions.
 
-Le dépôt de l'équipe infra l'inclut **épinglé sur un commit**, comme le recommande GitLab, plutôt que sur une étiquette ou sur `~latest` :
+Le dépôt de l'équipe DevOps l'inclut **épinglé sur un commit**, comme le recommande GitLab, plutôt que sur une étiquette ou sur `~latest` :
 
 ```yaml
 stages: [preparation, analyse]
@@ -107,7 +107,7 @@ Le composant doit rester à la racine, dans `templates/`.
 
 Un outil compromis dans la phase d'analyse ne peut donc rien envoyer ailleurs que dans GitLab. Le code des applications métier peut être confidentiel ; c'est la raison de cette séparation.
 
-**Une installation du chart Helm `gitlab-runner` par runner.** C'est la pratique habituelle de l'équipe infra, et c'est la bonne : le chart enregistre un runner par installation, avec un jeton et un gabarit `[[runners]]`.
+**Une installation du chart Helm `gitlab-runner` par runner.** C'est la pratique habituelle de l'équipe DevOps, et c'est la bonne : le chart enregistre un runner par installation, avec un jeton et un gabarit `[[runners]]`.
 
 - Deux installations font deux runners, chacun avec son jeton, son namespace de jobs, ses droits et son réseau. L'un ne peut pas servir à l'autre, et une erreur de configuration sur l'un ne touche pas l'autre.
 - Les gestionnaires des deux runners tournent dans `raton-runners` ; les jobs, dans `raton-preparation` et `raton-analyse`. Le chart crée le Role du gestionnaire dans le namespace des jobs, et nulle part ailleurs.
@@ -137,7 +137,7 @@ Créer un runner séparé quand les jobs diffèrent par :
 Réutiliser un runner existant quand seuls changent :
 
 - **l'image** : elle se choisit par job, pas par runner, dans la limite de `allowed_images` ;
-- **les ressources** : avec l'exécuteur Kubernetes, un job ajuste son processeur et sa mémoire par des variables (`KUBERNETES_CPU_REQUEST`, `KUBERNETES_MEMORY_LIMIT`…), sans dépasser les plafonds `*_overwrite_max_allowed` fixés par l'équipe infra. Sans plafond, ces variables sont ignorées ;
+- **les ressources** : avec l'exécuteur Kubernetes, un job ajuste son processeur et sa mémoire par des variables (`KUBERNETES_CPU_REQUEST`, `KUBERNETES_MEMORY_LIMIT`…), sans dépasser les plafonds `*_overwrite_max_allowed` fixés par l'équipe DevOps. Sans plafond, ces variables sont ignorées ;
 - **les projets**, s'ils ont le même niveau de confiance : un runner de groupe les sert tous, plutôt qu'un runner par projet à entretenir.
 
 Pour tout runner :
@@ -154,7 +154,7 @@ Pour Raton, les deux runners ne servent que le projet de revue, verrouillés sur
 Le job d'analyse clone le dépôt de l'application avec son jeton de job :
 
 - **Durée de vie.** GitLab le crée au démarrage du job, sous le nom `CI_JOB_TOKEN`, et le révoque à la fin du job. Au format JWT, il expire de lui-même à la fin du délai maximal du job, plus cinq minutes. Rien n'est à stocker, rien n'est à faire tourner.
-- **Droits.** Il a les droits de la personne qui a lancé le pipeline : le membre de l'équipe infra qui lance la revue, ou le propriétaire d'un pipeline planifié. Ces droits sont restreints à une partie de GitLab : le clone, et certaines API (paquets, artefacts…). Si cette personne ne peut pas lire le dépôt de l'application, le clone échoue.
+- **Droits.** Il a les droits de la personne qui a lancé le pipeline : le membre de l'équipe DevOps qui lance la revue, ou le propriétaire d'un pipeline planifié. Ces droits sont restreints à une partie de GitLab : le clone, et certaines API (paquets, artefacts…). Si cette personne ne peut pas lire le dépôt de l'application, le clone échoue.
 - **Liste d'autorisation.** C'est le projet visé qui décide quels projets peuvent utiliser leur jeton de job chez lui. Par défaut, un projet n'autorise que lui-même. Chaque projet d'application doit donc ajouter le projet de revue à sa liste (Paramètres > CI/CD > Autorisations du jeton de job), ce qui demande le rôle Maintainer. On peut ajouter un groupe entier plutôt qu'un projet. L'API permet de le faire au moment où l'application est soumise.
 - **Usage.** `https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.example.com/<groupe>/<projet>.git`, que le composant retire de la configuration du clone aussitôt après.
 
@@ -187,7 +187,7 @@ revue/<application>/<commit>/
 
 Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport est réfutée : ce serait un défaut de Raton. Il n'échoue pas parce qu'il y a des constats : c'est la synthèse qui en tire un avis. Les artefacts sont conservés dans tous les cas.
 
-**Archivage.** L'équipe infra verse ce répertoire dans son dépôt, à côté de la fiche, par une demande de fusion. L'automatisation de cette étape est reportée : elle demande un jeton en écriture, à tenir hors du job d'analyse.
+**Archivage.** L'équipe DevOps verse ce répertoire dans son dépôt, à côté de la fiche, par une demande de fusion. L'automatisation de cette étape est reportée : elle demande un jeton en écriture, à tenir hors du job d'analyse.
 
 ### Registre, à venir
 
@@ -217,7 +217,7 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 - l'étiquette exacte de la version, « v » compris ;
 - l'adresse de téléchargement, par architecture.
 
-Il ne donne pas de somme : l'équipe infra fait confiance à JFrog, d'où viennent les archives (décision 18).
+Il ne donne pas de somme : l'équipe DevOps fait confiance à JFrog, d'où viennent les archives (décision 18).
 
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
@@ -251,11 +251,11 @@ Un outil de sécurité est une dépendance comme une autre. En mars 2026, la cha
    - pour l'image de base, le digest suit l'étiquette ;
    - pour un outil, rien d'autre que la version : pas de somme à recalculer.
 3. **Une version majeure attend un accord** dans le tableau de bord de Renovate : elle change souvent les options, les règles ou la sortie de l'outil, et le convertisseur est à revoir avant. C'est le cas de Betterleaks 2.
-4. **L'équipe infra relit la demande de fusion** :
+4. **L'équipe DevOps relit la demande de fusion** :
    - lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
-5. **Publier l'image** dans JFrog, puis changer son digest dans l'entrée `image` du composant, dans le dépôt de l'équipe infra.
+5. **Publier l'image** dans JFrog, puis changer son digest dans l'entrée `image` du composant, dans le dépôt de l'équipe DevOps.
 
-Ce que Renovate demande à l'équipe infra :
+Ce que Renovate demande à l'équipe DevOps :
 
 - **un Renovate auto-hébergé** sur votre GitLab, par exemple dans un pipeline planifié, avec **l'image `-full`** tirée par JFrog. L'image par défaut installe ses outils (Python, pip-tools…) à l'exécution, depuis Internet ; l'image `-full` les contient déjà ;
 - **les identifiants de JFrog** dans sa configuration globale (`hostRules`), si les dépôts ne sont pas lisibles anonymement ;
@@ -267,7 +267,7 @@ Ce que Renovate demande à l'équipe infra :
 
 Une version que Renovate ne trouve pas dans JFrog, ou dont il ne connaît pas la date, n'est pas proposée : rien ne contourne le délai. Le risque est inverse : un outil qui vieillit sans que personne le voie. Le tableau de bord de Renovate montre les dépendances en attente et les recherches en échec ; il faut le consulter.
 
-Renovate sait aussi mettre à jour l'inclusion du composant dans le dépôt de l'équipe infra, mais seulement si elle désigne une version (`@1.2.0`) et non un commit. Garder le SHA (décision 11), ou passer à une étiquette de version protégée pour que Renovate la suive, reste au choix de l'équipe infra.
+Renovate sait aussi mettre à jour l'inclusion du composant dans le dépôt de l'équipe DevOps, mais seulement si elle désigne une version (`@1.2.0`) et non un commit. Garder le SHA (décision 11), ou passer à une étiquette de version protégée pour que Renovate la suive, reste au choix de l'équipe DevOps.
 
 Le premier `requirements-image.txt` a été écrit à la main au format de pip-compile, avec les sommes relevées sur PyPI le 2026-11-13 ; la première exécution de pip-compile le complétera.
 
@@ -339,7 +339,7 @@ application: notes-de-frais
 commit: 4e3d3e49bc553b5ff0d6f7203f4791cf783997fb
 date: 2026-12-01T10:00:00Z
 fiche:
-  empreinte: sha256:681f93ad0b547839d9f90d7322b1855970753e9641dc14b0cc4c4197100633de
+  empreinte: sha256:a05898072d2032e4c15c0ff639ae86db57c7ef510cce27e10373e23760be93d7
   palier: 3
 image: jfrog.example.com/raton/outillage@sha256:2f9c4e1a7b3d5f8e0c6a9b2d4f7e1c3a5b8d0f2e4c6a8b1d3f5e7c9a2b4d6f8e
 historique: { complet: true, commits: 12 }
@@ -387,7 +387,7 @@ Un secret fait un constat, quel que soit le nombre d'endroits où il figure : au
 | Secret retiré du code, présent dans l'historique | `secret_expose` | haute | idem | `historique` : commit, fichier, lignes, extrait masqué |
 | Demande d'ignorer adressée à Betterleaks | `injection_relecteurs` | basse | élevée | `code` |
 
-**Haute, jamais critique.** L'outil ne sait pas si le secret est celui de la production, ni s'il est encore valide : il ne l'essaie pas. L'équipe infra relève la sévérité si c'est le cas. Un secret de l'historique est compromis tant qu'il n'a pas été changé ; le retirer de l'historique ne suffit pas.
+**Haute, jamais critique.** L'outil ne sait pas si le secret est celui de la production, ni s'il est encore valide : il ne l'essaie pas. L'équipe DevOps relève la sévérité si c'est le cas. Un secret de l'historique est compromis tant qu'il n'a pas été changé ; le retirer de l'historique ne suffit pas.
 
 **Masquage.**
 
@@ -463,7 +463,7 @@ Les rapports de sécurité intégrés de GitLab (`container_scanning`, `dependen
 En Premium, le rapport **Code Quality** est disponible. Il accepte les résultats de n'importe quel outil, au format Code Climate. Raton peut y convertir tous ses rapports, pas seulement ceux de Trivy : une entrée par constat, avec le fichier, la ligne, la règle et la sévérité. Les constats apparaissent alors :
 
 - dans l'onglet Code Quality du pipeline de revue (Premium) ;
-- dans les rapports de la demande de fusion qui verse les résultats dans le dépôt de l'équipe infra (tous tiers).
+- dans les rapports de la demande de fusion qui verse les résultats dans le dépôt de l'équipe DevOps (tous tiers).
 
 Deux limites :
 
@@ -477,7 +477,7 @@ C'est une vue de plus, pas une nouvelle source : les rapports Raton restent la p
 Deux étapes possibles, la seconde s'ajoutant à la première :
 
 1. **Un dépôt distant de JFrog** (type OCI) vers `ghcr.io` ou vers le miroir `mirror.gcr.io`. Trivy y télécharge `aquasecurity/trivy-db:2`, et JFrog garde une copie en cache, rafraîchie selon la durée de cache des métadonnées du dépôt. Rien à écrire : c'est ce que suppose l'entrée `base_trivy` du composant.
-2. **Un pipeline planifié dans le dépôt de l'équipe infra**, sur le runner de préparation, plusieurs fois par jour. Il copie la base du dépôt distant vers un dépôt local de JFrog, sous une étiquette datée (`2-20261201T0600`). Il vérifie la date et la taille de la base avant de déplacer l'étiquette `2`. La copie d'un artefact OCI se fait avec `oras` ou `crane`, dans une petite image dédiée. On y gagne :
+2. **Un pipeline planifié dans le dépôt de l'équipe DevOps**, sur le runner de préparation, plusieurs fois par jour. Il copie la base du dépôt distant vers un dépôt local de JFrog, sous une étiquette datée (`2-20261201T0600`). Il vérifie la date et la taille de la base avant de déplacer l'étiquette `2`. La copie d'un artefact OCI se fait avec `oras` ou `crane`, dans une petite image dédiée. On y gagne :
    - des bases datées et immuables, pour refaire une revue passée avec la base du jour ;
    - la dernière bonne base encore servie si la source amont tombe ou publie une base corrompue ;
    - le digest exact de la base dans le manifeste d'exécution.
@@ -510,13 +510,13 @@ Betterleaks n'a pas pu tourner dans la session de développement : on n'y exécu
 - Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks.
 - L'orchestration est testée avec un faux Betterleaks, qui note ce qu'il reçoit : arguments, environnement, répertoire, fichiers visibles.
 
-La première exécution réelle se fera dans le pipeline de l'équipe infra ; ses écarts avec ces sorties construites seront corrigés dans le convertisseur.
+La première exécution réelle se fera dans le pipeline de l'équipe DevOps ; ses écarts avec ces sorties construites seront corrigés dans le convertisseur.
 
 ## Décisions
 
 Validées le 2026-12-01 :
 
-- (1) **Le pipeline vit dans le dépôt de l'équipe infra**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab.
+- (1) **Le pipeline vit dans le dépôt de l'équipe DevOps**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab.
 - (2) **Une phase registre**, au réseau limité à JFrog, ne recevra que la liste des paquets et des images extraite par l'analyse. Elle sera construite avec la chaîne d'approvisionnement.
 - (3) **L'image** : un outil n'y entre qu'avec son convertisseur, ses tests et un cas du corpus. Délai de carence de 14 jours par défaut, réglable dans `renovate.json` (décision 17) ; sommes vérifiées pour Python, confiance à JFrog pour les archives des outils (décision 18) ; mesure sur le corpus avant toute mise à jour.
 - (4) **Les demandes d'ignorer de l'auteur** sont neutralisées et deviennent des constats `injection_relecteurs` de sévérité basse. Depuis la décision 19, la neutralisation passe par une option de l'outil quand elle existe, et sinon par le retrait du fichier de la copie analysée.
@@ -524,7 +524,7 @@ Validées le 2026-12-01 :
 - (6) **Les sévérités** : un outil ne donne jamais seul `critique` ; un secret, au commit relu comme dans l'historique, est de sévérité haute ; la confiance dépend de la précision de la règle.
 - (7) **Le manifeste d'exécution** donne un statut à chaque contrôle (fait, en échec, pas encore outillé). Le job échoue sur un échec ou une preuve réfutée, jamais sur des constats.
 - (9) **Les secrets arrivent par variables d'environnement**, à défaut par fichiers. Une valeur par défaut dans le code est un écart. Un flux vers le coffre reste déclarable dans la matrice, mais signalé comme écart au standard du SI.
-- (10) **Les contrôles 5 à 8 sont des jobs du pipeline, pas des skills.** Ils ne demandent ni entretien ni jugement : un script suffit. Claude intervient avant, pour constituer le dossier, et après, pour la revue par agents et la synthèse. Un skill pourra plus tard aider l'équipe infra à lire les résultats, ou l'auteur à lancer le pré-contrôle.
+- (10) **Les contrôles 5 à 8 sont des jobs du pipeline, pas des skills.** Ils ne demandent ni entretien ni jugement : un script suffit. Claude intervient avant, pour constituer le dossier, et après, pour la revue par agents et la synthèse. Un skill pourra plus tard aider l'équipe DevOps à lire les résultats, ou l'auteur à lancer le pré-contrôle.
 
 Validées le 2026-12-03 :
 
@@ -534,15 +534,15 @@ Validées le 2026-12-03 :
 - (13) **Les jobs tournent sous l'UID 10001**, réglable à la construction de l'image, plutôt que 1001, pour les raisons données plus haut.
 - (14) **Une installation du chart `gitlab-runner` par runner**, gestionnaires dans `raton-runners`, jobs dans leur namespace.
 - (15) **Les rapports Raton sont aussi convertis au format Code Quality**, pour les afficher dans GitLab Premium.
-- (16) **Les bases de Trivy passent par un dépôt distant de JFrog**, puis, si l'équipe infra le souhaite, par un pipeline planifié qui en garde des copies datées.
+- (16) **Les bases de Trivy passent par un dépôt distant de JFrog**, puis, si l'équipe DevOps le souhaite, par un pipeline planifié qui en garde des copies datées.
 
 Validées le 2026-12-04 :
 
 - (17) **Renovate met à jour l'outillage** : outils, dépendances Python et image de base, après un délai de carence de 14 jours (`minimumReleaseAge`) lu sur la date de publication à la source. Les champs de dates du manifeste disparaissent. Renovate change la version et la somme ensemble, d'après le fichier de sommes publié ; aucun script ne calcule de somme. Une version majeure attend un accord.
 
 - (18) **Renovate ne joint que GitLab et JFrog, et ne lance aucune commande du dépôt.** Elle remplace, dans la décision 17, la lecture des dates et des sommes à la source.
-  - Il lit les versions des outils dans les dossiers d'un dépôt générique de JFrog, où l'équipe infra les fait arriver ; le délai de carence court depuis leur arrivée.
-  - **Les archives des outils n'ont plus de somme épinglée** : l'équipe infra fait confiance à JFrog. La somme de l'archive reçue est écrite dans le journal de construction, et l'image, épinglée par digest, fige les outils.
+  - Il lit les versions des outils dans les dossiers d'un dépôt générique de JFrog, où l'équipe DevOps les fait arriver ; le délai de carence court depuis leur arrivée.
+  - **Les archives des outils n'ont plus de somme épinglée** : l'équipe DevOps fait confiance à JFrog. La somme de l'archive reçue est écrite dans le journal de construction, et l'image, épinglée par digest, fige les outils.
   - Les dépendances Python passent à pip-compile, qui met à jour leurs sommes par JFrog.
   - L'image de base, sans date par JFrog, est mise à jour après un accord dans le tableau de bord.
 
@@ -559,6 +559,6 @@ Validée le 2026-12-05 :
 ## Reporté
 
 - **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même.
-- **Archivage automatique** des rapports dans le dépôt de l'équipe infra, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
+- **Archivage automatique** des rapports dans le dépôt de l'équipe DevOps, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
 - **Analyseur de secrets de Trivy** en second avis de Betterleaks : à décider sur une mesure du corpus, pour ne pas doubler le bruit.

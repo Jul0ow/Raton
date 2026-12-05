@@ -2,7 +2,7 @@
 #
 # Image d'outillage de Raton : outils de contrôle aux versions épinglées, scripts et règles.
 #
-# Construite par l'équipe infra et poussée dans JFrog ; le pipeline l'utilise par digest
+# Construite par l'équipe DevOps et poussée dans JFrog ; le pipeline l'utilise par digest
 # (entrée « image » du composant). Contexte de construction : la racine du dépôt Raton.
 #
 #   docker build -f ci/Dockerfile -t jfrog.example.com/raton/outillage:<version> .
@@ -12,7 +12,7 @@
 # PIP_INDEX_URL) comme dans renovate.json et requirements-image.in.
 #
 # Les versions des outils sont dans ci/outils.toml. Leurs archives ne sont pas vérifiées par
-# une somme : l'équipe infra fait confiance à JFrog ; la somme reçue est écrite dans le
+# une somme : l'équipe DevOps fait confiance à JFrog ; la somme reçue est écrite dans le
 # journal. Renovate tient à jour les outils, les dépendances Python et l'image de base
 # (renovate.json, docs/controles.md, « Mettre à jour un outil »).
 
@@ -45,7 +45,7 @@ ARG PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple
 ARG UID_RATON=10001
 
 # git : clone du dépôt relu et lecture de son historique. Rien d'autre du système.
-# apt passe par le miroir Debian de JFrog si l'équipe infra le configure ici.
+# apt passe par le miroir Debian de JFrog si l'équipe DevOps le configure ici.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/*

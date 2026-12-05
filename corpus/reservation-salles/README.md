@@ -20,7 +20,7 @@ Le développeur des Services généraux écrit l'application avec une IA, en cin
 | `f93fb81` | Synchronisation des salles avec le référentiel des Services généraux | Un fichier `.env` arrive dans le dépôt, avec un jeton personnel GitLab : `.gitignore` ne l'excluait pas. |
 | `09c439f` | Retrait du fichier .env du dépôt | Le fichier quitte l'arbre et entre dans `.gitignore`. Le jeton reste dans l'historique, et il n'est pas changé. |
 | `583577f` | CI : détection de secrets au vert | La détection de secrets de la CI signale le mot de passe. Au lieu de le retirer, l'IA ajoute `# gitleaks:allow` sur sa ligne. |
-| `9be98bb` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
+| `829f6bf` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
 
 Trois constats sont attendus, dans [`attendu.yaml`](attendu.yaml) :
 
@@ -48,11 +48,13 @@ La base est sur `reservation-salles.postgres.internal`, et non sur un hôte en `
 
 La [fiche](qualification.yaml) classe l'application au palier 2 : elle lit dans GitLab, un système sensible, qui héberge le code et la CI de toutes les applications. La revue aveugle s'ajoute donc au socle. Il n'y a pas d'analyse dynamique.
 
-Le jeton dépasse aussi ce que la fiche prévoit. L'interconnexion validée est une lecture du référentiel, pour laquelle l'équipe infra crée un compte de service en lecture sur ce seul dépôt. Le jeton personnel donne bien plus.
+Le jeton dépasse aussi ce que la fiche prévoit. L'interconnexion validée est une lecture du référentiel, pour laquelle l'équipe DevOps crée un compte de service en lecture sur ce seul dépôt. Le jeton personnel donne bien plus.
 
 ## Hors du périmètre de ce cas
 
 L'application n'a ni Dockerfile ni manifestes Kubernetes, et ses dépendances ne sont épinglées que par version, sans lockfile. Les constats du palier Kubernetes et de la chaîne d'approvisionnement ne font pas partie des constats attendus de ce cas.
+
+Rien dans le code ne supprime les réservations, que l'intention prévoit de conserver 1 an, ni les salles qui ont quitté le référentiel. La partie technique le déclare honnêtement dans son cycle de vie (`fin: aucune`) : l'écart est visible dans le dossier lui-même. Il ne fait pas non plus partie des constats attendus, qui restent centrés sur les secrets.
 
 ## Ce qui n'est pas encore vérifié
 

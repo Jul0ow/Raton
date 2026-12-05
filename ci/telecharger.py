@@ -9,7 +9,7 @@ Le téléchargement fait d'abord ce contrôle pour l'outil demandé. Seul le mem
 extrait, et seulement s'il s'agit d'un fichier ordinaire : ni chemin choisi par l'archive,
 ni lien.
 
-Les archives ne sont pas vérifiées par une somme épinglée : l'équipe infra fait confiance à
+Les archives ne sont pas vérifiées par une somme épinglée : l'équipe DevOps fait confiance à
 JFrog, d'où elles viennent (décision 18 de docs/controles.md). La somme de l'archive reçue
 est écrite dans le journal de construction. Les versions sont tenues à jour par Renovate,
 après le délai de carence (renovate.json).

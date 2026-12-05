@@ -6,7 +6,7 @@
 #     de GitHub (<depot>/releases/download/<version>/), avec leur date d'arrivée ;
 #   - il ne propose une version qu'une fois passé le délai de carence, compté depuis cette
 #     date.
-# Les archives ne sont pas vérifiées par une somme : l'équipe infra fait confiance à JFrog
+# Les archives ne sont pas vérifiées par une somme : l'équipe DevOps fait confiance à JFrog
 # (décision 18 de docs/controles.md).
 #
 # Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
