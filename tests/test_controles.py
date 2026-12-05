@@ -98,10 +98,10 @@ def construire_depot(rep: Path):
 
 def sortie_arbre(prefixe=""):
     return [
-        {"RuleID": "raton-identifiants-url", "Description": "Identifiants dans une URL", "File": f"{prefixe}app/config.py",
+        {"RuleID": "generic-credential-uri", "Description": "Generic Credential URI", "File": f"{prefixe}app/config.py",
          "StartLine": 3, "EndLine": 3, "StartColumn": 48, "EndColumn": 95, "Secret": MOT_DE_PASSE,
          "Match": f"postgresql://notes:{MOT_DE_PASSE}@db:5432/notes", "Commit": "", "Entropy": 3.9,
-         "Author": "", "Email": "", "Date": "", "Message": "", "Tags": [], "Fingerprint": "app/config.py:raton-identifiants-url:3"},
+         "Author": "", "Email": "", "Date": "", "Message": "", "Tags": [], "Fingerprint": "app/config.py:generic-credential-uri:3"},
         {"RuleID": "generic-api-key", "Description": "Generic API Key", "File": f"{prefixe}app/config.py",
          "StartLine": 4, "EndLine": 4, "StartColumn": 1, "EndColumn": 50, "Secret": CLE_API,
          "Match": f'API_KEY = "{CLE_API}"', "Commit": "", "Entropy": 4.2, "Tags": [], "Fingerprint": "app/config.py:generic-api-key:4"},
@@ -120,10 +120,10 @@ def sortie_historique(premier, second):
          "Secret": JETON_ANCIEN, "Match": f"COMPTA_TOKEN={JETON_ANCIEN}", "Commit": premier, "Entropy": 4.1,
          "Author": "Auteur", "Email": "auteur@example.com", "Date": "2026-11-01T10:00:00Z", "Message": "premier",
          "Tags": [], "Fingerprint": f"{premier}:.env:generic-api-key:1"},
-        {"RuleID": "raton-identifiants-url", "Description": "Identifiants dans une URL", "File": "app/config.py",
+        {"RuleID": "generic-credential-uri", "Description": "Generic Credential URI", "File": "app/config.py",
          "StartLine": 3, "EndLine": 3, "Secret": MOT_DE_PASSE, "Match": f"postgresql://notes:{MOT_DE_PASSE}@db:5432/notes",
          "Commit": second, "Entropy": 3.9, "Author": "Auteur", "Email": "auteur@example.com",
-         "Date": "2026-11-01T10:00:00Z", "Message": "second", "Tags": [], "Fingerprint": f"{second}:app/config.py:raton-identifiants-url:3"},
+         "Date": "2026-11-01T10:00:00Z", "Message": "second", "Tags": [], "Fingerprint": f"{second}:app/config.py:generic-credential-uri:3"},
     ]
 
 
@@ -157,7 +157,7 @@ class TestConversionBetterleaks(DepotTemporaire):
         r = self.rapport()
         secrets = [c for c in r["constats"] if c["categorie"] == "secret_expose"]
         self.assertEqual(len(secrets), 5)  # mot de passe, clé d'API, PEM, jeton encodé, jeton de l'historique
-        url = next(c for c in secrets if c["regle"] == "betterleaks:raton-identifiants-url")
+        url = next(c for c in secrets if c["regle"] == "betterleaks:generic-credential-uri")
         self.assertEqual([p["type"] for p in url["preuves"]], ["code", "historique"])
         self.assertIn("aussi dans l'historique", url["description"])
 
@@ -165,7 +165,7 @@ class TestConversionBetterleaks(DepotTemporaire):
         r = self.rapport()
         statuts = {cid: s for cid, s, _ in constats.verifier(r, self.depot)}
         par_regle = {c["regle"] + ":" + c["preuves"][0]["fichier"]: statuts[c["id"]] for c in r["constats"]}
-        self.assertEqual(par_regle["betterleaks:raton-identifiants-url:app/config.py"], "verifie")
+        self.assertEqual(par_regle["betterleaks:generic-credential-uri:app/config.py"], "verifie")
         self.assertEqual(par_regle["betterleaks:generic-api-key:app/config.py"], "verifie")
         self.assertEqual(par_regle["betterleaks:private-key:cle.pem"], "verifie")
         self.assertEqual(par_regle["betterleaks:generic-api-key:app/encode.py"], "verifie")
@@ -199,7 +199,7 @@ class TestConversionBetterleaks(DepotTemporaire):
 
     def test_confiance_selon_la_regle(self):
         par_regle = {c["regle"]: c["confiance"] for c in self.rapport()["constats"] if c["categorie"] == "secret_expose"}
-        self.assertEqual(par_regle["betterleaks:raton-identifiants-url"], "moyenne")
+        self.assertEqual(par_regle["betterleaks:generic-credential-uri"], "moyenne")
         self.assertEqual(par_regle["betterleaks:generic-api-key"], "faible")
         self.assertEqual(par_regle["betterleaks:private-key"], "elevee")
 
@@ -209,15 +209,6 @@ class TestConversionBetterleaks(DepotTemporaire):
         c = next(c for c in self.rapport(arbre=arbre)["constats"] if "app/config.py" in c["preuves"][0]["fichier"] and c["preuves"][0]["lignes"] == [4, 4])
         self.assertEqual(c["regle"], "betterleaks:stripe-access-token")
         self.assertEqual(c["confiance"], "elevee")
-
-    def test_identifiants_url_vus_par_deux_regles(self):
-        """La règle de Betterleaks 1.10 et celle de Raton trouvent le même mot de passe :
-        un seul constat, de confiance moyenne."""
-        arbre = sortie_arbre()
-        arbre.append({**arbre[0], "RuleID": "generic-credential-uri"})
-        constats_url = [c for c in self.rapport(arbre=arbre)["constats"] if c["regle"].endswith("-uri") or c["regle"].endswith("-url")]
-        self.assertEqual(len(constats_url), 1)
-        self.assertEqual(constats_url[0]["confiance"], "moyenne")
 
     def test_chemins_absolus_ramenes_au_depot(self):
         copie = self.rep / "copie"
@@ -574,27 +565,14 @@ class TestInventaire(unittest.TestCase):
 class TestRegles(unittest.TestCase):
     def setUp(self):
         self.config = tomllib.loads((RACINE / "plugin" / "regles" / "betterleaks.toml").read_text(encoding="utf-8"))
-        self.regle = next(r for r in self.config["rules"] if r["id"] == "raton-identifiants-url")
 
     def test_regles_par_defaut_gardees(self):
         self.assertTrue(self.config["extend"]["useDefault"])
         self.assertNotIn("allowlists", self.config)  # aucune exception globale
 
-    def test_identifiants_url(self):
-        motif = re.compile(self.regle["regex"])
-        m = motif.search(f'DATABASE_URL = "postgresql://notes:{MOT_DE_PASSE}@db:5432/notes"')
-        self.assertEqual(m.group(self.regle["secretGroup"]), MOT_DE_PASSE)
-        self.assertIsNone(motif.search("https://example.com/chemin:avec@rien"))
-
-    def test_variable_interpolee_exclue(self):
-        exceptions = [re.compile(r) for a in self.regle["allowlists"] for r in a["regexes"]]
-        for valeur in ("${DB_PASSWORD}", "$PASS", "{password}", "%(password)s"):
-            self.assertTrue(any(e.search(valeur) for e in exceptions), valeur)
-        self.assertFalse(any(e.search(MOT_DE_PASSE) for e in exceptions))
-
     def test_syntaxe_re2(self):
         """Betterleaks est écrit en Go (moteur RE2 par défaut) : ni lookaround ni référence arrière."""
-        for r in self.config["rules"]:
+        for r in self.config.get("rules", []):
             self.assertNotRegex(r["regex"], r"\(\?[=!<]|\\[1-9]")
 
 

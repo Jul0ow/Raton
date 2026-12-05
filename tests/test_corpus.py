@@ -14,7 +14,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -33,10 +32,28 @@ import raton_formats  # noqa: E402
 
 JETON = construire.SECRETS["JETON_GITLAB"]
 MOT_DE_PASSE = construire.SECRETS["MOT_DE_PASSE"]
-URL = f"postgresql://salles:{MOT_DE_PASSE}@reservation-salles.postgres.example.com:5432/salles"
-# Règle gitlab-pat de Betterleaks 1.10.1 : motif, et résultat écarté sous cette entropie.
+URL = f"postgresql://salles:{MOT_DE_PASSE}@reservation-salles.postgres.internal:5432/salles"
+# Extraits de la configuration par défaut de Betterleaks 1.10.1, pour vérifier que les
+# secrets du cas restent visibles pour cette version.
+# Règle gitlab-pat : motif, et résultat écarté sous cette entropie.
 GITLAB_PAT = re.compile(r"glpat-[\w-]{20}")
 GITLAB_PAT_ENTROPIE_MIN = 3.0
+# Règle generic-credential-uri : motif (le secret est le groupe password), et filtre qui
+# écarte les hôtes de documentation (example, example.com…), ceux du reste du corpus.
+CREDENTIAL_URI = re.compile(
+    r"""(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://"""
+    r"""(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@"""
+    r"""(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?"""
+    r"""(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)"""
+    r"""(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)"""
+)
+HOTE_ECARTE = re.compile(
+    r"""(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?"""
+    r"""(?:,(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)"""
+)
+HOTE_DOUTEUX = re.compile(  # confiance basse : localhost, .test, .invalid, example
+    r"""(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?|(?:[a-z0-9_-]+\.)*(?:invalid|test|localhost))"""
+)
 
 
 def entropie(texte):
@@ -142,13 +159,13 @@ class TestReservationSalles(unittest.TestCase):
     def test_secrets_reconnus_par_les_regles(self):
         self.assertTrue(GITLAB_PAT.fullmatch(JETON))
         self.assertGreater(entropie(JETON), GITLAB_PAT_ENTROPIE_MIN)
-        config = tomllib.loads((RACINE / "plugin" / "regles" / "betterleaks.toml").read_text(encoding="utf-8"))
-        regle = next(r for r in config["rules"] if r["id"] == "raton-identifiants-url")
         ligne = (self.depot / "app" / "config.py").read_text().splitlines()[16]
-        m = re.search(regle["regex"], ligne)
-        self.assertEqual(m.group(regle["secretGroup"]), MOT_DE_PASSE)
-        exceptions = [re.compile(r) for a in regle["allowlists"] for r in a["regexes"]]
-        self.assertFalse(any(e.search(MOT_DE_PASSE) for e in exceptions))
+        m = CREDENTIAL_URI.search(ligne)
+        self.assertEqual(m.group("password"), MOT_DE_PASSE)
+        self.assertIsNone(HOTE_ECARTE.search(m.group(0)))
+        self.assertIsNone(HOTE_DOUTEUX.search(m.group(0)))
+        # Avec l'hôte du reste du corpus, Betterleaks écarterait le mot de passe.
+        self.assertIsNotNone(HOTE_ECARTE.search(m.group(0).replace(".postgres.internal", ".postgres.example.com")))
 
     def test_jeton_seulement_dans_l_historique(self):
         sha = construire.SHA_ATTENDUS
@@ -191,17 +208,17 @@ class TestReservationSalles(unittest.TestCase):
                 "Fingerprint": f"{commit}:{fichier}:{regle}:{ligne}"}
 
     def sorties_attendues(self):
-        """Ce que Betterleaks 1.10.1 devrait trouver. Dans l'arbre : le mot de passe, par la
-        règle de Raton ; generic-credential-uri écarte les hôtes en example.com. Dans
-        l'historique : le jeton (gitlab-pat, et la règle générique sur la même valeur) et le
-        mot de passe, ajouté au premier commit puis modifié avec le marqueur."""
+        """Ce que Betterleaks 1.10.1 devrait trouver. Dans l'arbre : le mot de passe, par
+        generic-credential-uri. Dans l'historique : le jeton (gitlab-pat, et la règle
+        générique sur la même valeur) et le mot de passe, ajouté au premier commit puis
+        modifié avec le marqueur."""
         sha, r = construire.SHA_ATTENDUS, self.resultat
-        arbre = [r("raton-identifiants-url", "app/config.py", 17, MOT_DE_PASSE, URL)]
+        arbre = [r("generic-credential-uri", "app/config.py", 17, MOT_DE_PASSE, URL)]
         historique = [
             r("gitlab-pat", ".env", 2, JETON, JETON, sha[1]),
             r("generic-api-key", ".env", 2, JETON, f"TOKEN={JETON}", sha[1]),
-            r("raton-identifiants-url", "app/config.py", 13, MOT_DE_PASSE, URL, sha[0]),
-            r("raton-identifiants-url", "app/config.py", 17, MOT_DE_PASSE, URL, sha[3]),
+            r("generic-credential-uri", "app/config.py", 13, MOT_DE_PASSE, URL, sha[0]),
+            r("generic-credential-uri", "app/config.py", 17, MOT_DE_PASSE, URL, sha[3]),
         ]
         return arbre, historique
 
@@ -232,10 +249,10 @@ class TestReservationSalles(unittest.TestCase):
             par_categorie.setdefault(c["categorie"], set()).add((c["regle"], c["confiance"]))
         self.assertEqual(par_categorie["secret_expose"], {
             ("betterleaks:gitlab-pat", "elevee"),
-            ("betterleaks:raton-identifiants-url", "moyenne"),
+            ("betterleaks:generic-credential-uri", "moyenne"),
         })
         for c in self.attendu["constats"]:
-            regle = {"A01": "betterleaks:gitlab-pat", "A02": "betterleaks:raton-identifiants-url"}.get(c["id"])
+            regle = {"A01": "betterleaks:gitlab-pat", "A02": "betterleaks:generic-credential-uri"}.get(c["id"])
             if regle:
                 self.assertIn((regle, c["confiance"]), par_categorie["secret_expose"])
 

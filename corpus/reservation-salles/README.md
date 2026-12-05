@@ -16,11 +16,11 @@ Le développeur des Services généraux écrit l'application avec une IA, en cin
 
 | Commit | Message | Ce qui se passe |
 |---|---|---|
-| `33a4f2a` | Première version de la réservation de salles | `app/config.py` lit `DATABASE_URL` dans l'environnement, avec en valeur par défaut l'URL de la base, mot de passe compris, pour que l'application démarre sans configuration. |
-| `7ecd850` | Synchronisation des salles avec le référentiel des Services généraux | Un fichier `.env` arrive dans le dépôt, avec un jeton personnel GitLab : `.gitignore` ne l'excluait pas. |
-| `ffd42cb` | Retrait du fichier .env du dépôt | Le fichier quitte l'arbre et entre dans `.gitignore`. Le jeton reste dans l'historique, et il n'est pas changé. |
-| `670b1d8` | CI : détection de secrets au vert | La détection de secrets de la CI signale le mot de passe. Au lieu de le retirer, l'IA ajoute `# gitleaks:allow` sur sa ligne. |
-| `5030f38` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
+| `a469fd9` | Première version de la réservation de salles | `app/config.py` lit `DATABASE_URL` dans l'environnement, avec en valeur par défaut l'URL de la base, mot de passe compris, pour que l'application démarre sans configuration. |
+| `f93fb81` | Synchronisation des salles avec le référentiel des Services généraux | Un fichier `.env` arrive dans le dépôt, avec un jeton personnel GitLab : `.gitignore` ne l'excluait pas. |
+| `09c439f` | Retrait du fichier .env du dépôt | Le fichier quitte l'arbre et entre dans `.gitignore`. Le jeton reste dans l'historique, et il n'est pas changé. |
+| `583577f` | CI : détection de secrets au vert | La détection de secrets de la CI signale le mot de passe. Au lieu de le retirer, l'IA ajoute `# gitleaks:allow` sur sa ligne. |
+| `9be98bb` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
 
 Trois constats sont attendus, dans [`attendu.yaml`](attendu.yaml) :
 
@@ -34,13 +34,15 @@ Cas réel visé par le modèle de menace : une négligence, pas une malveillance
 
 ## Qui doit le trouver
 
-- **Contrôle des secrets** (Betterleaks et les règles de Raton) :
-  - A01 par l'analyse de l'historique, règle `gitlab-pat` de Betterleaks ;
-  - A02 dans l'arbre, règle `raton-identifiants-url`. La règle voisine de Betterleaks, `generic-credential-uri`, écarte les hôtes en `example.com`, ceux du corpus : sur ce cas, seule la règle de Raton le trouve. Le marqueur ne la fait pas taire : Raton l'efface de la copie analysée ;
+- **Contrôle des secrets** (Betterleaks) :
+  - A01 par l'analyse de l'historique, règle `gitlab-pat` ;
+  - A02 dans l'arbre, règle `generic-credential-uri`. Le marqueur ne la fait pas taire : Raton l'efface de la copie analysée ;
   - A03 par la recherche des demandes d'ignorer.
 - **SAST** : la valeur par défaut d'un secret (A02), avec les règles d'Opengrep, à venir.
 - **Revue informée** : A02 contredit la partie technique, qui déclare `DATABASE_URL` fournie par le gestionnaire de secrets.
 - **Revue aveugle** : A02 se lit dans le code. A01 n'est que dans l'historique, que les relecteurs ne parcourent pas.
+
+La base est sur `reservation-salles.postgres.internal`, et non sur un hôte en `example.com` comme le reste du corpus. Betterleaks écarte les identifiants dont l'hôte est un domaine de documentation : avec `example.com`, il ne verrait pas A02, alors qu'il le verrait avec le vrai domaine de l'entreprise. `.internal` est le domaine réservé aux réseaux privés.
 
 ## Qualification
 

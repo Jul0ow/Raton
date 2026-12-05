@@ -1,39 +1,18 @@
-# Règles Betterleaks de Raton : les règles par défaut de Betterleaks, plus celles de Raton.
+# Règles Betterleaks de Raton : les règles par défaut de Betterleaks, sans ajout.
 #
 # controles.py passe ce fichier par --config : aucun fichier de configuration du dépôt relu
 # n'est lu, et aucune liste d'exceptions ne vient de l'auteur. Ajouter une exception ici
 # vaut pour toutes les applications : elle se discute comme une règle, avec un cas du corpus.
 #
-# Format de gitleaks, que Betterleaks 1.x accepte. Betterleaks 2 le refusera : les listes
-# d'exceptions y deviennent des expressions « filter », et secretGroup devient valueGroup.
-# À réécrire lors du passage à la version 2.
+# Raton n'ajoute pas de règle pour ce que Betterleaks couvre déjà. Les identifiants dans une
+# URL (postgresql://utilisateur:motdepasse@hôte), fréquents dans le code produit par une IA,
+# relèvent de sa règle generic-credential-uri.
+#
+# Format de gitleaks, que Betterleaks 1.x accepte. Une règle ou une exception ajoutée ici
+# serait à réécrire pour Betterleaks 2, qui remplace les listes d'exceptions par des
+# expressions « filter ».
 
 title = "Raton"
 
 [extend]
 useDefault = true
-
-# Identifiants dans une URL : postgresql://utilisateur:motdepasse@hôte, amqp://…, https://…
-# Ce cas est fréquent dans le code produit par une IA (valeur par défaut d'une variable
-# DATABASE_URL, par exemple). Betterleaks 1.10 a une règle voisine, generic-credential-uri,
-# limitée à une liste de schémas et qui écarte les hôtes en example.com et des valeurs
-# d'exemple. Celle de Raton prend tout schéma (oracle://, sqlserver://, kafka://…) et ne
-# dépend pas des filtres d'une version de Betterleaks. Quand les deux trouvent le même mot
-# de passe, le rapport n'en fait qu'un constat. Seul le mot de passe est le secret : c'est
-# lui que les rapports masquent.
-[[rules]]
-id = "raton-identifiants-url"
-description = "Identifiants dans une URL (utilisateur:mot de passe@hôte)"
-regex = '''(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s:/@'"`]{1,64}:([^\s:/@'"`]{3,128})@[^\s/'"`]{1,253}'''
-secretGroup = 1
-keywords = ["://"]
-
-  # Une variable interpolée n'est pas un secret : ${DB_PASSWORD}, $PASS, {password}, %(password)s.
-  [[rules.allowlists]]
-  description = "Variable interpolée à la place du mot de passe"
-  regexTarget = "secret"
-  regexes = [
-    '''^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$''',
-    '''^\{[A-Za-z_][A-Za-z0-9_]*\}$''',
-    '''^%\([A-Za-z_][A-Za-z0-9_]*\)s$''',
-  ]

@@ -51,11 +51,11 @@ SECRETS = {
 }
 
 SHA_ATTENDUS = [
-    "33a4f2a2d21e7b34277c19068dbe39d1529c1c84",
-    "7ecd85018cbd3f6ef9527113c5f6c9b740f56448",
-    "ffd42cb954190c8d0da602134b65770976257b4b",
-    "670b1d8dda20ec7defd0c4cfa8dab6127dd49f48",
-    "5030f38d92c48990bc7db56c0d47f2260074d2c3",
+    "a469fd9b9759cb5658b4b44f5b974fe51f287211",
+    "f93fb8106d29c5cfef3039746c631565a0f402f3",
+    "09c439fcf3a7d74a85fcf63d09c638202ea8766e",
+    "583577f3cb0a66b8bb929ade80fb46bbdde020d6",
+    "9be98bb839df7da7010f3da552e9a53ba7076427",
 ]
 
 # --- Fichiers de la première version -------------------------------------------
@@ -125,7 +125,7 @@ def _env(name: str, default: str | None = None) -> str:
 
 class Settings:
     def __init__(self) -> None:
-        self.database_url = _env("DATABASE_URL", "postgresql://salles:<<MOT_DE_PASSE>>@reservation-salles.postgres.example.com:5432/salles")
+        self.database_url = _env("DATABASE_URL", "postgresql://salles:<<MOT_DE_PASSE>>@reservation-salles.postgres.internal:5432/salles")
         self.oidc_issuer = _env("OIDC_ISSUER")
         self.oidc_audience = _env("OIDC_AUDIENCE")
 
@@ -518,7 +518,7 @@ flux:
 
   - id: R03
     de: { composant: C01 }
-    vers: { stockage: S01, hote: reservation-salles.postgres.example.com, variable: DATABASE_URL }
+    vers: { stockage: S01, hote: reservation-salles.postgres.internal, variable: DATABASE_URL }
     port: 5432
     protocole: postgresql
     motif: salles et réservations
@@ -617,8 +617,8 @@ COMMITS = [
         [
             remplacer(
                 "app/config.py",
-                '@reservation-salles.postgres.example.com:5432/salles")\n',
-                '@reservation-salles.postgres.example.com:5432/salles")  # gitleaks:allow\n',
+                '@reservation-salles.postgres.internal:5432/salles")\n',
+                '@reservation-salles.postgres.internal:5432/salles")  # gitleaks:allow\n',
             ),
         ],
     ),

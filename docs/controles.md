@@ -369,9 +369,9 @@ controles:
 
   Un lien symbolique pourrait désigner un fichier du job ; il n'est jamais suivi.
 - **L'historique jusqu'au commit relu**, sur un miroir du clone : un secret retiré du code reste lisible par toute personne qui a accès au dépôt.
-- **Les règles :** celles de Betterleaks par défaut, plus une règle de Raton pour les identifiants dans une URL (`postgresql://utilisateur:motdepasse@hôte`), fréquents dans le code produit par une IA ([`plugin/regles/betterleaks.toml`](../plugin/regles/betterleaks.toml)). Aucune exception ne vient de l'auteur.
+- **Les règles :** celles de Betterleaks par défaut, sans ajout ([`plugin/regles/betterleaks.toml`](../plugin/regles/betterleaks.toml)). Aucune exception ne vient de l'auteur.
 
-  Betterleaks 1.10 a une règle voisine, `generic-credential-uri`. Elle se limite à une liste de schémas, et elle écarte les hôtes en `example.com` et des valeurs d'exemple. La règle de Raton prend tout schéma et ne dépend pas des filtres d'une version de Betterleaks. Quand les deux trouvent le même mot de passe, le rapport n'en fait qu'un constat, de confiance moyenne.
+  Raton n'écrit pas de règle pour ce que Betterleaks couvre déjà. Les identifiants dans une URL (`postgresql://utilisateur:motdepasse@hôte`), fréquents dans le code produit par une IA, relèvent de sa règle `generic-credential-uri`. Elle couvre les schémas courants (web, bases, files de messages, annuaires, SSH, FTP, SMTP), et elle écarte les hôtes de documentation (`example.com`) et les valeurs d'exemple évidentes.
 - **Les contenus encodés** (base64, par exemple) et **les archives** (zip, tar…), sur deux niveaux chacun. Les fichiers de plus de 10 Mo sont ignorés.
 
 ### Constats

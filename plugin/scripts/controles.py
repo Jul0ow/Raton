@@ -263,7 +263,7 @@ def suppressions(depot: Path, outil: str):
 
 REGLES_GENERIQUES = {"generic-api-key"}  # motif et entropie, sans format de fournisseur
 # Identifiants dans une URL : un mot de passe faible ou de développement autant qu'un vrai.
-CONFIANCE_REGLES = {"raton-identifiants-url": "moyenne", "generic-credential-uri": "moyenne"}
+CONFIANCE_REGLES = {"generic-credential-uri": "moyenne"}
 _RANG_CONFIANCE = {"faible": 0, "moyenne": 1, "elevee": 2}
 
 
@@ -388,7 +388,7 @@ def _preuve_historique(r, tous_secrets):
 def _perimetre_secrets(arbre, historique, contexte, ignores):
     verifie, non_verifie = [], []
     if arbre is not None:
-        verifie.append("fichiers du dépôt au commit relu, hors liens symboliques, règles Betterleaks par défaut et règles de Raton")
+        verifie.append("fichiers du dépôt au commit relu, hors liens symboliques, règles Betterleaks par défaut")
     else:
         non_verifie.append({"element": "fichiers du dépôt au commit relu", "motif": "analyse de l'arbre non lancée"})
     if historique is not None:
