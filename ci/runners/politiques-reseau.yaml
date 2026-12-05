@@ -4,7 +4,9 @@
 # (namespaces.yaml) :
 #   raton-runners     → GitLab et l'API Kubernetes : les gestionnaires des runners prennent
 #                       les jobs dans GitLab et créent leurs pods ;
-#   raton-preparation → JFrog, pour télécharger les bases de vulnérabilités ;
+#   raton-preparation → JFrog, pour télécharger les bases de vulnérabilités, et GitLab, où
+#                       le conteneur d'aide du runner dépose les bases en artefact
+#                       (décision 21 de docs/controles.md) ;
 #   raton-analyse     → GitLab, pour cloner le dépôt et déposer les artefacts. Le conteneur
 #                       d'aide du runner, qui le fait, partage le réseau du pod du job.
 # Remplacer jfrog.example.com, gitlab.example.com et le sélecteur du DNS par ceux du cluster.
@@ -65,6 +67,10 @@ spec:
           rules:
             dns: [{ matchPattern: "*" }]
     - toFQDNs: [{ matchName: jfrog.example.com }]
+      toPorts:
+        - ports: [{ port: "443", protocol: TCP }]
+    # Dépôt des bases en artefact par le conteneur d'aide, qui partage le réseau du pod.
+    - toFQDNs: [{ matchName: gitlab.example.com }]
       toPorts:
         - ports: [{ port: "443", protocol: TCP }]
 ---

@@ -1,7 +1,7 @@
 # Namespaces et comptes de service des runners de Raton.
 #
 #   raton-runners      gestionnaires des deux runners (une installation du chart chacun)
-#   raton-preparation  jobs de préparation : réseau limité à JFrog
+#   raton-preparation  jobs de préparation : réseau limité à JFrog, et à GitLab pour l'artefact
 #   raton-analyse      jobs d'analyse : réseau limité à GitLab
 #
 # Pod Security Standards : niveau restricted en avertissement et en audit. Le passer en

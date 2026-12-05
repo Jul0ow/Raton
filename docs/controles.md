@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) et la 20 (une extension pour ce que l'outil ne couvre pas) le 2026-12-05.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -43,7 +43,7 @@ flowchart LR
   APP[("Dépôt de l'application<br/>au commit SHA")]
   JF[("JFrog<br/>miroir")]
 
-  subgraph PREP ["Runner raton-preparation · réseau : JFrog seulement"]
+  subgraph PREP ["Runner raton-preparation · réseau : JFrog, GitLab pour l'artefact"]
     P["Préparation<br/>bases de vulnérabilités"]
   end
   subgraph ANA ["Runner raton-analyse · réseau : GitLab seulement"]
@@ -102,10 +102,10 @@ Le composant doit rester à la racine, dans `templates/`.
 
 | Runner | Voit | Réseau des jobs | Pourquoi |
 |---|---|---|---|
-| `raton-preparation` | aucun dépôt | JFrog seulement | télécharger les bases des outils, sans jamais voir le code |
+| `raton-preparation` | aucun dépôt cloné | JFrog ; GitLab pour déposer l'artefact | télécharger les bases des outils, sans cloner le code |
 | `raton-analyse` | le dépôt de l'application, la fiche | GitLab seulement | cloner le dépôt et déposer les artefacts |
 
-Un outil compromis dans la phase d'analyse ne peut donc rien envoyer ailleurs que dans GitLab. Le code des applications métier peut être confidentiel ; c'est la raison de cette séparation.
+Un outil compromis dans la phase d'analyse ne peut donc rien envoyer ailleurs que dans GitLab. Le code des applications métier peut être confidentiel ; c'est la raison de cette séparation. La préparation joint aussi GitLab, pour y déposer ses bases : c'est un risque accepté (décision 21).
 
 **Une installation du chart Helm `gitlab-runner` par runner.** C'est la pratique habituelle de l'équipe DevOps, et c'est la bonne : le chart enregistre un runner par installation, avec un jeton et un gabarit `[[runners]]`.
 
@@ -119,7 +119,7 @@ Fichiers :
 - [`ci/runners/namespaces.yaml`](../ci/runners/namespaces.yaml) : les trois namespaces, et le compte de service des jobs, sans droit sur l'API Kubernetes et sans jeton monté.
 - [`ci/runners/politiques-reseau.yaml`](../ci/runners/politiques-reseau.yaml) : tout est refusé, puis chaque namespace reçoit le DNS du cluster et ses seules destinations, filtrées par leur nom avec Cilium.
   - Les gestionnaires joignent GitLab et l'API Kubernetes.
-  - Les jobs de préparation joignent JFrog.
+  - Les jobs de préparation joignent JFrog, et GitLab : le conteneur d'aide y dépose les bases en artefact (décision 21).
   - Les jobs d'analyse joignent GitLab : le conteneur d'aide du runner y clone le dépôt et y dépose les artefacts, et il partage le réseau du pod du job.
 
 ### Créer un runner ou réutiliser un runner existant
@@ -166,7 +166,7 @@ L'autre solution serait un jeton de déploiement de groupe en lecture seule. Il 
 
 Le job ne clone aucun dépôt (`GIT_STRATEGY: none`). Il télécharge les bases des outils par JFrog : aujourd'hui la base de vulnérabilités de Trivy, plus tard celles d'osv-scanner. Il en dresse ensuite l'inventaire, avec une empreinte par fichier et la date de mise à jour de la base. L'analyse reçoit ces bases comme artefact.
 
-**À trancher.** Avec l'exécuteur Kubernetes, c'est le conteneur d'aide, dans le pod du job, qui téléverse l'artefact vers GitLab. Or le réseau de `raton-preparation` est limité à JFrog : en l'état, le téléversement échoue, et l'analyse ne démarre pas. Ouvrir GitLab à la préparation donnerait à son jeton de job les droits de celui de l'analyse, donc l'accès au dépôt de l'application, avec JFrog pour le faire sortir. Cela contredit la décision 1, et la correction attend un arbitrage.
+**Dépôt de l'artefact.** Avec l'exécuteur Kubernetes, c'est le conteneur d'aide, dans le pod du job, qui téléverse l'artefact vers GitLab : le réseau de `raton-preparation` comprend donc GitLab (décision 21). Le job ne clone rien, mais son jeton de job a les droits de celui de l'analyse : un outil compromis pendant la préparation pourrait lire le dépôt de l'application et le faire sortir par JFrog. La préparation n'exécute que les outils de l'image, sur des bases venues de JFrog ; ce risque est accepté.
 
 La base de Trivy servira à partir du contrôle de la chaîne d'approvisionnement ; la phase de préparation est en place dès maintenant pour que le pipeline ait sa forme définitive. Comment la base arrive dans JFrog : voir [Bases de Trivy dans JFrog](#bases-de-trivy-dans-jfrog).
 
@@ -522,7 +522,7 @@ La première exécution réelle se fera dans le pipeline de l'équipe DevOps ; s
 
 Validées le 2026-12-01 :
 
-- (1) **Le pipeline vit dans le dépôt de l'équipe DevOps**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab.
+- (1) **Le pipeline vit dans le dépôt de l'équipe DevOps**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab. Revu par la décision 21 : la préparation joint aussi GitLab.
 - (2) **Une phase registre**, au réseau limité à JFrog, ne recevra que la liste des paquets et des images extraite par l'analyse. Elle sera construite avec la chaîne d'approvisionnement.
 - (3) **L'image** : un outil n'y entre qu'avec son convertisseur, ses tests et un cas du corpus. Délai de carence de 14 jours par défaut, réglable dans `renovate.json` (décision 17) ; sommes vérifiées pour Python, confiance à JFrog pour les archives des outils (décision 18) ; mesure sur le corpus avant toute mise à jour.
 - (4) **Les demandes d'ignorer de l'auteur** sont neutralisées et deviennent des constats `injection_relecteurs` de sévérité basse. Depuis la décision 19, la neutralisation passe par une option de l'outil quand elle existe, et sinon par le retrait du fichier de la copie analysée.
@@ -563,6 +563,7 @@ Validée le 2026-12-05 :
   Le signalement des demandes d'ignorer reste : Betterleaks ne le fait pas.
 
 - (20) **Une extension pour ce que Betterleaks ne couvre pas.** La revue de code du 2026-12-05 a montré que `generic-credential-uri` ne reconnaît qu'une liste de schémas, et manque `postgresql+asyncpg://` et les autres URL à pilote que le code produit par une IA contient souvent. Raton passe donc par `--config` une extension (`[extend] useDefault = true`) qui garde les règles par défaut et ajoute `raton-identifiants-url`. Elle reprend la règle de Betterleaks à l'identique, sauf le schéma et la spécificité, pour ne doubler aucun de ses résultats. Toute autre règle ajoutée devra montrer, avec un cas du corpus, ce que les règles de l'outil manquent.
+- (21) **La préparation joint aussi GitLab.** La revue de code du 2026-12-05 a montré que, avec l'exécuteur Kubernetes, le pod du job téléverse lui-même ses artefacts : limitée à JFrog, la préparation ne pouvait pas déposer ses bases, et l'analyse ne démarrait pas. Le réseau de `raton-preparation` comprend donc GitLab. Risque accepté : le jeton de job de la préparation a les droits de celui de l'analyse, et un outil compromis pendant la préparation pourrait lire le dépôt de l'application et le faire sortir par JFrog. Le job ne clone toujours rien, et n'exécute que les outils de l'image. La phase registre (décision 2), qui recevra elle aussi un artefact, posera la même question.
 
 ## Reporté
 

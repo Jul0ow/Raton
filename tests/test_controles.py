@@ -796,7 +796,7 @@ class TestImageEtPipeline(unittest.TestCase):
         }
         self.assertEqual(destinations, {
             "raton-runners": ["gitlab.example.com"],
-            "raton-preparation": ["jfrog.example.com"],
+            "raton-preparation": ["gitlab.example.com", "jfrog.example.com"],  # décision 21
             "raton-analyse": ["gitlab.example.com"],
         })
         refus = {p["metadata"]["namespace"] for p in politiques if p["kind"] == "NetworkPolicy"}

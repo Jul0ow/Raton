@@ -18,7 +18,7 @@
 #   RATON_FICHE        chemin de la fiche validée, dans ce dépôt
 #
 # Deux runners dédiés dans Kubernetes (voir ci/runners/) :
-#   raton-preparation  réseau limité à JFrog ; ne voit aucun dépôt
+#   raton-preparation  réseau limité à JFrog, et à GitLab pour l'artefact ; ne clone aucun dépôt
 #   raton-analyse      réseau limité à GitLab ; voit le dépôt, sans rien en exécuter
 spec:
   inputs:
@@ -30,7 +30,7 @@ spec:
       # Insérée dans une ligne de commande : rien d'autre qu'une référence OCI.
       regex: ^[a-z0-9.-]+(:[0-9]{1,5})?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$
     runner_preparation:
-      description: Étiquette du runner de préparation, au réseau limité à JFrog
+      description: Étiquette du runner de préparation, au réseau limité à JFrog et à GitLab
       default: raton-preparation
     runner_analyse:
       description: Étiquette du runner d'analyse, au réseau limité à GitLab
@@ -54,7 +54,7 @@ raton:preparation:
   tags:
     - $[[ inputs.runner_preparation ]]
   variables:
-    GIT_STRATEGY: none  # la préparation ne voit aucun dépôt, pas même celui-ci
+    GIT_STRATEGY: none  # la préparation ne clone aucun dépôt, pas même celui-ci
   script:
     - mkdir -p bases/trivy
     - trivy image --download-db-only --db-repository "$[[ inputs.base_trivy ]]" --cache-dir bases/trivy --no-progress

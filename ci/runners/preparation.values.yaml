@@ -14,7 +14,7 @@
 #          -f ci/runners/preparation.values.yaml
 #
 # Le gestionnaire tourne dans raton-runners ; les jobs dans raton-preparation, dont le
-# réseau est limité à JFrog (politiques-reseau.yaml). Images du gestionnaire et du conteneur
+# réseau est limité à JFrog, et à GitLab pour l'artefact (politiques-reseau.yaml). Images du gestionnaire et du conteneur
 # d'aide : à tirer de JFrog, épinglées, comme les autres runners de l'équipe DevOps.
 
 gitlabUrl: https://gitlab.example.com/
