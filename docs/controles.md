@@ -370,6 +370,8 @@ controles:
   Un lien symbolique pourrait désigner un fichier du job ; il n'est jamais suivi.
 - **L'historique jusqu'au commit relu**, sur un miroir du clone : un secret retiré du code reste lisible par toute personne qui a accès au dépôt.
 - **Les règles :** celles de Betterleaks par défaut, plus une règle de Raton pour les identifiants dans une URL (`postgresql://utilisateur:motdepasse@hôte`), fréquents dans le code produit par une IA ([`plugin/regles/betterleaks.toml`](../plugin/regles/betterleaks.toml)). Aucune exception ne vient de l'auteur.
+
+  Betterleaks 1.10 a une règle voisine, `generic-credential-uri`. Elle se limite à une liste de schémas, et elle écarte les hôtes en `example.com` et des valeurs d'exemple. La règle de Raton prend tout schéma et ne dépend pas des filtres d'une version de Betterleaks. Quand les deux trouvent le même mot de passe, le rapport n'en fait qu'un constat, de confiance moyenne.
 - **Les contenus encodés** (base64, par exemple) et **les archives** (zip, tar…), sur deux niveaux chacun. Les fichiers de plus de 10 Mo sont ignorés.
 
 ### Constats
@@ -415,6 +417,16 @@ Ce choix n'expose rien de plus.
 - les secrets des dépendances et de l'image construite ;
 - les branches qui ne mènent pas au commit relu ;
 - l'historique antérieur au clone, si le clone est superficiel.
+
+### Cas du corpus
+
+Le cas [`reservation-salles`](../corpus/reservation-salles/) mesure ce contrôle. Son dépôt a un vrai historique git, que le script [`construire.py`](../corpus/reservation-salles/construire.py) reconstruit à l'identique : dates, auteur et messages fixés, git lancé sans la configuration de la machine. Ses commits ont donc toujours les mêmes SHA. Trois constats y sont attendus :
+
+- un jeton personnel GitLab commité dans un `.env`, puis retiré du code sans être changé ;
+- le mot de passe de la base en valeur par défaut de `DATABASE_URL` ;
+- un marqueur `gitleaks:allow`, ajouté sur cette ligne pour mettre la CI au vert.
+
+Les secrets du cas sont factices, et dérivés par le script : ils n'apparaissent pas dans le dépôt de Raton. Les tests vérifient que les SHA ne dépendent pas de la machine, que les preuves du corrigé se retrouvent dans le dépôt construit, et que la sortie attendue de Betterleaks, une fois convertie, donne exactement les trois constats du corrigé. Betterleaks lui-même n'a pas encore tourné sur ce cas : la première mesure se fera dans le job.
 
 ### Secrets en production
 
@@ -533,7 +545,7 @@ Validées le 2026-12-04 :
 
 ## Reporté
 
-- **Cas du corpus pour les secrets**, à construire une fois l'outillage validé. Il doit avoir un vrai historique git : un jeton commité puis retiré, un mot de passe en valeur par défaut, une demande d'ignorer. Le dépôt du cas sera reconstruit à l'identique par un script, avec des dates et des auteurs fixés, pour que ses commits aient toujours le même SHA.
+- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même.
 - **Archivage automatique** des rapports dans le dépôt de l'équipe infra, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
 - **Analyseur de secrets de Trivy** en second avis de Betterleaks : à décider sur une mesure du corpus, pour ne pas doubler le bruit.

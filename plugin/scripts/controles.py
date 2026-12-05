@@ -262,7 +262,8 @@ def suppressions(depot: Path, outil: str):
 # --- Betterleaks : conversion --------------------------------------------------
 
 REGLES_GENERIQUES = {"generic-api-key"}  # motif et entropie, sans format de fournisseur
-CONFIANCE_REGLES = {"raton-identifiants-url": "moyenne"}
+# Identifiants dans une URL : un mot de passe faible ou de développement autant qu'un vrai.
+CONFIANCE_REGLES = {"raton-identifiants-url": "moyenne", "generic-credential-uri": "moyenne"}
 _RANG_CONFIANCE = {"faible": 0, "moyenne": 1, "elevee": 2}
 
 

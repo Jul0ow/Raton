@@ -1,0 +1,63 @@
+format: raton/qualification/v0
+
+application:
+  code: reservation-salles
+  nom: Réservation de salles
+  objet: >
+    Les salariés réservent les salles de réunion des Services généraux
+    et annulent leurs réservations.
+  porteur: { nom: Hélène Petit, entite: Services généraux }
+  depot: https://git.example.com/services-generaux/reservation-salles
+
+exposition: interne
+
+utilisateurs:
+  populations: [interne]
+  effectif: 1500
+
+interconnexions:
+  - id: I01
+    systeme: GitLab de l'entreprise (référentiel des salles)
+    usage: lire la liste des salles tenue par les Services généraux
+    zone: interne
+    nature: api
+    acces: lecture
+    sensible: oui
+
+donnees_personnelles:
+  niveau: non
+
+dicp:
+  disponibilite:
+    niveau: 2
+    motif: sans l'application, les salles se réservent par courriel aux Services généraux pendant une journée
+  integrite:
+    niveau: 2
+    motif: une réservation perdue ou en double se règle à l'amiable, devant la salle
+  confidentialite:
+    niveau: 2
+    motif: qui réserve quelle salle, et pour quel objet, est à usage interne
+  preuve:
+    niveau: 2
+    motif: savoir qui a réservé ou annulé sert à régler un désaccord, sans contrôle externe
+
+exigences:
+  palier: 2
+  controles:
+    - dat
+    - matrice_flux
+    - exploitation
+    - palier_kubernetes
+    - chaine_approvisionnement
+    - secrets
+    - identite_acces
+    - sast
+    - revue_informee
+    - juge
+    - revue_aveugle
+
+validation:
+  version: 1
+  renseigne_par: { nom: Hélène Petit, entite: Services généraux }
+  valide_par: { nom: Paul Lefèvre, entite: Équipe infra }
+  date: 2026-11-25

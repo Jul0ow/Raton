@@ -14,9 +14,13 @@ title = "Raton"
 useDefault = true
 
 # Identifiants dans une URL : postgresql://utilisateur:motdepasse@hôte, amqp://…, https://…
-# Les règles par défaut ne couvrent pas ce cas, fréquent dans le code produit par une IA
-# (valeur par défaut d'une variable DATABASE_URL, par exemple). Seul le mot de passe est
-# le secret : c'est lui que les rapports masquent.
+# Ce cas est fréquent dans le code produit par une IA (valeur par défaut d'une variable
+# DATABASE_URL, par exemple). Betterleaks 1.10 a une règle voisine, generic-credential-uri,
+# limitée à une liste de schémas et qui écarte les hôtes en example.com et des valeurs
+# d'exemple. Celle de Raton prend tout schéma (oracle://, sqlserver://, kafka://…) et ne
+# dépend pas des filtres d'une version de Betterleaks. Quand les deux trouvent le même mot
+# de passe, le rapport n'en fait qu'un constat. Seul le mot de passe est le secret : c'est
+# lui que les rapports masquent.
 [[rules]]
 id = "raton-identifiants-url"
 description = "Identifiants dans une URL (utilisateur:mot de passe@hôte)"

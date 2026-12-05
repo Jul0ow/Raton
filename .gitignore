@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+
+# Dépôts du corpus construits par leur script, avec leur historique git
+corpus/reservation-salles/depot/

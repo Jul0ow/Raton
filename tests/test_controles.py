@@ -210,6 +210,15 @@ class TestConversionBetterleaks(DepotTemporaire):
         self.assertEqual(c["regle"], "betterleaks:stripe-access-token")
         self.assertEqual(c["confiance"], "elevee")
 
+    def test_identifiants_url_vus_par_deux_regles(self):
+        """La règle de Betterleaks 1.10 et celle de Raton trouvent le même mot de passe :
+        un seul constat, de confiance moyenne."""
+        arbre = sortie_arbre()
+        arbre.append({**arbre[0], "RuleID": "generic-credential-uri"})
+        constats_url = [c for c in self.rapport(arbre=arbre)["constats"] if c["regle"].endswith("-uri") or c["regle"].endswith("-url")]
+        self.assertEqual(len(constats_url), 1)
+        self.assertEqual(constats_url[0]["confiance"], "moyenne")
+
     def test_chemins_absolus_ramenes_au_depot(self):
         copie = self.rep / "copie"
         r = self.rapport(arbre=sortie_arbre(f"{copie}/"), racines=[copie])
