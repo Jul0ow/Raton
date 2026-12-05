@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) le 2026-12-05.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -22,13 +22,14 @@ Il s'appuie sur les réponses de l'équipe infra du 2026-11-13 :
 ## Vocabulaire
 
 - **Convertisseur** : la partie de `controles.py` propre à un outil. Elle lit la sortie de l'outil et la traduit en rapport Raton : catégorie, sévérité et confiance de chaque constat, preuves masquées et vérifiables, périmètre couvert. Les documents antérieurs disaient « adaptateur ».
-- **Neutraliser** un fichier ou un marqueur qui demande à un outil d'ignorer un résultat, c'est le **supprimer** de ce que l'outil analyse. Le fichier est supprimé de la copie du dépôt que l'outil reçoit ; le marqueur est effacé des lignes de cette copie. Le dépôt de l'auteur n'est jamais modifié : la revue n'écrit rien dans ce qu'elle relit. Seule exception, l'historique git : on ne peut pas réécrire les commits passés, alors l'outil y reçoit l'option qui lui fait ignorer ces marqueurs.
+- **Neutraliser** un fichier ou un marqueur qui demande à un outil d'ignorer un résultat, c'est faire que l'outil n'en tienne pas compte. Raton passe l'option de l'outil qui le fait, quand elle existe. Sinon, il retire le fichier de la copie du dépôt que l'outil analyse. Le dépôt de l'auteur n'est jamais modifié : la revue n'écrit rien dans ce qu'elle relit.
 
 ## Ce que l'outillage doit garantir
 
 - **Reproductible.** L'image est épinglée par digest : les outils qu'elle contient ne changent plus. Chaque outil y entre à une version épinglée. Les bases de vulnérabilités sont datées, et leur empreinte figure dans le manifeste de l'exécution.
 - **Rien du dépôt ne s'exécute.** Les outils lisent les fichiers ; ils ne construisent pas l'application et n'installent pas ses dépendances. Pendant l'analyse, le job ne joint que GitLab.
-- **L'auteur ne règle pas les outils.** Raton passe sa propre configuration et supprime de la copie analysée les fichiers et les marqueurs par lesquels le dépôt demanderait à un outil d'ignorer un résultat. Leur présence est elle-même un constat.
+- **L'auteur ne règle pas les outils.** Ils ne lisent jamais la configuration du dépôt, et Raton neutralise les fichiers et les marqueurs par lesquels le dépôt leur demanderait d'ignorer un résultat. Leur présence est elle-même un constat.
+- **Raton ne refait pas ce qu'un outil fait déjà.** Il passe l'option de l'outil plutôt que de réécrire la fonction, et n'ajoute pas de règle pour ce que les règles de l'outil couvrent (décision 19).
 - **Un échec ne passe jamais pour une absence de constat.** Chaque contrôle a un statut dans le manifeste : fait, en échec ou pas encore outillé.
 - **Aucun secret ne sort du job.** Rapports et sorties conservées masquent les valeurs.
 - **Les rapports restent bruts.** Ni un LLM ni un humain ne les retouche : ce sont des preuves. Écarter un faux positif est une décision de l'équipe infra, enregistrée à part. C'est le registre des décisions reporté avec le [format des constats](formats/constats.md#reporté).
@@ -206,7 +207,7 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 | osv-scanner | à choisir | CVE et paquets malveillants connus (base OpenSSF) | chaîne d'approvisionnement |
 | Opengrep | à choisir | SAST, identité et accès, configuration externalisée | SAST |
 | Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
-| Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
+| Python 3.13, git | image de base épinglée | scripts de Raton, clone et historique | ce contrôle |
 
 **Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy fait exception, pour la seule phase de préparation.
 
@@ -223,7 +224,7 @@ Il ne donne pas de somme : l'équipe infra fait confiance à JFrog, d'où vienne
 - [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. La somme de l'archive reçue est écrite dans le journal de construction.
 - Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
 - Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
-- Les scripts et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
+- Les scripts et les schémas de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
   - Sans espace de noms utilisateur, l'UID d'un conteneur est aussi celui du nœud, et les UID bas comme 1001 y désignent souvent de vrais comptes ou d'autres images.
   - Trivy (KSV020) et Checkov (CKV_K8S_40) signalent tout UID inférieur à 10000 : le palier Kubernetes de Raton le reprocherait à sa propre image.
@@ -274,29 +275,29 @@ Le premier `requirements-image.txt` a été écrit à la main au format de pip-c
 
 Betterleaks est le successeur de gitleaks, par son auteur, sous licence MIT. gitleaks ne reçoit plus que des correctifs de sécurité.
 
-- **Version 1.10.1**, publiée le 2026-11-12, stable, au-delà du délai de carence. Elle garde les options, le format de règles et la sortie JSON de gitleaks : le convertisseur et les règles de Raton n'ont presque pas changé.
-- **Plus sûre par défaut que gitleaks** : elle ne lit la configuration du dépôt analysé qu'avec une option explicitement « unsafe », et ne valide pas les secrets auprès des fournisseurs sans l'option `--validation`.
-- **Elle lit davantage de fichiers d'exceptions** : `.betterleaksignore` et `.gitleaksignore`, ainsi que les marqueurs `betterleaks:allow` et `gitleaks:allow`. Raton les supprime tous de la copie analysée.
+- **Version 1.10.1**, publiée le 2026-11-12, stable, au-delà du délai de carence. Elle garde les options, le format de règles et la sortie JSON de gitleaks : le convertisseur n'a presque pas changé.
+- **Plus sûre par défaut que gitleaks** : elle ne lit la configuration du dépôt analysé qu'avec l'option `--unsafe-auto-load-config`, et ne valide pas les secrets auprès des fournisseurs sans l'option `--validation`. Raton ne passe ni l'une ni l'autre, ni `--config` : Betterleaks tourne avec sa configuration par défaut.
+- **Elle lit davantage de fichiers d'exceptions** : `.betterleaksignore` et `.gitleaksignore`, ainsi que les marqueurs `betterleaks:allow` et `gitleaks:allow`. Raton retire les fichiers de la copie analysée ; l'option `--ignore-gitleaks-allow` fait ignorer les deux marqueurs.
 - **La version 2 est en préparation** (versions candidates en novembre 2026), avec des changements cassants :
   - une nouvelle sortie JSON ;
   - un format de règles où les listes d'exceptions deviennent des expressions et `secretGroup` devient `valueGroup` ;
   - des options renommées ;
   - plus aucun fichier de configuration chargé automatiquement.
 
-  Passer en version 2 demandera de réécrire le convertisseur et les règles. Renovate proposera la 2.0.0 une fois le délai de carence passé ; comme toute version majeure, elle attendra un accord, puis la mesure sur le corpus.
+  Passer en version 2 demandera de réécrire le convertisseur. Renovate proposera la 2.0.0 une fois le délai de carence passé ; comme toute version majeure, elle attendra un accord, puis la mesure sur le corpus.
 
 ## Les demandes d'ignorer de l'auteur
 
-Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqueurs qui lui demandent d'ignorer des résultats. Une IA qui fait taire un outil plutôt que de corriger le problème, ou un auteur qui cache un secret, s'en servent. Raton les neutralise, c'est-à-dire qu'il les supprime de ce que l'outil analyse :
+Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqueurs qui lui demandent d'ignorer des résultats. Une IA qui fait taire un outil plutôt que de corriger le problème, ou un auteur qui cache un secret, s'en servent. Raton les neutralise : l'outil n'en tient pas compte, par une de ses options quand elle existe, sinon parce que le fichier est retiré de la copie analysée.
 
 | Outil | Ce que le dépôt peut contenir | Ce que fait Raton |
 |---|---|---|
-| Betterleaks | `.betterleaksignore`, `.gitleaksignore` à la racine, chargés quelle que soit l'option passée | les supprime de la copie analysée ; l'historique est analysé sur un miroir, sans arbre de travail |
-| Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | les supprime de la copie ; Betterleaks ne les lirait de toute façon qu'avec une option « unsafe », et Raton passe sa configuration par `--config` |
-| Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | les efface des lignes de la copie ; dans l'historique, qu'on ne peut pas réécrire, `--ignore-gitleaks-allow` les fait ignorer |
-| Trivy, à venir | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | les supprime de la copie ; Trivy les cherche dans son répertoire courant, et Raton le lance depuis un répertoire vide, avec des options explicites |
-| osv-scanner, à venir | `osv-scanner.toml` | le supprime de la copie ; configuration explicite |
-| Opengrep, à venir | `.semgrepignore`, marqueurs `nosemgrep` | les supprime de la copie ; marqueurs désactivés |
+| Betterleaks | `.betterleaksignore`, `.gitleaksignore` à la racine, chargés quelles que soient les options passées | les retire de la copie analysée ; l'historique est analysé sur un miroir, sans arbre de travail |
+| Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | rien à retirer : Betterleaks ne les charge qu'avec l'option `--unsafe-auto-load-config`, que Raton ne passe pas |
+| Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
+| Trivy, à venir | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant : Raton le lance depuis un répertoire vide, avec des options explicites |
+| osv-scanner, à venir | `osv-scanner.toml` | configuration explicite, sinon retrait de la copie |
+| Opengrep, à venir | `.semgrepignore`, marqueurs `nosemgrep` | marqueurs désactivés par une option ; `.semgrepignore` retiré de la copie si aucune option ne l'écarte |
 
 La liste de Trivy, d'osv-scanner et d'Opengrep sera vérifiée sur chaque outil quand son convertisseur sera écrit.
 
@@ -365,11 +366,13 @@ controles:
 
 - **L'arbre au commit relu.** Betterleaks analyse une copie du dépôt :
   - sans `.git`, sans liens symboliques ni fichiers spéciaux ;
-  - d'où sont supprimés les fichiers de la racine qui le configureraient, et les marqueurs qui lui feraient ignorer une ligne.
+  - sans `.betterleaksignore` ni `.gitleaksignore`, que Betterleaks lirait quelles que soient ses options.
+
+  Les marqueurs `gitleaks:allow` et `betterleaks:allow` restent dans la copie : l'option `--ignore-gitleaks-allow` les fait ignorer.
 
   Un lien symbolique pourrait désigner un fichier du job ; il n'est jamais suivi.
 - **L'historique jusqu'au commit relu**, sur un miroir du clone : un secret retiré du code reste lisible par toute personne qui a accès au dépôt.
-- **Les règles :** celles de Betterleaks par défaut, sans ajout ([`plugin/regles/betterleaks.toml`](../plugin/regles/betterleaks.toml)). Aucune exception ne vient de l'auteur.
+- **Les règles :** celles de Betterleaks par défaut, sans ajout. Raton ne lui passe pas de configuration, et Betterleaks ne charge pas celle du dépôt analysé. Aucune exception ne vient de l'auteur.
 
   Raton n'écrit pas de règle pour ce que Betterleaks couvre déjà. Les identifiants dans une URL (`postgresql://utilisateur:motdepasse@hôte`), fréquents dans le code produit par une IA, relèvent de sa règle `generic-credential-uri`. Elle couvre les schémas courants (web, bases, files de messages, annuaires, SSH, FTP, SMTP), et elle écarte les hôtes de documentation (`example.com`) et les valeurs d'exemple évidentes.
 - **Les contenus encodés** (base64, par exemple) et **les archives** (zip, tar…), sur deux niveaux chacun. Les fichiers de plus de 10 Mo sont ignorés.
@@ -516,7 +519,7 @@ Validées le 2026-12-01 :
 - (1) **Le pipeline vit dans le dépôt de l'équipe infra**, avec deux runners dédiés : la préparation n'accède qu'à JFrog et ne voit aucun dépôt ; l'analyse n'accède qu'à GitLab.
 - (2) **Une phase registre**, au réseau limité à JFrog, ne recevra que la liste des paquets et des images extraite par l'analyse. Elle sera construite avec la chaîne d'approvisionnement.
 - (3) **L'image** : un outil n'y entre qu'avec son convertisseur, ses tests et un cas du corpus. Délai de carence de 14 jours par défaut, réglable dans `renovate.json` (décision 17) ; sommes vérifiées pour Python, confiance à JFrog pour les archives des outils (décision 18) ; mesure sur le corpus avant toute mise à jour.
-- (4) **Les demandes d'ignorer de l'auteur** sont neutralisées, c'est-à-dire supprimées de ce que l'outil analyse, et deviennent des constats `injection_relecteurs` de sévérité basse.
+- (4) **Les demandes d'ignorer de l'auteur** sont neutralisées et deviennent des constats `injection_relecteurs` de sévérité basse. Depuis la décision 19, la neutralisation passe par une option de l'outil quand elle existe, et sinon par le retrait du fichier de la copie analysée.
 - (5) **Un rapport par contrôle et par outil.** Le convertisseur lit le JSON de l'outil quand SARIF perd de l'information. C'est une précision de la décision 1 du format des constats.
 - (6) **Les sévérités** : un outil ne donne jamais seul `critique` ; un secret, au commit relu comme dans l'historique, est de sévérité haute ; la confiance dépend de la précision de la règle.
 - (7) **Le manifeste d'exécution** donne un statut à chaque contrôle (fait, en échec, pas encore outillé). Le job échoue sur un échec ou une preuve réfutée, jamais sur des constats.
@@ -527,7 +530,7 @@ Validées le 2026-12-03 :
 
 - (8) **Betterleaks tourne sans `--redact`** pour que Raton masque lui-même, pour les quatre raisons données plus haut. Les sorties conservées sont masquées et ne gardent pas l'identité des auteurs de commits.
 - (11) **Le pipeline est un composant du catalogue CI/CD**, inclus épinglé sur un commit, avec des entrées typées.
-- (12) **Betterleaks 1.10.1 remplace gitleaks.** Le passage à la version 2 se fera quand la 2.0.0 aura passé le délai de carence, avec un convertisseur et des règles réécrits.
+- (12) **Betterleaks 1.10.1 remplace gitleaks.** Le passage à la version 2 se fera quand la 2.0.0 aura passé le délai de carence, avec un convertisseur réécrit.
 - (13) **Les jobs tournent sous l'UID 10001**, réglable à la construction de l'image, plutôt que 1001, pour les raisons données plus haut.
 - (14) **Une installation du chart `gitlab-runner` par runner**, gestionnaires dans `raton-runners`, jobs dans leur namespace.
 - (15) **Les rapports Raton sont aussi convertis au format Code Quality**, pour les afficher dans GitLab Premium.
@@ -542,6 +545,16 @@ Validées le 2026-12-04 :
   - **Les archives des outils n'ont plus de somme épinglée** : l'équipe infra fait confiance à JFrog. La somme de l'archive reçue est écrite dans le journal de construction, et l'image, épinglée par digest, fige les outils.
   - Les dépendances Python passent à pip-compile, qui met à jour leurs sommes par JFrog.
   - L'image de base, sans date par JFrog, est mise à jour après un accord dans le tableau de bord.
+
+Validée le 2026-12-05 :
+
+- (19) **Raton ne refait pas ce qu'un outil fait déjà.** Vérifié sur le code de Betterleaks 1.10.1 :
+  - la règle de Raton pour les identifiants dans une URL est retirée : la règle `generic-credential-uri` de Betterleaks les couvre ;
+  - plus de fichier de configuration ni d'option `--config` : Betterleaks prend sa configuration par défaut et ne charge celle du dépôt qu'avec `--unsafe-auto-load-config` ;
+  - les marqueurs ne sont plus effacés de la copie : `--ignore-gitleaks-allow` les fait ignorer, dans l'arbre comme dans l'historique ;
+  - seules `.betterleaksignore` et `.gitleaksignore` sont encore retirées de la copie : Betterleaks les lit dans le dossier analysé, et aucune option ne l'en empêche.
+
+  Le signalement des demandes d'ignorer reste : Betterleaks ne le fait pas.
 
 ## Reporté
 

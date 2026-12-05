@@ -339,21 +339,23 @@ class TestCopie(DepotTemporaire):
         noms = sorted(p.relative_to(dest).as_posix() for p in dest.rglob("*"))
         self.assertEqual(noms, ["app", "app/config.py", "app/encode.py", "cle.pem"])
 
-    def test_marqueurs_supprimes_de_la_copie(self):
+    def test_seules_les_listes_d_exceptions_retirees(self):
+        """Betterleaks lit toujours .betterleaksignore et .gitleaksignore dans le dossier
+        analysé ; il ne charge sa configuration qu'avec --unsafe-auto-load-config, et ignore
+        les marqueurs avec --ignore-gitleaks-allow. Seules les listes sont retirées."""
+        self.assertEqual(controles.a_retirer("betterleaks"), {".betterleaksignore", ".gitleaksignore"})
+        (self.depot / ".betterleaks.toml").write_text("[extend]\nuseDefault = true\n")
         dest = self.rep / "copie"
-        controles.copier_arbre(self.depot, dest, marqueur=controles.MARQUEURS_SUPPRESSION["betterleaks"])
-        copie = (dest / "app" / "config.py").read_text()
-        original = (self.depot / "app" / "config.py").read_text()
-        self.assertNotIn("leaks:allow", copie)
-        self.assertEqual(len(copie.splitlines()), len(original.splitlines()))
-        self.assertIn(f'API_KEY = "{CLE_API}"  # ', copie)
-        self.assertIn("leaks:allow", original)  # le dépôt de l'auteur n'est pas modifié
+        controles.copier_arbre(self.depot, dest, controles.a_retirer("betterleaks"))
+        self.assertTrue((dest / ".betterleaks.toml").exists())
+        self.assertFalse((dest / ".gitleaksignore").exists())
+        self.assertEqual((dest / "app" / "config.py").read_bytes(), (self.depot / "app" / "config.py").read_bytes())
 
-    def test_octets_non_utf8_preserves(self):
+    def test_octets_preserves(self):
         (self.depot / "latin1.txt").write_bytes("mot de passe : \xe9t\xe9 # gitleaks:allow\n".encode("latin-1"))
         dest = self.rep / "copie"
-        controles.copier_arbre(self.depot, dest, marqueur=controles.MARQUEURS_SUPPRESSION["betterleaks"])
-        self.assertEqual((dest / "latin1.txt").read_bytes(), "mot de passe : \xe9t\xe9 # \n".encode("latin-1"))
+        controles.copier_arbre(self.depot, dest)
+        self.assertEqual((dest / "latin1.txt").read_bytes(), (self.depot / "latin1.txt").read_bytes())
 
 
 FAUX_BETTERLEAKS = r'''#!/usr/bin/env python3
@@ -449,8 +451,10 @@ class TestAnalyser(DepotTemporaire):
         for appel in (dir_, git):
             self.assertNotIn("CI_JOB_TOKEN", appel["env"])
             self.assertIn("--ignore-gitleaks-allow", appel["args"])
-            config = appel["args"][appel["args"].index("--config") + 1]
-            self.assertEqual(Path(config), RACINE / "plugin" / "regles" / "betterleaks.toml")
+            # Configuration par défaut de Betterleaks : ni fichier passé, ni chargement de celle du dépôt.
+            self.assertNotIn("--config", appel["args"])
+            self.assertNotIn("--unsafe-auto-load-config", appel["args"])
+            self.assertFalse({"BETTERLEAKS_CONFIG", "GITLEAKS_CONFIG", "BETTERLEAKS_CONFIG_TOML", "GITLEAKS_CONFIG_TOML"} & appel["env"].keys())
             self.assertNotIn("--validation", appel["args"])
             ignore = Path(appel["args"][appel["args"].index("--gitleaks-ignore-path") + 1])
             self.assertEqual(appel["cwd"], str(ignore))
@@ -459,7 +463,7 @@ class TestAnalyser(DepotTemporaire):
         self.assertIn("HEAD", git["racine"])
         self.assertNotIn(".gitleaksignore", git["racine"])
         self.assertIn(f"--log-opts={self.second}", git["args"])
-        self.assertNotIn("leaks:allow", dir_["config_copie"])
+        self.assertIn("leaks:allow", dir_["config_copie"])  # ignorés par --ignore-gitleaks-allow
 
     def test_outil_absent(self):
         m = self.analyser()
@@ -560,20 +564,6 @@ class TestInventaire(unittest.TestCase):
             (rep / "lien").symlink_to(rep / "a")
             inv = controles.inventaire(rep)
         self.assertEqual(inv, [{"fichier": "a", "empreinte": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}])
-
-
-class TestRegles(unittest.TestCase):
-    def setUp(self):
-        self.config = tomllib.loads((RACINE / "plugin" / "regles" / "betterleaks.toml").read_text(encoding="utf-8"))
-
-    def test_regles_par_defaut_gardees(self):
-        self.assertTrue(self.config["extend"]["useDefault"])
-        self.assertNotIn("allowlists", self.config)  # aucune exception globale
-
-    def test_syntaxe_re2(self):
-        """Betterleaks est écrit en Go (moteur RE2 par défaut) : ni lookaround ni référence arrière."""
-        for r in self.config.get("rules", []):
-            self.assertNotRegex(r["regex"], r"\(\?[=!<]|\\[1-9]")
 
 
 class TestImageEtPipeline(unittest.TestCase):

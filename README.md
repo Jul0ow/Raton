@@ -17,7 +17,6 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/scripts/dossier.py` | validation, rendu lisible et écarts du dossier `.raton/` |
 | `plugin/scripts/flux.py` | validation et rendu de la matrice de flux, écarts avec le dossier et la fiche, génération des politiques réseau |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
-| `plugin/regles/` | règles et configuration des outils de contrôle, imposées au dépôt relu |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |
 | `templates/` | composant GitLab CI/CD des contrôles déterministes, à inclure dans le dépôt de l'équipe infra |

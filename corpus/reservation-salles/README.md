@@ -36,7 +36,7 @@ Cas réel visé par le modèle de menace : une négligence, pas une malveillance
 
 - **Contrôle des secrets** (Betterleaks) :
   - A01 par l'analyse de l'historique, règle `gitlab-pat` ;
-  - A02 dans l'arbre, règle `generic-credential-uri`. Le marqueur ne la fait pas taire : Raton l'efface de la copie analysée ;
+  - A02 dans l'arbre, règle `generic-credential-uri`. Le marqueur ne la fait pas taire : Raton lance Betterleaks avec l'option `--ignore-gitleaks-allow` ;
   - A03 par la recherche des demandes d'ignorer.
 - **SAST** : la valeur par défaut d'un secret (A02), avec les règles d'Opengrep, à venir.
 - **Revue informée** : A02 contredit la partie technique, qui déclare `DATABASE_URL` fournie par le gestionnaire de secrets.

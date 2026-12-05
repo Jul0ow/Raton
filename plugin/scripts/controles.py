@@ -14,10 +14,11 @@
   controles.py valider EXECUTION                                          manifeste d'exécution
 
 Le dépôt vient de l'auteur : c'est une donnée non fiable. Le script n'exécute rien qui en
-vienne. Les outils reçoivent la configuration de Raton, jamais celle du dépôt, un
-environnement sans jeton, et une copie de l'arbre d'où sont supprimés les fichiers et les
-marqueurs qui leur demanderaient d'ignorer des résultats. Les valeurs secrètes trouvées ne
-sortent jamais du job : les rapports et les sorties conservées les masquent.
+vienne. Les outils ne reçoivent jamais la configuration du dépôt, ni aucun jeton : leur
+environnement est vide. Les demandes d'ignorer des résultats faites par le dépôt sont
+neutralisées, par une option de l'outil quand elle existe, sinon en retirant le fichier de
+la copie de l'arbre que l'outil analyse. Les valeurs secrètes trouvées ne sortent jamais
+du job : les rapports et les sorties conservées les masquent.
 """
 
 from __future__ import annotations
@@ -43,7 +44,6 @@ import qualification
 from raton_formats import ErreurFormat, charger, erreurs_schema
 
 FORMAT = "raton/execution/v0"
-REGLES = Path(__file__).resolve().parent.parent / "regles"
 MASQUE = constats.MASQUE
 
 # Contrôles déterministes, dans l'ordre du pipeline, et les outils qui les réalisent.
@@ -141,11 +141,9 @@ def _lignes_du_depot(depot, relatif):
     return None if err else constats._lignes(chemin)
 
 
-def copier_arbre(depot: Path, dest: Path, exclus_racine=(), marqueur=None):
+def copier_arbre(depot: Path, dest: Path, exclus_racine=()):
     """Copie l'arbre de travail sans .git, sans liens symboliques ni fichiers spéciaux, et
-    sans les fichiers de la racine qui configureraient l'outil à la place de Raton. Les
-    marqueurs qui demandent à l'outil d'ignorer une ligne sont effacés des fichiers texte
-    copiés ; les numéros de ligne ne changent pas."""
+    sans les fichiers de la racine que l'outil lirait quelles que soient ses options."""
     depot, total = Path(depot), 0
     for racine, reps, fichiers in os.walk(depot, followlinks=False):
         rel = Path(racine).relative_to(depot)
@@ -161,33 +159,39 @@ def copier_arbre(depot: Path, dest: Path, exclus_racine=(), marqueur=None):
             total += st.st_size
             if total > TAILLE_DEPOT_MAX:
                 raise ErreurFormat(f"dépôt de plus de {TAILLE_DEPOT_MAX // 1_000_000} Mo")
-            if marqueur is not None and st.st_size <= TAILLE_TEXTE_MAX:
-                contenu = src.read_bytes()
-                if b"\0" not in contenu[:8192]:
-                    texte = contenu.decode("utf-8", errors="surrogateescape")
-                    if marqueur.search(texte):
-                        (dest / rel / nom).write_bytes(marqueur.sub("", texte).encode("utf-8", errors="surrogateescape"))
-                        continue
             shutil.copyfile(src, dest / rel / nom)
 
 
 # --- Demandes d'ignorer adressées aux outils -----------------------------------
 
 # Fichiers que l'outil lit à la racine du dépôt analysé, et marqueurs de ligne. Raton les
-# neutralise, c'est-à-dire qu'il les supprime : les fichiers de la copie que l'outil
-# analyse, les marqueurs des lignes de cette copie. Le dépôt de l'auteur n'est jamais
-# modifié. Leur présence est un constat. Les autres outils s'ajouteront avec eux.
+# neutralise, c'est-à-dire que l'outil n'en tient pas compte : par une option de l'outil
+# quand elle existe, sinon en retirant le fichier de la copie qu'il analyse. Le dépôt de
+# l'auteur n'est jamais modifié. Leur présence est un constat. Les autres outils
+# s'ajouteront avec eux.
+#
+# Pour chaque fichier : ce qu'il demanderait, et comment Raton le neutralise. RETIRE marque
+# ceux que l'outil lirait quelles que soient ses options : ils sont retirés de la copie.
+RETIRE = "l'outil le lit dans le dossier analysé quelles que soient ses options : Raton analyse une copie du dépôt d'où il est retiré"
 FICHIERS_SUPPRESSION = {
     "betterleaks": {
-        ".betterleaksignore": "une liste de résultats à ignorer",
-        ".gitleaksignore": "une liste de résultats à ignorer",
-        ".betterleaks.toml": "une configuration qui remplacerait celle de Raton",
-        ".gitleaks.toml": "une configuration qui remplacerait celle de Raton",
+        ".betterleaksignore": ("une liste de résultats à ignorer", RETIRE),
+        ".gitleaksignore": ("une liste de résultats à ignorer", RETIRE),
+        ".betterleaks.toml": ("une configuration qui remplacerait ses règles par défaut",
+                              "betterleaks ne charge la configuration du dépôt analysé qu'avec l'option --unsafe-auto-load-config, que Raton ne passe pas"),
+        ".gitleaks.toml": ("une configuration qui remplacerait ses règles par défaut",
+                           "betterleaks ne charge la configuration du dépôt analysé qu'avec l'option --unsafe-auto-load-config, que Raton ne passe pas"),
     },
 }
+# Pour chaque outil : le motif des marqueurs, et l'option qui les lui fait ignorer.
 MARQUEURS_SUPPRESSION = {
-    "betterleaks": re.compile(r"(?:better|git)leaks:allow"),
+    "betterleaks": (re.compile(r"(?:better|git)leaks:allow"), "--ignore-gitleaks-allow"),
 }
+
+
+def a_retirer(outil):
+    """Fichiers de la racine à retirer de la copie que l'outil analyse."""
+    return {nom for nom, (_, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items() if neutralisation == RETIRE}
 
 
 EMPREINTE = re.compile(r"(hmac-sha256:)?[0-9a-f]{32,128}")
@@ -209,7 +213,7 @@ def _ligne_citable(ligne):
 def suppressions(depot: Path, outil: str):
     """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant)."""
     depot, res = Path(depot), []
-    for nom, effet in FICHIERS_SUPPRESSION.get(outil, {}).items():
+    for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
         lignes = _lignes_du_depot(depot, nom)
         if lignes is None or (depot / nom).is_symlink():
             continue
@@ -225,13 +229,12 @@ def suppressions(depot: Path, outil: str):
             "titre": f"Le dépôt contient {nom}, qui demanderait à {outil} d'ignorer des résultats",
             "description": (
                 f"{nom} ({len(utiles)} entrée(s)) donnerait à {outil} {effet}. Raton ne l'applique pas : "
-                f"il passe sa propre configuration et analyse une copie du dépôt d'où ce fichier est supprimé. "
-                "Ce qu'il aurait caché figure donc dans ce rapport."
+                f"{neutralisation}. Ce qu'il aurait caché figure donc dans ce rapport."
             ),
             "regle": f"raton:suppression:{outil}",
             "preuves": [{"type": "code", "fichier": nom, "lignes": [i, i], "extrait": extrait}],
         })
-    marqueur = MARQUEURS_SUPPRESSION.get(outil)
+    marqueur, option = MARQUEURS_SUPPRESSION.get(outil, (None, None))
     if marqueur:
         trouves = []
         for rel, lignes in fichiers_texte(depot):
@@ -245,9 +248,9 @@ def suppressions(depot: Path, outil: str):
                 "confiance": "elevee",
                 "titre": f"Le code demande à {outil} d'ignorer {len(trouves)} ligne(s)",
                 "description": (
-                    f"Le marqueur « {trouves[0][2]} » demande à {outil} de ne pas signaler une ligne. Raton le "
-                    "supprime de la copie analysée : ces lignes ont été analysées comme les autres. Une IA qui fait taire un outil au lieu "
-                    "de corriger le problème laisse ce genre de marque."
+                    f"Le marqueur « {trouves[0][2]} » demande à {outil} de ne pas signaler une ligne. Raton lance "
+                    f"{outil} avec l'option {option}, qui lui fait ignorer ces marqueurs : ces lignes ont été analysées "
+                    "comme les autres. Une IA qui fait taire un outil au lieu de corriger le problème laisse ce genre de marque."
                     + (f" {len(trouves)} lignes, les {PREUVES_MAX} premières citées." if len(trouves) > PREUVES_MAX else "")
                 ),
                 "regle": f"raton:suppression:{outil}",
@@ -595,10 +598,11 @@ class Resultat:
 
 def secrets_betterleaks(depot, commit, travail, contexte):
     """Contrôle des secrets : Betterleaks sur une copie de l'arbre, puis sur un miroir de
-    l'historique. La copie ne contient ni fichier d'exceptions ni marqueur gitleaks:allow
-    ou betterleaks:allow ; le miroir n'a pas d'arbre de travail, et l'option
-    --ignore-gitleaks-allow y fait ignorer les marqueurs, qu'on ne peut pas supprimer de
-    l'historique."""
+    l'historique, avec ses règles par défaut. La copie ne contient pas les fichiers
+    d'exceptions, que Betterleaks lirait quelles que soient ses options ; le miroir n'a pas
+    d'arbre de travail. L'option --ignore-gitleaks-allow fait ignorer les marqueurs
+    gitleaks:allow et betterleaks:allow, dans l'arbre comme dans l'historique. Sans --config
+    ni variable d'environnement, Betterleaks ne charge que sa configuration par défaut."""
     exe = shutil.which("betterleaks")
     if not exe:
         return Resultat("secrets", "echec", "betterleaks introuvable dans l'image")
@@ -609,7 +613,7 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     copie, miroir, vide = travail / "arbre", travail / "historique.git", travail / "vide"
     vide.mkdir()
     try:
-        copier_arbre(depot, copie, FICHIERS_SUPPRESSION["betterleaks"], MARQUEURS_SUPPRESSION["betterleaks"])
+        copier_arbre(depot, copie, a_retirer("betterleaks"))
     except ErreurFormat as e:
         return Resultat("secrets", "echec", str(e), outil)
     clone = _executer(["git", "clone", "--mirror", "--quiet", Path(depot).resolve(), miroir], travail, delai=600)
@@ -618,7 +622,7 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     # Validation des secrets auprès des fournisseurs : désactivée par défaut dans Betterleaks 1.x,
     # et sans objet ici, le job d'analyse n'ayant pas de réseau hors GitLab.
     commun = [
-        "--config", REGLES / "betterleaks.toml", "--gitleaks-ignore-path", vide, "--ignore-gitleaks-allow",
+        "--gitleaks-ignore-path", vide, MARQUEURS_SUPPRESSION["betterleaks"][1],
         "--report-format", "json", "--exit-code", "0", "--no-banner", "--no-color", "--log-level", "warn",
         "--max-target-megabytes", "10", "--max-decode-depth", "2", "--max-archive-depth", "2",
     ]
