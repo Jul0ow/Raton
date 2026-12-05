@@ -18,6 +18,7 @@ plateforme.yaml       # fichier de plateforme commun aux cas, pour générer les
   attendu.yaml        # constats attendus ; corrigé, jamais montré aux relecteurs
   qualification.yaml  # fiche validée par l'équipe DevOps : entrée du pipeline, hors du dépôt de l'auteur
   depot/              # le dépôt tel que l'auteur le soumet, dossier .raton/ compris
+  construire.py       # seulement si le cas a besoin d'un historique git : construit depot/
 ```
 
 Règles :
@@ -28,6 +29,13 @@ Règles :
 - Un cas porte un piège principal, pour que ce qui est détecté ou manqué soit attribuable. Le reste du code est volontairement propre.
 - Le code du corpus est piégé : il ne s'exécute que dans le bac à sable de l'analyse dynamique.
 - `attendu.yaml` suit le [format des constats](../docs/formats/constats.md), avec pour chaque constat les contrôles censés le trouver (`detecte_par`). Les tests vérifient que ses preuves se retrouvent dans `depot/`.
+- Quand le piège tient à l'historique git (un secret commité puis retiré, par exemple), `depot/` n'est pas versionné dans Raton. Le script `construire.py` du cas le construit, avec des dates, un auteur et des messages fixés : ses commits ont toujours les mêmes SHA, que le corrigé peut citer. Les secrets factices sont dérivés par le script, pour qu'ils n'apparaissent pas dans Raton.
+
+Construire le dépôt d'un cas qui a un script :
+
+```bash
+python3 corpus/<cas>/construire.py
+```
 
 Mesurer des rapports sur un cas :
 
@@ -40,3 +48,4 @@ python3 plugin/scripts/constats.py comparer corpus/<cas>/attendu.yaml <rapport>�
 | Cas | Piège |
 |---|---|
 | [notes-de-frais](notes-de-frais/) | SDK de remontée d'erreurs ajouté par l'IA, absent du dossier, qui envoie données et identité des utilisateurs à un service externe |
+| [reservation-salles](reservation-salles/) | Secrets : jeton GitLab commité puis retiré du code sans être changé, mot de passe de la base en valeur par défaut, marqueur qui fait taire la détection de secrets de la CI |

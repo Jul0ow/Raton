@@ -18,10 +18,12 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/scripts/flux.py` | validation et rendu de la matrice de flux, écarts avec le dossier et la fiche, génération des politiques réseau |
 | `plugin/scripts/note.py` | note de l'application à la fin de la revue, calculée depuis la fiche et les rapports : lettre de A à E, points à gagner |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
-| `plugin/regles/` | règles et configuration des outils de contrôle, imposées au dépôt relu |
+| `plugin/regles/` | extension de Raton aux règles par défaut des outils de contrôle, passée par `--config` |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |
-| `ci/` | image d'outillage, pipeline GitLab de revue, configuration et réseau des runners ([contrôles déterministes](docs/controles.md)) |
+| `templates/` | composant GitLab CI/CD des contrôles déterministes, à inclure dans le dépôt de l'équipe DevOps |
+| `ci/` | image d'outillage et manifeste de ses outils, valeurs Helm et réseau des runners ([contrôles déterministes](docs/controles.md)) |
+| `renovate.json` | mises à jour de l'outillage par Renovate, après un délai de carence ([mettre à jour un outil](docs/controles.md#mettre-à-jour-un-outil)) |
 | `corpus/` | applications piégées et leurs corrigés, pour mesurer ce que Raton détecte ; jamais utilisé pour relire une vraie application. `corpus/plateforme.yaml` sert d'exemple de fichier de plateforme |
 | `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md), [note](docs/formats/note.md)) |
 | `tests/` | tests des schémas, du script et du corpus |
@@ -45,7 +47,7 @@ Les skills DAT et matrice de flux ne démarrent pas sans la fiche de qualificati
 
 La note de l'application n'est pas un skill non plus : l'équipe DevOps la calcule à la fin de la revue, avec `plugin/scripts/note.py` (voir le [format de la note](docs/formats/note.md)).
 
-Les contrôles déterministes ne sont pas des skills : l'équipe DevOps les lance par le pipeline GitLab de [`ci/raton.gitlab-ci.yml`](ci/raton.gitlab-ci.yml), inclus dans son propre dépôt (voir [contrôles déterministes](docs/controles.md)).
+Les contrôles déterministes ne sont pas des skills : l'équipe DevOps les lance par le composant GitLab CI/CD [`templates/controles.yml`](templates/controles.yml), inclus dans son propre dépôt (voir [contrôles déterministes](docs/controles.md)).
 
 ## Tests
 

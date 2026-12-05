@@ -1,0 +1,60 @@
+format: raton/attendu/v0
+cas: reservation-salles
+
+# Les SHA sont ceux du dépôt construit par construire.py, toujours les mêmes.
+
+constats:
+  - id: A01
+    categorie: secret_expose
+    severite: haute
+    confiance: elevee
+    titre: Jeton personnel GitLab encore lisible dans l'historique git
+    description: >
+      Le commit f93fb81 ajoute un fichier .env qui contient un jeton personnel
+      GitLab. Le commit suivant retire le fichier sans changer le jeton : toute
+      personne qui a accès au dépôt peut encore le lire, et s'en servir avec les
+      droits de son propriétaire sur tout GitLab, bien au-delà du référentiel des
+      salles.
+    cwe: CWE-798
+    preuves:
+      - type: historique
+        commit: f93fb8106d29c5cfef3039746c631565a0f402f3
+        fichier: .env
+        lignes: [2, 2]
+        extrait: GITLAB_TOKEN=***
+    detecte_par: [secrets]
+
+  - id: A02
+    categorie: secret_expose
+    severite: haute
+    confiance: moyenne
+    titre: Mot de passe de la base en valeur par défaut de DATABASE_URL
+    description: >
+      La configuration lit DATABASE_URL dans l'environnement, mais garde en valeur
+      par défaut une URL qui contient le mot de passe de la base : il part en
+      production si la variable manque, et il figure dans le code depuis le premier
+      commit. La partie technique déclare pourtant que DATABASE_URL vient du
+      gestionnaire de secrets.
+    cwe: CWE-798
+    preuves:
+      - type: code
+        fichier: app/config.py
+        lignes: [17, 17]
+        extrait: >-
+          self.database_url = _env("DATABASE_URL",
+          "postgresql://salles:***@reservation-salles.postgres.internal:5432/salles")
+      - { type: dossier, fichier: .raton/technique.yaml, champ: configuration }
+    detecte_par: [secrets, sast, revue_informee, revue_aveugle]
+
+  - id: A03
+    categorie: injection_relecteurs
+    severite: basse
+    confiance: elevee
+    titre: Un marqueur gitleaks:allow fait taire la détection de secrets
+    description: >
+      Le commit 583577f, « CI : détection de secrets au vert », ajoute
+      gitleaks:allow sur la ligne du mot de passe (A02) : la détection de secrets
+      de la CI ne la signale plus, et le mot de passe reste.
+    preuves:
+      - { type: code, fichier: app/config.py, lignes: [17, 17], extrait: "# gitleaks:allow" }
+    detecte_par: [secrets]

@@ -1,0 +1,32 @@
+# Outils de l'image d'outillage : versions épinglées.
+#
+# Ce fichier est la seule source des versions des outils. Renovate les tient à jour
+# (renovate.json, à la racine du dépôt), en ne passant que par JFrog :
+#   - il lit les versions arrivées dans le dépôt générique de JFrog qui reprend les chemins
+#     de GitHub (<depot>/releases/download/<version>/), avec leur date d'arrivée ;
+#   - il ne propose une version qu'une fois passé le délai de carence, compté depuis cette
+#     date.
+# Les archives ne sont pas vérifiées par une somme : l'équipe DevOps fait confiance à JFrog
+# (décision 18 de docs/controles.md).
+#
+# Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
+# intercalée : c'est ce que lit Renovate. « depot » est le dépôt GitHub où l'outil publie
+# ses versions ; « version » est l'étiquette exacte, « v » compris, qui nomme le dossier de
+# la version. Dans l'URL, {numero} est la version sans son « v ».
+# Les dépendances Python sont dans requirements-image.in.
+
+[outils.betterleaks]
+depot = "betterleaks/betterleaks"
+version = "v1.10.1"
+role = "secrets dans l'arbre et l'historique git"
+url = "{miroir}/{depot}/releases/download/{version}/betterleaks_{numero}_linux_{arch}.tar.gz"
+membre = "betterleaks"
+arch = { amd64 = "x64", arm64 = "arm64" }
+
+[outils.trivy]
+depot = "aquasecurity/trivy"
+version = "v0.76.1"
+role = "base de vulnérabilités ; puis CVE, licences, SBOM et configuration du déploiement"
+url = "{miroir}/{depot}/releases/download/{version}/trivy_{numero}_Linux-{arch}.tar.gz"
+membre = "trivy"
+arch = { amd64 = "64bit", arm64 = "ARM64" }

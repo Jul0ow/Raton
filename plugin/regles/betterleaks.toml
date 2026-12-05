@@ -1,0 +1,93 @@
+# Extension de Raton aux règles par défaut de Betterleaks 1.10.1.
+#
+# controles.py passe ce fichier par --config. Betterleaks garde ses règles par défaut
+# (useDefault) et n'y ajoute que celle-ci. Aucun fichier de configuration du dépôt relu
+# n'est lu, et aucune exception ne vient de l'auteur. Raton n'ajoute une règle que pour ce
+# que celles de Betterleaks ne couvrent pas (décision 20 de docs/controles.md) : chaque
+# ajout se discute, avec un cas du corpus.
+#
+# Format de Betterleaks 1.x. À revoir lors du passage à la version 2, où secretGroup
+# devient valueGroup.
+
+title = "Raton"
+
+[extend]
+useDefault = true
+
+# Identifiants dans une URL, pour tout schéma : generic-credential-uri ne reconnaît que
+# http(s), postgres(ql), mysql, mariadb, mongodb(+srv), redis(s), amqp(s), ldap(s), smtp(s),
+# ftp(s) et ssh. Le code produit par une IA met souvent ailleurs le mot de passe de la base
+# en valeur par défaut : postgresql+asyncpg://, mysql+pymysql://, mssql://, oracle://,
+# sftp://, mqtt://…
+#
+# C'est generic-credential-uri recopiée à l'identique (expression, groupe du secret,
+# confiance, filtre), sauf le groupe « scheme », qui accepte tout schéma, et sa spécificité,
+# 29 au lieu de 30. Sur un schéma que generic-credential-uri reconnaît, Betterleaks garde son
+# résultat et écarte celui-ci, moins spécifique, pour le même secret sur la même ligne. Le
+# filtre écarte les mêmes valeurs d'exemple et abaisse la confiance dans les mêmes cas.
+[[rules]]
+id = "raton-identifiants-url"
+description = "Detected a password embedded in a connection URI whose scheme generic-credential-uri does not cover."
+regex = '''(?i)\b(?P<uri>(?P<scheme>[a-z][a-z0-9+.-]{1,30})://(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)'''
+secretGroup = 4
+specificity = 29
+confidence = "medium"
+keywords = ["://"]
+filter = '''let isExampleValue = filter.matchesAny(finding["secret"], [
+  `(?i)^(?:(?:(?:an?|my)(?:[ _.-]|%(?:20|2d|5f))*)?example(?:(?:[ _.-]|%(?:20|2d|5f))*(?:password|passwd|pwd))?|(?:password|passwd|pwd)(?:[ _.-]|%(?:20|2d|5f))*example)(?:(?:[ _.-]|%(?:20|2d|5f))*[0-9]{1,4})?[!?.]*$`
+]);
+let isInstructionalPlaceholder = filter.matchesAny(finding["secret"], [
+  `(?i)^(?:[a-z0-9]+[_.-])?(?:your[_.-]?(?:password|passwd|pwd)|(?:password|passwd|pwd)[_.-]goes[_.-]?here|replace[_.-]?me|insert[_.-].*[_.-]here|placeholder)$`
+]);
+let isSyntheticExampleURI = filter.matchesAny(finding["match"], [
+  `(?i)^[a-z][a-z0-9+.-]*://(?:foo|user(?:name)?|example(?:[_.-]?user)?):(?:bar|pass(?:word)?|passwd|pwd|example(?:[_.-]?(?:password|passwd|pwd))?)@(?:(?:example|test)\.(?:com|org|net)|example\.invalid)(?::[0-9]{1,5})?(?:[/\s'"\x60#]|$)`
+]);
+let isSyntheticCredentialTuple = filter.matchesAny(finding["match"], [
+  `(?i)^[a-z][a-z0-9+.-]*://(?:foo|test|user(?:name)?|example(?:[_.-]?user)?)[0-9]{0,4}:(?:bar|test|pass(?:word)?|passwd|pwd|token|secret)[0-9]{0,4}[!?.]?@`
+]);
+let isTestOrDocumentationSource = filter.matchesAny(attributes["path"], [
+  `(?i)(?:^|[/\\])(?:__tests__|tests?|testdata|specs?|fixtures?|mocks?|examples?|samples?|demos?|tutorials?|templates?|qa|e2e|documentation|docs?(?:[-_][a-z0-9-]+)?)(?:[/\\]|$)`,
+  `(?i)(?:^|[/\\])readme(?:\.[^/\\]+)?$`,
+  `(?i)(?:^|[/\\])[^/\\]*(?:[_.-](?:test|spec)|(?:test|spec)[_.-])[^/\\]*\.[^/\\]+$`,
+  `(?i)\.(?:example|sample|template)(?:\.[^/\\]+)?$`,
+  `(?i)\.(?:md|mdx|rst|adoc|asciidoc)$`
+]);
+let hasIgnoredHost = filter.matchesAny(finding["match"], [
+  `(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?(?:,(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)`
+]);
+let hasLowConfidenceHost = filter.matchesAny(finding["match"], [
+  `(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?|(?:[a-z0-9_-]+\.)*(?:invalid|test|localhost))\.?(?::[0-9]{1,5})?(?:,(?:(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?|(?:[a-z0-9_-]+\.)*(?:invalid|test|localhost))\.?(?::[0-9]{1,5})?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)`
+]);
+let level = (
+  isExampleValue
+  || isSyntheticCredentialTuple
+  || isTestOrDocumentationSource
+  || hasLowConfidenceHost
+) ? "low" : "medium";
+let _ = filter.setConfidence(level);
+
+// Discard mechanically non-literal credentials. Weak and default passwords
+// remain reportable because the URI establishes their credential role.
+isInstructionalPlaceholder
+|| isSyntheticExampleURI
+|| hasIgnoredHost
+|| filter.matchesAny(finding["secret"], [
+  `^\*+$`,
+  `^\.+$`,
+  `(?i)^x{4,}$`,
+  `^•+$`,
+  `(?i)^\[?(?:redacted|masked|filtered)\]?$`,
+  `^\$\{.*}$`,
+  `^\$\([^\r\n]+\)$`,
+  `^#\{[^}\r\n]+}$`,
+  `^\{\{[ \t]*.+[ \t]*}}$`,
+  `^%\{[^}]+}$`,
+  `^\$[A-Za-z_][A-Za-z0-9_]*$`,
+  `(?i)^\$env:[A-Za-z_][A-Za-z0-9_]*$`,
+  `^%[A-Za-z_][A-Za-z0-9_]*%$`,
+  `^<[^>]+>$`,
+  `^\[[A-Za-z_][A-Za-z0-9_.-]*]$`,
+  `^\{[^}]+}$`,
+  `(?:\$\{|#\{|\{\{|%\{)`
+])
+'''

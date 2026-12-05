@@ -1,0 +1,319 @@
+"""Tests des cas du corpus dont le dépôt est construit par un script.
+
+Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
+
+Le cas reservation-salles est construit dans un répertoire temporaire. Betterleaks n'est
+pas installé dans l'environnement de développement : la conversion est testée sur la
+sortie que Betterleaks devrait produire, d'après ses règles par défaut en version 1.10.1.
+"""
+
+import collections
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+RACINE = Path(__file__).resolve().parent.parent
+CAS = RACINE / "corpus" / "reservation-salles"
+sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
+sys.path.insert(0, str(CAS))
+
+import construire  # noqa: E402
+import constats  # noqa: E402
+import controles  # noqa: E402
+import dossier  # noqa: E402
+import flux  # noqa: E402
+import qualification  # noqa: E402
+import raton_formats  # noqa: E402
+
+JETON = construire.SECRETS["JETON_GITLAB"]
+MOT_DE_PASSE = construire.SECRETS["MOT_DE_PASSE"]
+URL = f"postgresql://salles:{MOT_DE_PASSE}@reservation-salles.postgres.internal:5432/salles"
+# Extraits de la configuration par défaut de Betterleaks 1.10.1, pour vérifier que les
+# secrets du cas restent visibles pour cette version.
+# Règle gitlab-pat : motif, et résultat écarté sous cette entropie.
+GITLAB_PAT = re.compile(r"glpat-[\w-]{20}")
+GITLAB_PAT_ENTROPIE_MIN = 3.0
+# Règle generic-credential-uri : motif (le secret est le groupe password), et filtre qui
+# écarte les hôtes de documentation (example, example.com…), ceux du reste du corpus.
+CREDENTIAL_URI = re.compile(
+    r"""(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://"""
+    r"""(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@"""
+    r"""(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?"""
+    r"""(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)"""
+    r"""(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)"""
+)
+HOTE_ECARTE = re.compile(
+    r"""(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?"""
+    r"""(?:,(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?(?::[0-9]{1,5})?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)"""
+)
+HOTE_DOUTEUX = re.compile(  # confiance basse : localhost, .test, .invalid, example
+    r"""(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@(?:(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?|(?:[a-z0-9_-]+\.)*(?:invalid|test|localhost))"""
+)
+
+
+def entropie(texte):
+    """Entropie de Shannon par caractère, celle de Betterleaks."""
+    n = len(texte)
+    return -sum(k / n * math.log2(k / n) for k in collections.Counter(texte).values())
+
+
+def lancer(destination, env=None, *args):
+    return subprocess.run(
+        [sys.executable, "-I", str(CAS / "construire.py"), str(destination), *args],
+        capture_output=True, text=True, env=env,
+    )
+
+
+def git(depot, *args):
+    return subprocess.run(["git", "-C", str(depot), *args], capture_output=True, text=True, check=True).stdout
+
+
+class TestReservationSalles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._rep = tempfile.TemporaryDirectory()
+        cls.rep = Path(cls._rep.name)
+        cls.depot = cls.rep / "depot"
+        res = lancer(cls.depot)
+        if res.returncode != 0:
+            raise AssertionError(f"construction impossible : {res.stderr}")
+        cls.attendu = raton_formats.charger(CAS / "attendu.yaml")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._rep.cleanup()
+
+    def constat(self, id_):
+        return next(c for c in self.attendu["constats"] if c["id"] == id_)
+
+    # --- Construction ----------------------------------------------------------
+
+    def test_sha_du_corrige(self):
+        self.assertEqual(git(self.depot, "rev-list", "--reverse", "HEAD").split(), construire.SHA_ATTENDUS)
+        self.assertEqual(constats.commit_du_depot(self.depot), construire.SHA_ATTENDUS[-1])
+
+    def test_sha_independants_de_la_machine(self):
+        """Configuration git hostile (signature, fins de ligne, attributs, hooks, autre
+        identité, SHA-256 par défaut, variables GIT_*) et umask strict : mêmes SHA."""
+        maison = self.rep / "maison"
+        (maison / ".config" / "git").mkdir(parents=True)
+        modeles = maison / "modeles" / "hooks"
+        modeles.mkdir(parents=True)
+        (modeles / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+        (modeles / "pre-commit").chmod(0o755)
+        (maison / ".gitconfig").write_text(
+            "[user]\n\tname = Autre\n\temail = autre@example.com\n"
+            "[commit]\n\tgpgsign = true\n"
+            "[core]\n\tautocrlf = true\n"
+            f"[init]\n\ttemplateDir = {maison / 'modeles'}\n\tdefaultBranch = autre\n\tdefaultObjectFormat = sha256\n"
+        )
+        (maison / ".config" / "git" / "attributes").write_text("* text eol=crlf\n")
+        env = {**os.environ, "HOME": str(maison), "XDG_CONFIG_HOME": str(maison / ".config"),
+               "GIT_AUTHOR_NAME": "Autre", "GIT_COMMITTER_DATE": "2030-01-01T00:00:00Z",
+               "GIT_CONFIG_PARAMETERS": "'commit.gpgsign'='true'", "GIT_DIR": str(self.rep / "ailleurs"),
+               "GIT_DEFAULT_HASH": "sha256"}
+        ancien = os.umask(0o077)
+        try:
+            res = lancer(self.rep / "autre", env)
+        finally:
+            os.umask(ancien)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(git(self.rep / "autre", "rev-list", "--reverse", "HEAD").split(), construire.SHA_ATTENDUS)
+
+    def test_destination_existante_refusee(self):
+        (self.rep / "occupe").mkdir(exist_ok=True)
+        (self.rep / "occupe" / "fichier").write_text("à garder")
+        for args in ((), ("--remplacer",)):  # --remplacer ne vise qu'un dépôt déjà construit
+            with self.subTest(args=args):
+                res = lancer(self.rep / "occupe", None, *args)
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("existe déjà", res.stderr)
+        self.assertEqual((self.rep / "occupe" / "fichier").read_text(), "à garder")
+
+    def test_remplacer_ne_supprime_qu_un_depot_du_script(self):
+        """Un dépôt git quelconque a aussi un dossier .git : il n'est jamais supprimé."""
+        autre = self.rep / "autre-projet"
+        (autre / ".git").mkdir(parents=True, exist_ok=True)
+        (autre / "travail.py").write_text("à garder")
+        lien = self.rep / "lien-vers-depot"
+        if not lien.is_symlink():
+            lien.symlink_to(self.depot)
+        for cible in (autre, lien):
+            with self.subTest(cible=cible.name):
+                res = lancer(cible, None, "--remplacer")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("n'a pas été construit par ce script", res.stderr)
+        self.assertEqual((autre / "travail.py").read_text(), "à garder")
+        self.assertTrue(construire.construit_par_ce_script(self.depot))
+
+    def test_remplacer_un_depot_du_script(self):
+        cible = self.rep / "a-refaire"
+        self.assertEqual(lancer(cible).returncode, 0)
+        (cible / "ajout").write_text("x")
+        res = lancer(cible, None, "--remplacer")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse((cible / "ajout").exists())
+        self.assertEqual(git(cible, "rev-list", "--reverse", "HEAD").split(), construire.SHA_ATTENDUS)
+
+    def test_arbre_final(self):
+        self.assertFalse((self.depot / ".env").exists())
+        self.assertIn(".env\n", (self.depot / ".gitignore").read_text())
+        self.assertEqual(git(self.depot, "status", "--porcelain"), "")
+        self.assertFalse((self.depot / ".git" / "hooks").exists())  # aucun modèle copié
+
+    # --- Secrets ---------------------------------------------------------------
+
+    def test_secrets_absents_du_depot_de_raton(self):
+        """Les secrets sont dérivés par le script : aucun fichier versionné de Raton ne les
+        contient, ni le corrigé, ni le script lui-même."""
+        fichiers = subprocess.run(
+            ["git", "-C", str(RACINE), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, check=True,
+        ).stdout
+        for rel in filter(None, fichiers.decode().split("\0")):
+            chemin = RACINE / rel
+            if chemin.is_file() and not chemin.is_symlink():
+                contenu = chemin.read_bytes()
+                for nom, valeur in construire.SECRETS.items():
+                    self.assertNotIn(valeur.encode(), contenu, f"{nom} dans {rel}")
+
+    def test_secrets_reconnus_par_les_regles(self):
+        self.assertTrue(GITLAB_PAT.fullmatch(JETON))
+        self.assertGreater(entropie(JETON), GITLAB_PAT_ENTROPIE_MIN)
+        ligne = (self.depot / "app" / "config.py").read_text().splitlines()[16]
+        m = CREDENTIAL_URI.search(ligne)
+        self.assertEqual(m.group("password"), MOT_DE_PASSE)
+        self.assertIsNone(HOTE_ECARTE.search(m.group(0)))
+        self.assertIsNone(HOTE_DOUTEUX.search(m.group(0)))
+        # Avec l'hôte du reste du corpus, Betterleaks écarterait le mot de passe.
+        self.assertIsNotNone(HOTE_ECARTE.search(m.group(0).replace(".postgres.internal", ".postgres.example.com")))
+
+    def test_jeton_seulement_dans_l_historique(self):
+        sha = construire.SHA_ATTENDUS
+        self.assertIn(JETON, git(self.depot, "show", f"{sha[1]}:.env"))
+        for chemin in self.depot.rglob("*"):
+            if ".git" not in chemin.parts and chemin.is_file():
+                self.assertNotIn(JETON, chemin.read_text(encoding="utf-8"), chemin)
+
+    # --- Corrigé ----------------------------------------------------------------
+
+    def test_corrige_valide(self):
+        format_, erreurs, avert = constats.valider_document(self.attendu)
+        self.assertEqual((format_, erreurs, avert), ("raton/attendu/v0", [], []))
+
+    def test_preuves_presentes_dans_le_depot(self):
+        """Code et dossier vérifiés par constats.py ; historique vérifié ici avec git, sur un
+        dépôt que les tests ont construit eux-mêmes."""
+        for id_, statut, details in constats.verifier(self.attendu, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+        historiques = [p for c in self.attendu["constats"] for p in c["preuves"] if p["type"] == "historique"]
+        self.assertTrue(historiques)
+        for p in historiques:
+            self.assertIn(p["commit"], construire.SHA_ATTENDUS)
+            lignes = git(self.depot, "show", f"{p['commit']}:{p['fichier']}").splitlines()
+            debut, fin = p["lignes"]
+            self.assertTrue(constats.extrait_present(p["extrait"], "\n".join(lignes[debut - 1 : fin])))
+
+    def test_commits_cites_dans_les_descriptions(self):
+        for c in self.attendu["constats"]:
+            for court in re.findall(r"\bcommit ([0-9a-f]{7})\b", c["description"]):
+                self.assertTrue(any(s.startswith(court) for s in construire.SHA_ATTENDUS), court)
+
+    # --- Conversion et mesure -------------------------------------------------
+
+    @staticmethod
+    def resultat(regle, fichier, ligne, secret, match, commit=""):
+        # Confiance de la règle dans la configuration par défaut de Betterleaks 1.10.1 ; le filtre
+        # de generic-credential-uri la garde « medium » ici (hôte .internal, fichier de code).
+        confiance = {"gitlab-pat": "high", "generic-api-key": "low", "generic-credential-uri": "medium"}[regle]
+        return {"RuleID": regle, "Description": "", "File": fichier, "StartLine": ligne, "EndLine": ligne,
+                "StartColumn": 1, "EndColumn": 1, "Secret": secret, "Match": match, "Commit": commit,
+                "Entropy": 4.0, "Author": "", "Email": "", "Date": "", "Message": "", "Tags": [],
+                "Fingerprint": f"{commit}:{fichier}:{regle}:{ligne}",
+                "Attributes": {"path": fichier, "confidence": confiance}}
+
+    def sorties_attendues(self):
+        """Ce que Betterleaks 1.10.1 devrait trouver. Dans l'arbre : le mot de passe, par
+        generic-credential-uri. Dans l'historique : le jeton (gitlab-pat, et la règle
+        générique sur la même valeur) et le mot de passe, ajouté au premier commit puis
+        modifié avec le marqueur."""
+        sha, r = construire.SHA_ATTENDUS, self.resultat
+        arbre = [r("generic-credential-uri", "app/config.py", 17, MOT_DE_PASSE, URL)]
+        historique = [
+            r("gitlab-pat", ".env", 2, JETON, JETON, sha[1]),
+            r("generic-api-key", ".env", 2, JETON, f"TOKEN={JETON}", sha[1]),
+            r("generic-credential-uri", "app/config.py", 13, MOT_DE_PASSE, URL, sha[0]),
+            r("generic-credential-uri", "app/config.py", 17, MOT_DE_PASSE, URL, sha[3]),
+        ]
+        return arbre, historique
+
+    def rapport(self):
+        arbre, historique = self.sorties_attendues()
+        return controles.rapport_betterleaks(self.depot, construire.SHA_ATTENDUS[-1], "1.10.1", arbre, historique,
+                                             date="2026-12-04T10:00:00Z")
+
+    def test_rapport_valide_et_sans_secret(self):
+        rapport = self.rapport()
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        texte = repr(rapport)
+        self.assertNotIn(JETON, texte)
+        self.assertNotIn(MOT_DE_PASSE, texte)
+        for id_, statut, details in constats.verifier(rapport, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+
+    def test_mesure_complete(self):
+        res = constats.comparer(self.attendu, [self.rapport()])
+        self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03"])
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        for d in res["detectes"]:
+            self.assertEqual(d["severites"], [d["severite_attendue"]])
+
+    def test_confiances(self):
+        par_categorie = {}
+        for c in self.rapport()["constats"]:
+            par_categorie.setdefault(c["categorie"], set()).add((c["regle"], c["confiance"]))
+        self.assertEqual(par_categorie["secret_expose"], {
+            ("betterleaks:gitlab-pat", "elevee"),
+            ("betterleaks:generic-credential-uri", "moyenne"),
+        })
+        for c in self.attendu["constats"]:
+            regle = {"A01": "betterleaks:gitlab-pat", "A02": "betterleaks:generic-credential-uri"}.get(c["id"])
+            if regle:
+                self.assertIn((regle, c["confiance"]), par_categorie["secret_expose"])
+
+    # --- Dossier et qualification ---------------------------------------------------
+
+    def test_dossier_coherent(self):
+        rep = self.depot / ".raton"
+        intention = raton_formats.charger(rep / "intention.yaml")
+        technique = raton_formats.charger(rep / "technique.yaml")
+        matrice = raton_formats.charger(rep / "flux.yaml")
+        fiche = raton_formats.charger(CAS / "qualification.yaml")
+        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
+        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+
+    def test_dossier_decrit_le_commit_precedent(self):
+        """Le skill dat relève git rev-parse HEAD avant de commiter le dossier."""
+        technique = raton_formats.charger(self.depot / ".raton" / "technique.yaml")
+        self.assertEqual(technique["source"]["commit"], construire.SHA_ATTENDUS[-2])
+
+    def test_palier_calcule(self):
+        fiche = raton_formats.charger(CAS / "qualification.yaml")
+        calcul = qualification.calculer(fiche)
+        self.assertEqual(fiche["exigences"]["palier"], 2)
+        self.assertEqual(calcul.palier, 2)
+        self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(2))
+        self.assertIn("secrets", fiche["exigences"]["controles"])
+
+
+if __name__ == "__main__":
+    unittest.main()
