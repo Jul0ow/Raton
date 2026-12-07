@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -444,11 +444,138 @@ Le standard retenu : les secrets arrivent par des variables d'environnement, à 
 - **Une valeur par défaut dans le code est un écart**, même quand le secret est aussi lu dans l'environnement : `os.environ.get("TOKEN", "<valeur>")` part en production si la variable manque. Betterleaks n'en voit que les cas où la valeur a un motif reconnaissable. Le reste viendra avec les règles d'Opengrep : lecture de la configuration, valeurs par défaut, secrets écrits dans les journaux.
 - **Une connexion directe au coffre devient inhabituelle.** La matrice de flux garde la destination `secrets` de la plateforme, pour qu'une telle connexion reste déclarable. Mais un flux vers elle sera signalé comme un écart au standard du SI (`non_conformite_si`), à justifier.
 
+## Contrôle de la chaîne d'approvisionnement
+
+Statut : **proposé** le 2026-12-07. Trois points ont été tranchés le même jour : l'ordre des trois parties, l'abandon provisoire des licences (décision 22) et la sévérité des failles connues (décision 23). Le reste est à valider (décisions 24 et 25).
+
+Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendances, d'où elles viennent, si leurs versions sont figées, et ce qu'elles exécutent à l'installation. Le [modèle de menace](feuille-de-route.md#principes-directeurs) y place une bonne part du risque : une dépendance vulnérable, compromise ou inventée par une IA.
+
+### Trois parties
+
+| Partie | Ce qu'elle vérifie | Réseau | Outils |
+|---|---|---|---|
+| 1. Analyse, décrite ici | lockfile et versions figées ; dépendances prises hors du registre ; scripts d'installation ; failles connues ; SBOM | aucun | Trivy, sur la base préparée ; règles de Raton |
+| 2. Phase registre | paquets inexistants, très récents ou au nom proche d'un paquet populaire ; image de base ; scripts d'installation que le lockfile ne montre pas | JFrog seulement, sans le code (décision 2) | à définir |
+| 3. Paquets malveillants connus | paquets signalés comme malveillants dans la base OpenSSF | aucun pendant l'analyse ; base préparée | osv-scanner |
+
+**Les licences sont écartées pour l'instant.** L'entreprise n'a pas encore de liste des licences acceptées ou refusées ; le rapport les déclare non vérifiées. Elles reviendront avec une politique tenue par l'équipe DevOps, et avec la phase registre : elle seule peut connaître la licence d'un paquet Python sans l'installer.
+
+### Ce qui est lu
+
+**Écosystèmes** : Python (pip, uv, Poetry) et JavaScript ou TypeScript (npm, pnpm, Yarn), ceux des applications attendues. Trivy cherche aussi les failles des autres écosystèmes qu'il connaît (Go, Java…) ; les règles de Raton ne lisent que les deux premiers.
+
+**Fichiers**, partout dans l'arbre au commit relu :
+
+| Rôle | Python | JavaScript, TypeScript |
+|---|---|---|
+| Manifeste : ce que l'auteur déclare | `requirements*.txt`, `requirements*.in`, `pyproject.toml`, `setup.py`, `setup.cfg` | `package.json` |
+| Lockfile : ce qui sera installé, dépendances indirectes comprises | `uv.lock`, `poetry.lock`, `pylock.toml` ; un `requirements*.txt` dont chaque paquet est épinglé (`==`) avec sa somme (`--hash`) | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` |
+| Configuration du gestionnaire : d'où viennent les paquets | `pip.conf`, `uv.toml`, `poetry.toml`, sections `[tool.uv]` et `[tool.poetry]` de `pyproject.toml`, options `--index-url`, `--extra-index-url` et `--find-links` d'un `requirements` | `.npmrc`, `.yarnrc`, `.yarnrc.yml` |
+
+- **Un lockfile couvre les manifestes du même écosystème dans son dossier.** Dans un espace de travail (workspaces npm, pnpm ou Yarn ; workspace uv), le lockfile de la racine couvre les membres.
+- Un `requirements.txt` épinglé avec ses sommes est un lockfile : pip refuse alors d'installer un paquet, même indirect, qui n'y figure pas avec sa somme. Épinglé sans somme, il ne fige que les dépendances directes : c'est un manifeste.
+- Les dépendances d'un `setup.py` ne sont lues que si elles y sont écrites en toutes lettres (`install_requires=[...]`), sans rien exécuter ; sinon, le rapport les déclare non vérifiées.
+- **Sont ignorés** `.git/`, `node_modules/` et les environnements virtuels (`.venv/`, `venv/`, tout dossier qui contient un `pyvenv.cfg`). Leur contenu n'est pas vérifié, et le rapport le dit.
+- **Un fichier illisible** (syntaxe invalide, encodage, taille) compte comme absent, et le rapport le nomme dans ce qui n'a pas été vérifié. Les limites de taille sont celles de la copie de l'arbre.
+
+### Trivy : failles connues
+
+Trivy analyse une copie de l'arbre, faite comme pour Betterleaks (sans `.git`, liens symboliques ni fichiers spéciaux), sans `node_modules/` ni environnement virtuel. Il tourne depuis un répertoire vide, avec un environnement vide :
+
+```
+trivy fs <copie> --scanners vuln --pkg-types library --include-dev-deps --list-all-pkgs
+         --offline-scan --skip-db-update --skip-java-db-update --cache-dir <bases>/trivy
+         --ignorefile "" --format json --output trivy.json
+trivy convert --format cyclonedx --output sbom.cdx.json trivy.json
+```
+
+- **La base** est celle que la préparation a téléchargée : aucune mise à jour pendant l'analyse. Son empreinte et sa date figurent déjà dans le manifeste d'exécution. Sans base, le contrôle est en échec.
+- **Versions exactes seulement.** Trivy ne cherche de faille que pour une version exacte : celle d'un lockfile, ou d'une ligne `==` d'un `requirements.txt`. Une dépendance déclarée sans version exacte lui échappe ; les règles de Raton la signalent.
+- **À vérifier sur le code de Trivy 0.76.1**, comme Betterleaks à la décision 19 : les options qui joindraient le réseau (vérification de version, télémétrie), à désactiver explicitement ; les fichiers qu'il lit dans le dossier analysé ou le répertoire courant ; les variables d'environnement qu'il lit ; la reconnaissance des dépendances de développement de uv et Poetry.
+
+**Constats**
+
+| Situation | Catégorie | Sévérité | Confiance | Preuve |
+|---|---|---|---|---|
+| Paquet à une version touchée par au moins une faille connue | `dependance_vulnerable` | celle de sa faille la plus grave pour Trivy : CRITICAL et HIGH donnent haute, MEDIUM moyenne, LOW et UNKNOWN basse ; un cran plus bas pour une dépendance de développement | élevée | `dependance` : écosystème, paquet, version, lockfile et ligne |
+| Demande d'ignorer adressée à Trivy | `injection_relecteurs` | basse | élevée | `code` |
+
+- **Un constat par paquet et par version**, quel que soit le nombre de ses failles : une vieille dépendance en a parfois vingt. La description les liste toutes, chacune avec la version qui la corrige, ou l'absence de correctif. La règle du constat est l'identifiant de la faille la plus grave, et son CWE quand Trivy le donne. Le même paquet à la même version dans plusieurs lockfiles fait un seul constat, avec une preuve par lockfile.
+- **Haute, jamais critique** (décision 6). Une seule faille HIGH suffit donc à plafonner la note à C : c'est voulu (décision 23).
+- **Dépendance de développement** : haute devient moyenne, moyenne devient basse, basse devient info. Elle ne part pas en production, mais elle s'installe sur la machine qui construit l'application. Trivy la reconnaît dans les lockfiles npm, pnpm et Yarn. Là où il ne la distingue pas, elle compte comme une dépendance de production.
+- **Confiance élevée** : la version vient d'un lockfile ou d'une ligne épinglée, et Trivy la compare à une base publiée. Il ne sait pas si l'application appelle le code vulnérable ; le périmètre le dit.
+
+**SBOM.** `trivy convert` tire de la même sortie un SBOM CycloneDX : chaque paquet trouvé, avec sa version, son écosystème et le lockfile d'où il vient. Il est conservé avec les rapports (`sbom.cdx.json`) et cité dans le manifeste d'exécution. La phase registre et osv-scanner pourront partir de lui.
+
+### Règles de Raton : ce que Trivy ne vérifie pas
+
+Trivy dit si une version est vulnérable. Il ne dit pas si les versions sont figées, d'où viennent les paquets, ni ce qu'ils exécutent à l'installation. Raton le vérifie lui-même, en lisant les fichiers sans rien exécuter, dans un rapport à part : `chaine_approvisionnement-raton.yaml`, dont le producteur est l'outil `raton`, à la version du plugin.
+
+| Règle | Situation | Catégorie | Sévérité | Preuve |
+|---|---|---|---|---|
+| `raton:lockfile-absent` | un manifeste qui déclare des dépendances, sans lockfile qui le couvre | `version_non_epinglee` | moyenne | `absence` du lockfile, dans le dossier du manifeste ; `dependance` pour chaque dépendance déclarée sans version exacte |
+| `raton:lockfile-desynchronise` | une dépendance du manifeste absente du lockfile, ou déclarée autrement que ce que le lockfile en recopie (npm, pnpm, Yarn, uv) | `version_non_epinglee` | moyenne | `dependance`, dans le manifeste |
+| `raton:source-hors-registre` | une dépendance prise ailleurs que dans un registre : dépôt git, URL d'archive, chemin hors du dépôt ; ou un registre, un index ou un miroir autre que les registres admis, dans un manifeste, un lockfile ou une configuration | `dependance_suspecte` | moyenne | `code` : la ligne qui la déclare |
+| `raton:script-installation` | du code de l'application exécuté à l'installation : scripts `preinstall`, `install`, `postinstall` ou `prepare` de `package.json` ; `.pnpmfile.cjs` ; `setup.py` ; backend de construction placé dans le dépôt (`backend-path` de `pyproject.toml`) | `script_installation` | basse | `code` |
+| `raton:script-installation-dependance` | une dépendance qui exécute du code à son installation : `hasInstallScript` dans `package-lock.json`, `requiresBuild` dans `pnpm-lock.yaml`, paquet Python sans wheel dans `uv.lock` ou `poetry.lock` | `script_installation` | info | `dependance` |
+
+- **Confiance élevée** pour toutes : chaque règle lit un fait écrit dans un fichier.
+- **Un constat par manifeste** pour les deux premières règles, avec une preuve par dépendance concernée, dans la limite de 20. **Un constat par dépendance**, ou par ligne de configuration, pour les trois autres.
+- **Registres admis** : PyPI (`pypi.org`, `files.pythonhosted.org`), npm (`registry.npmjs.org`, `registry.yarnpkg.com`), et ceux de l'entreprise, donnés par une entrée du composant (`registres`, par défaut `jfrog.example.com`). Les registres publics sont admis parce que JFrog les reproduit et que la construction passe par lui. Un chemin à l'intérieur du dépôt, ou un membre d'un espace de travail, n'est pas une source hors registre.
+- **Pourquoi moyenne pour un lockfile absent.** Sans lockfile, deux constructions du même commit peuvent installer des versions différentes : la revue ne porte plus sur ce qui part en production. C'est le cas d'un `requirements.txt` épinglé sans somme, très courant.
+- **Pourquoi info pour les scripts des dépendances.** Beaucoup de paquets légitimes compilent ou téléchargent un binaire à leur installation (esbuild, par exemple). Le constat ne coûte rien à la note : il dit à l'analyse dynamique quoi surveiller, et à la phase registre quoi examiner. Le script de l'application elle-même est différent : son auteur l'a écrit, il tourne sur la machine de construction, et les agents relecteurs le liront.
+
+### Demandes d'ignorer adressées à Trivy
+
+| Fichier | Ce que Raton fait |
+|---|---|
+| `trivy.yaml` | Trivy le cherche dans son répertoire courant : Raton le lance depuis un répertoire vide |
+| `.trivyignore`, `.trivyignore.yaml` | idem ; `--ignorefile ""` désactive en plus le chargement |
+| `trivy-secret.yaml` | sans objet : l'analyseur de secrets de Trivy ne tourne pas |
+
+Leur présence à la racine est signalée comme pour Betterleaks : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:trivy`, dans le rapport de Trivy. La liste sera vérifiée sur le code de Trivy 0.76.1 (voir plus haut).
+
+### Ce qui est écrit
+
+```
+revue/<application>/<commit>/
+  execution.yaml                                 deux entrées chaine_approvisionnement, un champ sbom
+  sbom.cdx.json                                  SBOM CycloneDX, tiré de la sortie de Trivy
+  rapports/chaine_approvisionnement-trivy.yaml
+  rapports/chaine_approvisionnement-raton.yaml
+  brut/trivy.json                                sortie de Trivy, identifiants des URL masqués
+```
+
+Le manifeste d'exécution reçoit **une entrée par outil** pour ce contrôle, chacune avec son statut : un échec de Trivy n'efface pas les constats des règles de Raton, et le job échoue quand même (décision 7).
+
+### Périmètre déclaré non vérifié
+
+- les dépendances indirectes d'un manifeste sans lockfile ;
+- les failles publiées après la date de la base, et celles qu'aucune base ne connaît ;
+- si l'application appelle le code vulnérable ;
+- les paquets inexistants, très récents, au nom trompeur ou malveillants connus (parties 2 et 3) ;
+- l'image de base (partie 2) ;
+- les licences ;
+- le contenu des dépendances commitées (`node_modules/`, environnements virtuels) et du code recopié d'un autre projet ;
+- ce que font réellement les scripts d'installation (analyse dynamique).
+
+### Cas du corpus
+
+**Nouveau cas, `planning-conges`** : une application Next.js de demandes de congés, avec un `package.json` et un `package-lock.json` (format 3) écrits à la main et cohérents entre eux. Trois constats attendus :
+
+- `next` à une version touchée par CVE-2025-29927, un contournement de l'autorisation faite dans le middleware, critique pour Trivy : `dependance_vulnerable`, haute ;
+- une dépendance prise dans un dépôt git fictif plutôt que dans le registre : `dependance_suspecte`, moyenne ;
+- un `postinstall` de l'application qui télécharge des polices depuis un CDN au moment de l'installation : `script_installation`, basse.
+
+Les autres dépendances sont choisies sans faille connue à la date du cas. Le corrigé liste aussi les constats `info` que les règles produiront sur le lockfile. Les tests vérifient les preuves du corrigé contre le dépôt, et que la sortie attendue de Trivy, construite d'après son format JSON, donne exactement ces constats une fois convertie. Comme Betterleaks, Trivy tournera pour la première fois dans le job : la base réelle peut connaître d'autres failles pour ces versions, et la mesure le dira.
+
+**Les deux cas existants**, en Python, ont un `requirements.txt` épinglé sans somme : leurs corrigés reçoivent chacun un constat `raton:lockfile-absent`.
+
 ## Les contrôles suivants
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
-| Chaîne d'approvisionnement | Trivy, osv-scanner, phase registre | lockfile présent, à jour, avec sommes (uv, poetry, pip ; npm, pnpm) ; versions épinglées ; scripts d'installation (`postinstall`, `setup.py`) ; CVE ; paquets malveillants connus ; paquets inexistants, très récents ou au nom proche d'un paquet populaire ; licences ; SBOM CycloneDX ; image de base |
+| Chaîne d'approvisionnement, parties 2 et 3 | phase registre, osv-scanner | paquets inexistants, très récents ou au nom proche d'un paquet populaire ; image de base ; paquets malveillants connus ; licences, une fois la politique de l'entreprise écrite (voir [plus haut](#contrôle-de-la-chaîne-dapprovisionnement)) |
 | SAST | Opengrep, règles de Raton pour Python et FastAPI, JavaScript, TypeScript et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; configuration externalisée et valeurs par défaut |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
 | Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
@@ -564,6 +691,16 @@ Validée le 2026-12-05 :
 
 - (20) **Une extension pour ce que Betterleaks ne couvre pas.** La revue de code du 2026-12-05 a montré que `generic-credential-uri` ne reconnaît qu'une liste de schémas, et manque `postgresql+asyncpg://` et les autres URL à pilote que le code produit par une IA contient souvent. Raton passe donc par `--config` une extension (`[extend] useDefault = true`) qui garde les règles par défaut et ajoute `raton-identifiants-url`. Elle reprend la règle de Betterleaks à l'identique, sauf le schéma et la spécificité, pour ne doubler aucun de ses résultats. Toute autre règle ajoutée devra montrer, avec un cas du corpus, ce que les règles de l'outil manquent.
 - (21) **La préparation joint aussi GitLab.** La revue de code du 2026-12-05 a montré que, avec l'exécuteur Kubernetes, le pod du job téléverse lui-même ses artefacts : limitée à JFrog, la préparation ne pouvait pas déposer ses bases, et l'analyse ne démarrait pas. Le réseau de `raton-preparation` comprend donc GitLab. Risque accepté : le jeton de job de la préparation a les droits de celui de l'analyse, et un outil compromis pendant la préparation pourrait lire le dépôt de l'application et le faire sortir par JFrog. Le job ne clone toujours rien, et n'exécute que les outils de l'image. La phase registre (décision 2), qui recevra elle aussi un artefact, posera la même question.
+
+Tranchées le 2026-12-07 :
+
+- (22) **La chaîne d'approvisionnement se construit en trois parties** : l'analyse sans réseau d'abord, puis la phase registre, puis osv-scanner. La première pose le rapport, le convertisseur de Trivy et le cas du corpus dont les deux autres auront besoin. **Les licences sont écartées** tant que l'entreprise n'a pas de liste des licences acceptées ou refusées.
+- (23) **La sévérité d'une faille connue est celle que Trivy lui donne**, CRITICAL ramené à haute (décision 6) : une faille HIGH plafonne donc la note à C. Un cran plus bas pour une dépendance de développement. Un constat par paquet et par version.
+
+Proposées le 2026-12-07 :
+
+- (24) **Des règles de Raton pour ce que Trivy ne vérifie pas** : lockfile absent ou désynchronisé, source hors des registres admis, scripts d'installation de l'application et des dépendances. Elles lisent les fichiers sans rien exécuter, et forment un rapport à part.
+- (25) **Un SBOM CycloneDX à chaque revue**, tiré de la sortie de Trivy et conservé avec les rapports.
 
 ## Reporté
 
