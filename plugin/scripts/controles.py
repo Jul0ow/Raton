@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = ["pyyaml>=6", "jsonschema>=4.18"]
 # ///
 """Contrôles déterministes : lancer les outils sur le dépôt, convertir leurs sorties en rapports.
 
   controles.py analyser DEPOT --commit SHA --fiche FICHE --sortie REP     phase d'analyse du pipeline
-                        [--bases REP] [--image IMAGE] [--application CODE]
+                        [--bases REP] [--image IMAGE] [--application CODE] [--registres "HÔTE …"]
   controles.py convertir betterleaks --depot DEPOT --commit SHA --version V  sortie JSON de Betterleaks → rapport
                         [--arbre JSON] [--historique JSON]
+  controles.py convertir trivy --depot DEPOT --commit SHA --version V      sortie JSON de « trivy fs » → rapport
+                        --resultat JSON
   controles.py suppressions DEPOT [--outil OUTIL]                         ce que le dépôt demande aux outils d'ignorer
   controles.py inventorier REP                                            empreintes des bases préparées
   controles.py valider EXECUTION                                          manifeste d'exécution
@@ -34,12 +36,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
 import constats
+import convertisseur_trivy
+import dependances
 import qualification
 from raton_formats import ErreurFormat, charger, erreurs_schema
 
@@ -59,6 +64,9 @@ DELAI_OUTIL = 1800  # secondes
 PREUVES_MAX = 20  # par constat, comme le schéma
 EXTRAIT_LONG = 600  # au-delà, on ne cite que la ligne du secret, ou un morceau
 BASES_MAX = 1000
+# Nom d'hôte d'un registre admis, en minuscules, sans schéma ni port.
+HOTE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+REGISTRES_MAX = 50
 
 
 # --- Masquage ----------------------------------------------------------------
@@ -143,13 +151,22 @@ def _lignes_du_depot(depot, relatif):
     return None if err else constats._lignes(chemin)
 
 
-def copier_arbre(depot: Path, dest: Path, exclus_racine=()):
+def _dossier_de_dependances(chemin, nom):
+    """Dépendances installées : node_modules, un environnement virtuel Python."""
+    return nom in dependances.DOSSIERS_IGNORES or os.path.lexists(os.path.join(chemin, "pyvenv.cfg"))
+
+
+def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bool = False):
     """Copie l'arbre de travail sans .git, sans liens symboliques ni fichiers spéciaux, et
-    sans les fichiers de la racine que l'outil lirait quelles que soient ses options."""
+    sans les fichiers de la racine que l'outil lirait quelles que soient ses options. Avec
+    sans_dependances, sans les dépendances installées que le dépôt contiendrait
+    (node_modules, environnements virtuels) : ce que l'outil analyse, ce sont les
+    manifestes et les lockfiles."""
     depot, total = Path(depot), 0
     for racine, reps, fichiers in os.walk(depot, followlinks=False):
         rel = Path(racine).relative_to(depot)
-        reps[:] = [r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r))]
+        reps[:] = [r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r))
+                   and not (sans_dependances and _dossier_de_dependances(os.path.join(racine, r), r))]
         (dest / rel).mkdir(parents=True, exist_ok=True)
         for nom in fichiers:
             if rel == Path(".") and nom in exclus_racine:
@@ -183,6 +200,18 @@ FICHIERS_SUPPRESSION = {
                               "betterleaks ne charge la configuration du dépôt analysé qu'avec l'option --unsafe-auto-load-config, que Raton ne passe pas"),
         ".gitleaks.toml": ("une configuration qui remplacerait ses règles par défaut",
                            "betterleaks ne charge la configuration du dépôt analysé qu'avec l'option --unsafe-auto-load-config, que Raton ne passe pas"),
+    },
+    # Trivy les cherche dans son répertoire courant, pas dans le dossier analysé : Raton le
+    # lance depuis un répertoire vide, avec --config "" et --ignorefile "".
+    "trivy": {
+        "trivy.yaml": ("une configuration qui pourrait écarter des failles ou des fichiers",
+                       "Raton lance trivy depuis un répertoire vide avec --config \"\", qui ne charge aucune configuration"),
+        ".trivyignore": ("une liste de failles à ignorer",
+                         "Raton lance trivy depuis un répertoire vide avec --ignorefile \"\", qui ne lit aucune liste"),
+        ".trivyignore.yaml": ("une liste de failles à ignorer",
+                              "Raton lance trivy depuis un répertoire vide avec --ignorefile \"\", qui ne lit aucune liste"),
+        "trivy-secret.yaml": ("une configuration de sa recherche de secrets",
+                              "Raton ne lance trivy que pour les failles des dépendances (--scanners vuln)"),
     },
 }
 # Listes d'exceptions, dans l'ordre où l'outil les cherche : il ne lit que la première
@@ -638,6 +667,7 @@ class Resultat:
     outil: dict | None = None
     rapport: dict | None = None
     bruts: dict = field(default_factory=dict)  # nom de fichier → contenu
+    sbom: dict | None = None  # SBOM CycloneDX, valeurs secrètes masquées
 
 
 def secrets_betterleaks(depot, commit, travail, contexte):
@@ -696,7 +726,77 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     return Resultat("secrets", "fait", None, outil, rapport, bruts)
 
 
-OUTILS = {"secrets": secrets_betterleaks}
+def _charger_objet_json(chemin):
+    if not chemin.exists() or chemin.stat().st_size == 0:
+        raise ErreurConversion(f"{chemin.name} absent ou vide")
+    if chemin.stat().st_size > TAILLE_SORTIE_MAX:
+        raise ErreurConversion(f"sortie de plus de {TAILLE_SORTIE_MAX // 1_000_000} Mo")
+    contenu = json.loads(chemin.read_text(encoding="utf-8"))
+    if not isinstance(contenu, dict):
+        raise ErreurConversion(f"{chemin.name} : un objet JSON était attendu")
+    return contenu
+
+
+def chaine_trivy(depot, commit, travail, contexte):
+    """Chaîne d'approvisionnement, failles connues : Trivy sur une copie de l'arbre sans les
+    dépendances installées, avec la base téléchargée à la préparation et sans réseau. Trivy
+    part d'un répertoire vide, avec --config "" et --ignorefile "" : il ne lit ni la
+    configuration ni la liste d'exceptions du dépôt, ni aucune variable TRIVY_*. Le SBOM
+    CycloneDX est tiré de la même sortie par « trivy convert »."""
+    exe = shutil.which("trivy")
+    if not exe:
+        return Resultat("chaine_approvisionnement", "echec", "trivy introuvable dans l'image", {"nom": "trivy", "version": "inconnue"})
+    outil = {"nom": "trivy", "version": _version(exe, travail) or "inconnue"}
+    bases = contexte.get("bases")
+    if not bases or not (Path(bases) / "trivy").is_dir():
+        return Resultat("chaine_approvisionnement", "echec", "base de Trivy absente : la préparation n'a pas fourni bases/trivy", outil)
+    copie, vide = travail / "arbre", travail / "vide"
+    vide.mkdir()
+    try:
+        copier_arbre(depot, copie, sans_dependances=True)
+    except ErreurFormat as e:
+        return Resultat("chaine_approvisionnement", "echec", str(e), outil)
+    json_trivy, sbom = travail / "trivy.json", travail / "sbom.cdx.json"
+    sans_config = ["--config", "", "--ignorefile", ""]
+    for nom, argv in (
+        ("fs", [exe, "fs", copie, "--scanners", "vuln", "--pkg-types", "library", "--include-dev-deps",
+                "--list-all-pkgs", "--offline-scan", "--skip-db-update", "--skip-java-db-update",
+                "--cache-dir", Path(bases).resolve() / "trivy", "--skip-version-check", "--disable-telemetry",
+                *sans_config, "--format", "json", "--output", json_trivy]),
+        ("convert", [exe, "convert", *sans_config, "--format", "cyclonedx", "--output", sbom, json_trivy]),
+    ):
+        try:
+            res = _executer(argv, vide)
+        except subprocess.TimeoutExpired:
+            return Resultat("chaine_approvisionnement", "echec", f"trivy {nom} : délai de {DELAI_OUTIL} s dépassé", outil)
+        if res.returncode != 0:
+            return Resultat("chaine_approvisionnement", "echec", f"trivy {nom} : {_erreur_outil(res)}", outil)
+    try:
+        sortie = _charger_objet_json(json_trivy)
+        rapport = convertisseur_trivy.rapport_trivy(
+            depot, commit, outil["version"], sortie, base=_date_metadata(Path(bases) / "trivy" / "db" / "metadata.json"),
+            racines=[copie],
+            supplementaires=suppressions(depot, "trivy"))
+        bom = convertisseur_trivy.brut_trivy(_charger_objet_json(sbom))
+    except (ErreurConversion, convertisseur_trivy.ErreurTrivy, ValueError) as e:
+        return Resultat("chaine_approvisionnement", "echec", f"conversion : {e}", outil)
+    return Resultat("chaine_approvisionnement", "fait", None, outil, rapport,
+                    {"trivy.json": convertisseur_trivy.brut_trivy(sortie)}, bom)
+
+
+def chaine_raton(depot, commit, travail, contexte):
+    """Chaîne d'approvisionnement, règles de Raton : lockfiles, sources hors des registres
+    admis, scripts d'installation. Lecture seule des fichiers du dépôt, aucun outil lancé."""
+    outil = {"nom": "raton", "version": dependances.VERSION_RATON}
+    try:
+        rapport = dependances.rapport_raton(depot, commit, contexte["registres"])
+    except Exception as e:  # noqa: BLE001 — un échec de Raton ne doit pas passer pour une absence de constat
+        return Resultat("chaine_approvisionnement", "echec", f"règles de Raton : {masquer_jetons(str(e))[:300]}", outil)
+    return Resultat("chaine_approvisionnement", "fait", None, outil, rapport)
+
+
+# Les outils de chaque contrôle, dans l'ordre : chacun donne une entrée du manifeste.
+OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton)}
 
 
 # --- Bases préparées --------------------------------------------------------------
@@ -713,6 +813,17 @@ def _empreinte(chemin):
 DATE_HEURE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?")
 
 
+def _date_metadata(chemin):
+    """Date de mise à jour d'une base Trivy, d'après son metadata.json ; None sinon."""
+    try:
+        if chemin.is_symlink() or not chemin.is_file() or chemin.stat().st_size >= 10_000:
+            return None
+        date = str(json.loads(chemin.read_text(encoding="utf-8")).get("UpdatedAt", ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return date if DATE_HEURE.fullmatch(date) else None
+
+
 def inventaire(rep: Path):
     """Fichiers préparés et leur empreinte. Pour une base Trivy, la date de mise à jour
     que donne son metadata.json."""
@@ -722,13 +833,8 @@ def inventaire(rep: Path):
         if rel == "inventaire.yaml":
             continue
         e = {"fichier": rel, "empreinte": _empreinte(chemin)}
-        if chemin.name == "metadata.json" and chemin.stat().st_size < 10_000:
-            try:
-                date = str(json.loads(chemin.read_text(encoding="utf-8")).get("UpdatedAt", ""))
-            except (ValueError, AttributeError):
-                date = ""
-            if DATE_HEURE.fullmatch(date):
-                e["date"] = date
+        if chemin.name == "metadata.json" and (date := _date_metadata(chemin)):
+            e["date"] = date
         res.append(e)
         if len(res) >= BASES_MAX:
             break
@@ -771,9 +877,24 @@ def _ecrire_yaml(chemin, doc):
     chemin.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, default_flow_style=False), encoding="utf-8")
 
 
-def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, application=None):
+def registres_admis(texte):
+    """Registres admis donnés en ligne de commande : noms d'hôtes séparés par des espaces."""
+    hotes = texte.split()
+    if not hotes:
+        raise ErreurFormat("--registres : aucun registre donné")
+    if len(hotes) > REGISTRES_MAX:
+        raise ErreurFormat(f"--registres : plus de {REGISTRES_MAX} registres")
+    for h in hotes:
+        if not HOTE.fullmatch(h):
+            raise ErreurFormat(f"--registres : « {h[:100]} » n'est pas un nom d'hôte en minuscules")
+    return hotes
+
+
+def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, application=None,
+             registres: Sequence[str] | None = None):
     """Lance les contrôles déterministes exigés par la fiche et écrit, dans SORTIE, les
-    rapports, les sorties masquées des outils et execution.yaml. Renvoie le manifeste."""
+    rapports, les sorties masquées des outils, le SBOM et execution.yaml. Renvoie le
+    manifeste. `registres` : les registres admis, ceux de dependances.py par défaut."""
     depot, sortie = Path(depot), Path(sortie)
     lu = constats.commit_du_depot(depot)
     if lu != commit:
@@ -782,7 +903,11 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
     code = fiche["application"]["code"]
     if application and application != code:
         raise ErreurFormat(f"la fiche est celle de {code}, pas de {application}")
-    contexte = {"historique_complet": not (depot / ".git" / "shallow").exists()}
+    contexte = {
+        "historique_complet": not (depot / ".git" / "shallow").exists(),
+        "bases": Path(bases) if bases else None,
+        "registres": list(dependances.REGISTRES_PAR_DEFAUT if registres is None else registres),
+    }
     if n := _nombre_de_commits(depot, commit):
         contexte["commits"] = n
     manifeste = {
@@ -799,44 +924,57 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
         manifeste["historique"]["commits"] = contexte["commits"]
     if bases:
         manifeste["bases"] = inventaire(Path(bases))
-    manifeste["controles"] = []
+    if "chaine_approvisionnement" in exigences["controles"]:
+        manifeste["registres"] = contexte["registres"]
+    entrees = []
     for controle in CONTROLES_DETERMINISTES:
         if controle not in exigences["controles"]:
             continue
         if controle not in OUTILS:
-            manifeste["controles"].append({"controle": controle, "statut": "non_outille", "motif": "aucun outil ne réalise encore ce contrôle"})
+            entrees.append({"controle": controle, "statut": "non_outille", "motif": "aucun outil ne réalise encore ce contrôle"})
             continue
-        with tempfile.TemporaryDirectory(prefix=f"raton-{controle}-") as travail:
-            res = OUTILS[controle](depot, commit, Path(travail).resolve(), contexte)
-        entree = {"controle": controle}
-        if res.outil:
-            entree["outil"] = res.outil
-        if res.statut == "fait":
-            _, erreurs, _ = constats.valider_document(res.rapport)
-            if erreurs:
-                res.statut, res.motif = "echec", "rapport invalide : " + " ; ".join(erreurs[:3])
-        entree["statut"] = res.statut
-        if res.statut == "fait":
-            nom = f"rapports/{controle}-{res.outil['nom']}.yaml"
-            _ecrire_yaml(sortie / nom, res.rapport)
-            entree["rapport"] = nom
-            if res.bruts:
-                entree["brut"] = []
-                for fichier, contenu in res.bruts.items():
-                    (sortie / "brut").mkdir(parents=True, exist_ok=True)
-                    (sortie / "brut" / fichier).write_text(json.dumps(contenu, ensure_ascii=False, indent=1), encoding="utf-8")
-                    entree["brut"].append(f"brut/{fichier}")
-            statuts = [s for _, s, _ in constats.verifier(res.rapport, depot)]
-            entree["constats"] = len(res.rapport["constats"])
-            entree["verification"] = {k: statuts.count(s) for k, s in (("verifies", "verifie"), ("refutes", "refute"), ("non_verifiables", "non_verifiable"))}
-        else:
-            entree["motif"] = res.motif
-        manifeste["controles"].append(entree)
+        for fonction in OUTILS[controle]:
+            with tempfile.TemporaryDirectory(prefix=f"raton-{controle}-") as travail:
+                res = fonction(depot, commit, Path(travail).resolve(), contexte)
+            entree = _entree(res, controle, depot, sortie)
+            if res.sbom is not None and entree["statut"] == "fait":
+                (sortie / "sbom.cdx.json").write_text(json.dumps(res.sbom, ensure_ascii=False, indent=1), encoding="utf-8")
+                manifeste["sbom"] = "sbom.cdx.json"
+            entrees.append(entree)
+    manifeste["controles"] = entrees
     erreurs = valider_execution(manifeste)
     if erreurs:
         raise ErreurFormat("manifeste invalide : " + " ; ".join(erreurs))
     _ecrire_yaml(sortie / "execution.yaml", manifeste)
     return manifeste
+
+
+def _entree(res, controle, depot, sortie):
+    """Entrée du manifeste pour un outil ; écrit son rapport et ses sorties masquées."""
+    entree = {"controle": controle}
+    if res.outil:
+        entree["outil"] = res.outil
+    if res.statut == "fait":
+        _, erreurs, _ = constats.valider_document(res.rapport)
+        if erreurs:
+            res.statut, res.motif = "echec", "rapport invalide : " + " ; ".join(erreurs[:3])
+    entree["statut"] = res.statut
+    if res.statut == "fait":
+        nom = f"rapports/{controle}-{res.outil['nom']}.yaml"
+        _ecrire_yaml(sortie / nom, res.rapport)
+        entree["rapport"] = nom
+        if res.bruts:
+            entree["brut"] = []
+            for fichier, contenu in res.bruts.items():
+                (sortie / "brut").mkdir(parents=True, exist_ok=True)
+                (sortie / "brut" / fichier).write_text(json.dumps(contenu, ensure_ascii=False, indent=1), encoding="utf-8")
+                entree["brut"].append(f"brut/{fichier}")
+        statuts = [s for _, s, _ in constats.verifier(res.rapport, depot)]
+        entree["constats"] = len(res.rapport["constats"])
+        entree["verification"] = {k: statuts.count(s) for k, s in (("verifies", "verifie"), ("refutes", "refute"), ("non_verifiables", "non_verifiable"))}
+    else:
+        entree["motif"] = res.motif
+    return entree
 
 
 def valider_execution(doc):
@@ -862,7 +1000,9 @@ def _dump(doc):
 
 
 def _cmd_analyser(args):
-    manifeste = analyser(args.depot, args.commit, args.fiche, args.sortie, args.bases, args.image, args.application)
+    registres = registres_admis(args.registres) if args.registres is not None else None
+    manifeste = analyser(args.depot, args.commit, args.fiche, args.sortie, args.bases, args.image, args.application,
+                         registres)
     code = 0
     for c in manifeste["controles"]:
         detail = c.get("motif") or f"{c['constats']} constat(s), {c['verification']['refutes']} réfuté(s)"
@@ -874,6 +1014,12 @@ def _cmd_analyser(args):
 
 
 def _cmd_convertir(args):
+    if args.outil == "trivy":
+        if not args.resultat:
+            raise ErreurFormat("convertir trivy : --resultat est obligatoire")
+        sortie = _charger_objet_json(Path(args.resultat))
+        _dump(convertisseur_trivy.rapport_trivy(Path(args.depot), args.commit, args.version, sortie))
+        return 0
     arbre = _charger_json(Path(args.arbre)) if args.arbre else None
     historique = _charger_json(Path(args.historique)) if args.historique else None
     _dump(rapport_betterleaks(Path(args.depot), args.commit, args.version, arbre, historique))
@@ -912,14 +1058,17 @@ def main(argv=None):
     p.add_argument("--bases", help="répertoire préparé par la phase de préparation")
     p.add_argument("--image", help="image d'outillage, nom et digest, pour le manifeste")
     p.add_argument("--application", help="code attendu de l'application, vérifié contre la fiche")
+    p.add_argument("--registres", help="registres admis, noms d'hôtes séparés par des espaces ; par défaut, les "
+                                       "registres publics de pip et npm")
     p.set_defaults(func=_cmd_analyser)
     p = sous.add_parser("convertir", help="convertir une sortie d'outil en rapport")
-    p.add_argument("outil", choices=["betterleaks"])
+    p.add_argument("outil", choices=["betterleaks", "trivy"])
     p.add_argument("--depot", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--version", required=True, help="version de l'outil")
     p.add_argument("--arbre", help="sortie JSON de « betterleaks dir », sans --redact")
     p.add_argument("--historique", help="sortie JSON de « betterleaks git », sans --redact")
+    p.add_argument("--resultat", help="sortie JSON de « trivy fs »")
     p.set_defaults(func=_cmd_convertir)
     p = sous.add_parser("suppressions", help="demandes d'ignorer faites aux outils par le dépôt")
     p.add_argument("depot")

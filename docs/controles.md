@@ -168,7 +168,7 @@ Le job ne clone aucun dépôt (`GIT_STRATEGY: none`). Il télécharge les bases 
 
 **Dépôt de l'artefact.** Avec l'exécuteur Kubernetes, c'est le conteneur d'aide, dans le pod du job, qui téléverse l'artefact vers GitLab : le réseau de `raton-preparation` comprend donc GitLab (décision 21). Le job ne clone rien, mais son jeton de job a les droits de celui de l'analyse : un outil compromis pendant la préparation pourrait lire le dépôt de l'application et le faire sortir par JFrog. La préparation n'exécute que les outils de l'image, sur des bases venues de JFrog ; ce risque est accepté.
 
-La base de Trivy servira à partir du contrôle de la chaîne d'approvisionnement ; la phase de préparation est en place dès maintenant pour que le pipeline ait sa forme définitive. Comment la base arrive dans JFrog : voir [Bases de Trivy dans JFrog](#bases-de-trivy-dans-jfrog).
+La base de Trivy sert au contrôle de la chaîne d'approvisionnement : l'analyse la passe à Trivy (`--cache-dir <bases>/trivy`), qui ne la met pas à jour. Sans elle, Trivy est en échec, et le job aussi. Comment la base arrive dans JFrog : voir [Bases de Trivy dans JFrog](#bases-de-trivy-dans-jfrog).
 
 ### Analyse
 
@@ -181,10 +181,14 @@ Le job clone le dépôt de l'application, avec tout son historique, sans hook ni
 
 ```
 revue/<application>/<commit>/
-  execution.yaml                     manifeste : fiche, image, bases, statut de chaque contrôle
-  rapports/secrets-betterleaks.yaml  un rapport par contrôle et par outil
-  brut/betterleaks-arbre.json        sorties des outils, valeurs secrètes masquées
+  execution.yaml                                manifeste : fiche, image, bases, registres admis, statut de chaque contrôle
+  sbom.cdx.json                                 SBOM CycloneDX des dépendances, tiré de la sortie de Trivy
+  rapports/secrets-betterleaks.yaml             un rapport par contrôle et par outil
+  rapports/chaine_approvisionnement-trivy.yaml
+  rapports/chaine_approvisionnement-raton.yaml
+  brut/betterleaks-arbre.json                   sorties des outils, valeurs secrètes masquées
   brut/betterleaks-historique.json
+  brut/trivy.json
 ```
 
 Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport est réfutée : ce serait un défaut de Raton. Il n'échoue pas parce qu'il y a des constats : c'est la synthèse qui en tire un avis. Les artefacts sont conservés dans tous les cas.
@@ -205,13 +209,13 @@ Un troisième job, au réseau limité à JFrog, ne recevra que la liste extraite
 | Outil | Version | Sert à | Depuis |
 |---|---|---|---|
 | Betterleaks | 1.10.1 | secrets dans l'arbre et l'historique git | ce contrôle |
-| Trivy | 0.76.1 | base de vulnérabilités, puis CVE, licences, SBOM, configuration du Dockerfile et du chart | la préparation ; les contrôles suivants |
+| Trivy | 0.76.1 | base de vulnérabilités, failles connues des dépendances et SBOM ; plus tard, configuration du Dockerfile et du chart | la préparation ; chaîne d'approvisionnement |
 | osv-scanner | à choisir | CVE et paquets malveillants connus (base OpenSSF) | chaîne d'approvisionnement |
 | Opengrep | à choisir | SAST, identité et accès, configuration externalisée | SAST |
 | Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
 | Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
 
-**Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy fait exception, pour la seule phase de préparation.
+**Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy y était entré avant, pour la seule phase de préparation ; il a désormais les siens.
 
 **Le manifeste des outils**, [`ci/outils.toml`](../ci/outils.toml), est la seule source des versions des outils. Pour chaque outil, il donne :
 
@@ -297,13 +301,13 @@ Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqu
 | Betterleaks | `.betterleaksignore`, ou à défaut `.gitleaksignore`, à la racine, chargé quelles que soient les options passées | les retire de la copie analysée ; l'historique est analysé sur un miroir, sans arbre de travail |
 | Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | rien à retirer : Betterleaks ne les charge qu'avec l'option `--unsafe-auto-load-config`, que Raton ne passe pas |
 | Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
-| Trivy, à venir | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant : Raton le lance depuis un répertoire vide, avec des options explicites |
+| Trivy | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant, pas dans le dossier analysé : Raton le lance depuis un répertoire vide, avec `--config ""` et `--ignorefile ""` ; `trivy-secret.yaml` ne sert qu'à l'analyse de secrets, que Raton ne lance pas |
 | osv-scanner, à venir | `osv-scanner.toml` | configuration explicite, sinon retrait de la copie |
 | Opengrep, à venir | `.semgrepignore`, marqueurs `nosemgrep` | marqueurs désactivés par une option ; `.semgrepignore` retiré de la copie si aucune option ne l'écarte |
 
-La liste de Trivy, d'osv-scanner et d'Opengrep sera vérifiée sur chaque outil quand son convertisseur sera écrit.
+La liste de Trivy a été vérifiée sur son code, version 0.76.1 (voir [Trivy : failles connues](#trivy--failles-connues)). Celles d'osv-scanner et d'Opengrep le seront quand leur convertisseur sera écrit.
 
-Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG`.
+Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG` ou `TRIVY_IGNOREFILE`.
 
 Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même.
 
@@ -329,7 +333,9 @@ Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérit�
 | `image` | image d'outillage, nom et digest |
 | `historique` | historique complet ou clone superficiel, nombre de commits |
 | `bases` | fichiers préparés, avec leur empreinte et, pour une base de vulnérabilités, sa date |
-| `controles` | pour chaque contrôle exigé par la fiche : outil et version, statut, rapport, sorties brutes, nombre de constats et résultat de leur vérification ; un motif s'il n'a pas été fait |
+| `registres` | registres admis pour la chaîne d'approvisionnement, quand la fiche exige ce contrôle |
+| `sbom` | SBOM CycloneDX des dépendances, quand Trivy l'a produit |
+| `controles` | pour chaque contrôle exigé par la fiche, une entrée par outil : outil et version, statut, rapport, sorties brutes, nombre de constats et résultat de leur vérification ; un motif s'il n'a pas été fait |
 
 Statuts : `fait` (l'outil a tourné, son rapport est valide), `echec` (l'outil n'a pas tourné jusqu'au bout, ou son rapport est invalide), `non_outille` (la fiche exige le contrôle, aucun outil ne le réalise encore).
 
@@ -348,6 +354,8 @@ historique: { complet: true, commits: 12 }
 bases:
   - { fichier: trivy/db/metadata.json, empreinte: "sha256:8d2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e", date: 2026-12-01T06:12:34Z }
   - { fichier: trivy/db/trivy.db, empreinte: "sha256:1c5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a" }
+registres: [pypi.org, files.pythonhosted.org, registry.npmjs.org, registry.yarnpkg.com, jfrog.example.com]
+sbom: sbom.cdx.json
 controles:
   - controle: secrets
     outil: { nom: betterleaks, version: 1.10.1 }
@@ -356,7 +364,19 @@ controles:
     brut: [brut/betterleaks-arbre.json, brut/betterleaks-historique.json]
     constats: 0
     verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
-  - { controle: chaine_approvisionnement, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
+  - controle: chaine_approvisionnement
+    outil: { nom: trivy, version: 0.76.1 }
+    statut: fait
+    rapport: rapports/chaine_approvisionnement-trivy.yaml
+    brut: [brut/trivy.json]
+    constats: 0
+    verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
+  - controle: chaine_approvisionnement
+    outil: { nom: raton, version: 0.1.0 }
+    statut: fait
+    rapport: rapports/chaine_approvisionnement-raton.yaml
+    constats: 1
+    verification: { verifies: 1, refutes: 0, non_verifiables: 0 }
   - { controle: sast, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: identite_acces, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: palier_kubernetes, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
@@ -547,11 +567,11 @@ Trivy dit si une version est vulnérable. Il ne dit pas si les versions sont fig
 
 | Fichier | Ce que Raton fait |
 |---|---|
-| `trivy.yaml` | Trivy le cherche dans son répertoire courant : Raton le lance depuis un répertoire vide |
+| `trivy.yaml` | Trivy le cherche dans son répertoire courant : Raton le lance depuis un répertoire vide ; `--config ""` désactive en plus le chargement |
 | `.trivyignore`, `.trivyignore.yaml` | idem ; `--ignorefile ""` désactive en plus le chargement |
 | `trivy-secret.yaml` | sans objet : l'analyseur de secrets de Trivy ne tourne pas |
 
-Leur présence à la racine est signalée comme pour Betterleaks : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:trivy`, dans le rapport de Trivy. La liste sera vérifiée sur le code de Trivy 0.76.1 (voir plus haut).
+Leur présence à la racine est signalée comme pour Betterleaks : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:trivy`, dans le rapport de Trivy. La liste a été vérifiée sur le code de Trivy 0.76.1 (voir plus haut).
 
 ### Ce qui est écrit
 
@@ -645,21 +665,24 @@ Le même pipeline pourra copier les bases d'osv-scanner, et le jeu de règles de
 
 [`controles.py`](../plugin/scripts/controles.py) :
 
-- `analyser` est la phase d'analyse du pipeline ;
+- `analyser` est la phase d'analyse du pipeline ; `--registres "hôte …"` remplace la liste des registres admis, des noms d'hôtes en minuscules séparés par des espaces ;
 - `convertir betterleaks` convertit une sortie JSON de Betterleaks 1.x, obtenue sans `--redact`, en rapport ;
+- `convertir trivy --resultat trivy.json` convertit une sortie JSON de `trivy fs` 0.76.1 en rapport ;
 - `suppressions` liste ce que le dépôt demande aux outils d'ignorer ;
 - `inventorier` dresse l'inventaire des bases préparées ;
 - `valider` contrôle un manifeste d'exécution.
+
+[`dependances.py`](../plugin/scripts/dependances.py) applique les règles de Raton de la chaîne d'approvisionnement, et [`convertisseur_trivy.py`](../plugin/scripts/convertisseur_trivy.py) convertit la sortie de Trivy ; `analyser` les appelle.
 
 [`ci/telecharger.py`](../ci/telecharger.py) :
 
 - `verifier` contrôle le manifeste des outils ;
 - appelé avec un nom d'outil, il le télécharge pour la construction de l'image.
 
-Betterleaks n'a pas pu tourner dans la session de développement : on n'y exécute pas de code téléchargé.
+Ni Betterleaks ni Trivy n'ont pu tourner dans la session de développement : on n'y exécute pas de code téléchargé.
 
-- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks.
-- L'orchestration est testée avec un faux Betterleaks, qui note ce qu'il reçoit : arguments, environnement, répertoire, fichiers visibles.
+- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks, et celui de Trivy 0.76.1, vérifié sur son code.
+- L'orchestration est testée avec un faux Betterleaks et un faux Trivy, qui notent ce qu'ils reçoivent : arguments, environnement, répertoire, fichiers visibles.
 
 La première exécution réelle se fera dans le pipeline de l'équipe DevOps ; ses écarts avec ces sorties construites seront corrigés dans le convertisseur.
 
