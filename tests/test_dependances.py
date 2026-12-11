@@ -15,14 +15,19 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 
+import dependances_npm  # noqa: E402
 import dependances_python  # noqa: E402
 from dependances_modele import ErreurLecture, Inventaire, hors_du_depot, masquer_identifiants_url  # noqa: E402
 
 
-def lire(fichier, texte):
-    inv = Inventaire()
-    dependances_python.lire(fichier, textwrap.dedent(texte).lstrip("\n"), inv)
+def lire(fichier, texte, inv=None, lecteur=dependances_python):
+    inv = Inventaire() if inv is None else inv
+    lecteur.lire(fichier, textwrap.dedent(texte).lstrip("\n"), inv)
     return inv
+
+
+def lire_npm(fichier, texte, inv=None):
+    return lire(fichier, texte, inv, dependances_npm)
 
 
 def declaration(inv, paquet):
@@ -475,6 +480,433 @@ class TestLecturePython(unittest.TestCase):
             lire("pyproject.toml", "[project")
         with self.assertRaises(ErreurLecture):
             lire("uv.lock", "[[package]\n")
+
+
+class TestLectureNpm(unittest.TestCase):
+    def test_reconnait(self):
+        for nom in ("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                    ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "pnpm-workspace.yaml"):
+            self.assertTrue(dependances_npm.reconnait(nom), nom)
+        for nom in ("requirements.txt", "tsconfig.json", "package.json5"):
+            self.assertFalse(dependances_npm.reconnait(nom), nom)
+
+    def test_package_json(self):
+        inv = lire_npm("package.json", """
+            {
+              "name": "planning",
+              "scripts": {
+                "build": "next build",
+                "preinstall": "node a.js",
+                "install": "node b.js",
+                "postinstall": "node scripts/polices.mjs",
+                "prepare": "husky"
+              },
+              "workspaces": ["packages/*"],
+              "dependencies": {
+                "next": "14.2.24",
+                "react": "^18.3.1",
+                "outil": "github:o/outil#abc",
+                "autre": "git+https://github.com/o/autre.git",
+                "archive": "https://h.example/x.tgz",
+                "local": "file:../x",
+                "alias": "npm:autre@1.0.0",
+                "court": "o/court#v1"
+              },
+              "devDependencies": { "typescript": "5.6.3" },
+              "optionalDependencies": { "fsevents": "^2.3.3" },
+              "peerDependencies": { "react-dom": "^18.3.1" }
+            }
+            """)
+        manifeste = inv.manifestes[0]
+        self.assertEqual((manifeste.ecosysteme, manifeste.fichier), ("npm", "package.json"))
+        self.assertTrue(manifeste.espace_de_travail)
+        self.assertEqual([(s.ligne, s.extrait) for s in manifeste.scripts],
+                         [(5, '"preinstall": "node a.js",'), (6, '"install": "node b.js",'),
+                          (7, '"postinstall": "node scripts/polices.mjs",'), (8, '"prepare": "husky"')])
+        self.assertEqual(sorted(d.paquet for d in manifeste.declarations),
+                         ["alias", "archive", "autre", "court", "fsevents", "local", "next", "outil", "react",
+                          "react-dom", "typescript"])
+        self.assertTrue(declaration(inv, "next").exacte)
+        self.assertEqual(declaration(inv, "next").ligne.ligne, 12)
+        self.assertFalse(declaration(inv, "react").exacte)
+        self.assertEqual(declaration(inv, "typescript").ligne.ligne, 21)
+        for nom in ("outil", "autre", "archive", "local", "court"):
+            self.assertEqual(declaration(inv, nom).source, declaration(inv, nom).spec, nom)
+        self.assertIsNone(declaration(inv, "alias").source)
+        self.assertIsNone(declaration(inv, "next").source)
+
+    def test_package_json_versions_exactes(self):
+        inv = lire_npm("package.json", '{"dependencies": {"a": "=1.2.3", "b": "v1.2.3", "c": "1.2.3-rc.1",'
+                                       ' "d": "1.2", "e": "latest", "f": "*", "g": "1.2.x"}}')
+        self.assertEqual({d.paquet: d.exacte for d in inv.manifestes[0].declarations},
+                         {"a": True, "b": True, "c": True, "d": False, "e": False, "f": False, "g": False})
+
+    def test_pnpmfile_et_espace_pnpm(self):
+        inv = Inventaire()
+        dependances_npm.lire(".pnpmfile.cjs", "\n// crochets de pnpm\nmodule.exports = { hooks: {} }\n", inv)
+        lire_npm("package.json", '{"dependencies": {"a": "1.0.0"}}', inv)
+        lire_npm("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n", inv)
+        lire_npm("web/.pnpmfile.cjs", "module.exports = {}\n", inv)
+        self.assertEqual([m.fichier for m in inv.manifestes], ["package.json", "web/package.json"])
+        racine, web = inv.manifestes
+        self.assertEqual([(s.fichier, s.ligne, s.extrait) for s in racine.scripts],
+                         [(".pnpmfile.cjs", 2, "// crochets de pnpm")])
+        self.assertEqual([d.paquet for d in racine.declarations], ["a"])
+        self.assertTrue(racine.espace_de_travail)
+        self.assertEqual(web.declarations, [])
+        self.assertFalse(web.espace_de_travail)
+        self.assertEqual([s.fichier for s in web.scripts], ["web/.pnpmfile.cjs"])
+
+    def test_pnpm_workspace_sans_paquets_n_est_pas_un_espace(self):
+        inv = lire_npm("pnpm-workspace.yaml", "onlyBuiltDependencies:\n  - esbuild\n")
+        self.assertTrue(all(not m.espace_de_travail for m in inv.manifestes))
+
+    def test_pnpmfile_vide_rien(self):
+        inv = lire_npm(".pnpmfile.cjs", "\n  \n")
+        self.assertEqual(inv.manifestes, [])
+
+    def test_yarnpath_est_du_code_lance_a_l_installation(self):
+        inv = lire_npm(".yarnrc.yml", 'yarnPath: .yarn/releases/yarn-4.5.0.cjs\nplugins:\n  - path: .yarn/plugins/p.cjs\n')
+        self.assertEqual([m.fichier for m in inv.manifestes], ["package.json"])
+        self.assertEqual([(s.fichier, s.ligne) for s in inv.manifestes[0].scripts],
+                         [(".yarnrc.yml", 1), (".yarnrc.yml", 3)])
+        inv = lire_npm(".yarnrc", 'yarn-path ".yarn/releases/yarn-1.22.22.cjs"\n')
+        self.assertEqual([(s.fichier, s.ligne) for s in inv.manifestes[0].scripts], [(".yarnrc", 1)])
+
+    def test_package_lock_v3(self):
+        inv = lire_npm("package-lock.json", """
+            {
+              "name": "planning",
+              "lockfileVersion": 3,
+              "requires": true,
+              "packages": {
+                "": {
+                  "name": "planning",
+                  "workspaces": ["packages/*"],
+                  "dependencies": { "next": "14.2.24", "outil": "github:o/outil#abc" },
+                  "devDependencies": { "typescript": "5.6.3" }
+                },
+                "packages/web": {
+                  "dependencies": { "react": "^18.3.1" }
+                },
+                "node_modules/next": {
+                  "version": "14.2.24",
+                  "resolved": "https://registry.npmjs.org/next/-/next-14.2.24.tgz",
+                  "integrity": "sha512-x",
+                  "hasInstallScript": true
+                },
+                "node_modules/@next/env": {
+                  "version": "14.2.24",
+                  "resolved": "https://registry.npmjs.org/@next/env/-/env-14.2.24.tgz"
+                },
+                "node_modules/next/node_modules/postcss": {
+                  "version": "8.4.31"
+                },
+                "node_modules/outil": {
+                  "version": "1.0.0",
+                  "resolved": "git+ssh://git@github.com/o/outil.git#abcdef"
+                },
+                "node_modules/web": {
+                  "resolved": "packages/web",
+                  "link": true
+                }
+              }
+            }
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual((verrou.ecosysteme, verrou.fichier), ("npm", "package-lock.json"))
+        self.assertEqual(verrou.recopie, {
+            "package.json": {"next": {"14.2.24"}, "outil": {"github:o/outil#abc"}, "typescript": {"5.6.3"}},
+            "packages/web/package.json": {"react": {"^18.3.1"}},
+        })
+        next_ = paquet(inv, "next")
+        self.assertEqual((next_.version, next_.ligne.ligne), ("14.2.24", 15))
+        self.assertEqual(next_.ligne.extrait, '"node_modules/next": {')
+        self.assertEqual(next_.source, "https://registry.npmjs.org/next/-/next-14.2.24.tgz")
+        self.assertTrue(next_.script_installation)
+        self.assertFalse(paquet(inv, "@next/env").script_installation)
+        self.assertEqual(paquet(inv, "postcss").version, "8.4.31")
+        self.assertIsNone(paquet(inv, "postcss").source)
+        self.assertEqual(paquet(inv, "outil").source, "git+ssh://***@github.com/o/outil.git#abcdef")
+        self.assertEqual(paquet(inv, "web").source, "packages/web")
+        self.assertEqual(inv.manifestes, [])
+
+    def test_package_lock_v1(self):
+        inv = lire_npm("npm-shrinkwrap.json", """
+            {
+              "lockfileVersion": 1,
+              "dependencies": {
+                "next": {
+                  "version": "14.2.24",
+                  "resolved": "https://registry.npmjs.org/next/-/next-14.2.24.tgz",
+                  "dependencies": {
+                    "postcss": { "version": "8.4.31", "resolved": "https://registry.npmjs.org/postcss/-/postcss-8.4.31.tgz" }
+                  }
+                },
+                "outil": { "version": "git+ssh://git@github.com/o/outil.git#abc", "from": "outil@github:o/outil" }
+              }
+            }
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual(verrou.recopie, {})
+        self.assertEqual(sorted((p.paquet, p.version) for p in verrou.paquets),
+                         [("next", "14.2.24"), ("outil", "git+ssh://***@github.com/o/outil.git#abc"),
+                          ("postcss", "8.4.31")])
+        self.assertEqual(paquet(inv, "postcss").ligne.ligne, 8)
+        self.assertEqual(paquet(inv, "outil").source, "git+ssh://***@github.com/o/outil.git#abc")
+
+    def test_pnpm_lock(self):
+        inv = lire_npm("pnpm-lock.yaml", """
+            lockfileVersion: '9.0'
+
+            importers:
+
+              .:
+                dependencies:
+                  next:
+                    specifier: 14.2.24
+                    version: 14.2.24(react@18.3.1)
+                  outil:
+                    specifier: github:o/outil#abc
+                    version: https://codeload.github.com/o/outil/tar.gz/abc
+
+              packages/web:
+                dependencies:
+                  react:
+                    specifier: ^18.3.1
+                    version: 18.3.1
+
+            packages:
+
+              next@14.2.24:
+                resolution: {integrity: sha512-x}
+                engines: {node: '>=18.17.0'}
+
+              '@next/env@14.2.24':
+                resolution: {integrity: sha512-e}
+
+              outil@https://codeload.github.com/o/outil/tar.gz/abc:
+                resolution: {tarball: https://codeload.github.com/o/outil/tar.gz/abc}
+                version: 1.0.0
+
+              react@18.3.1:
+                resolution: {integrity: sha512-y}
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual(verrou.recopie, {
+            "package.json": {"next": {"14.2.24"}, "outil": {"github:o/outil#abc"}},
+            "packages/web/package.json": {"react": {"^18.3.1"}},
+        })
+        self.assertEqual((paquet(inv, "next").version, paquet(inv, "next").ligne.ligne), ("14.2.24", 22))
+        self.assertIsNone(paquet(inv, "next").source)
+        self.assertEqual(paquet(inv, "@next/env").version, "14.2.24")
+        self.assertEqual(paquet(inv, "outil").source, "https://codeload.github.com/o/outil/tar.gz/abc")
+        self.assertEqual(paquet(inv, "outil").version, "1.0.0")
+
+    def test_pnpm_lock_v6(self):
+        inv = lire_npm("pnpm-lock.yaml", """
+            lockfileVersion: '6.0'
+
+            dependencies:
+              esbuild:
+                specifier: 0.21.5
+                version: 0.21.5
+              outil:
+                specifier: github:o/outil#abc
+                version: github.com/o/outil/abc
+
+            packages:
+
+              /esbuild@0.21.5:
+                resolution: {integrity: sha512-z}
+                requiresBuild: true
+                dev: false
+
+              /@esbuild/linux-x64@0.21.5:
+                resolution: {integrity: sha512-w}
+                dev: false
+
+              github.com/o/outil/abc:
+                resolution: {commit: abc, repo: https://github.com/o/outil.git, type: git}
+                name: outil
+                version: 1.0.0
+                dev: false
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual(verrou.recopie, {"package.json": {"esbuild": {"0.21.5"}, "outil": {"github:o/outil#abc"}}})
+        esbuild = paquet(inv, "esbuild")
+        self.assertEqual((esbuild.version, esbuild.ligne.ligne), ("0.21.5", 13))
+        self.assertTrue(esbuild.script_installation)
+        self.assertEqual(paquet(inv, "@esbuild/linux-x64").version, "0.21.5")
+        self.assertEqual(paquet(inv, "outil").source, "git+https://github.com/o/outil.git#abc")
+
+    def test_cles_pnpm_de_toutes_les_versions(self):
+        for cle, attendu in [
+            ("/next/14.2.3", ("next", "14.2.3")),
+            ("/next/14.2.3_react@18.2.0", ("next", "14.2.3")),
+            ("/@babel/core/7.0.0", ("@babel/core", "7.0.0")),
+            ("/next@14.2.3", ("next", "14.2.3")),
+            ("/@next/env@14.2.3", ("@next/env", "14.2.3")),
+            ("next@14.2.3(react@18.3.1)", ("next", "14.2.3")),
+            ("o@https://h.example/o.tgz", ("o", "https://h.example/o.tgz")),
+        ]:
+            self.assertEqual(dependances_npm._nom_version_pnpm(cle), attendu, cle)
+
+    def test_yarn_lock_v1(self):
+        inv = lire_npm("yarn.lock", """
+            # THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.
+            # yarn lockfile v1
+
+
+            "@next/env@14.2.24":
+              version "14.2.24"
+              resolved "https://registry.yarnpkg.com/@next/env/-/env-14.2.24.tgz#abc"
+              integrity sha512-x
+
+            "next@^14.2.0", next@14.2.24:
+              version "14.2.24"
+              resolved "https://registry.yarnpkg.com/next/-/next-14.2.24.tgz#def"
+              integrity sha512-y
+              dependencies:
+                "@next/env" "14.2.24"
+
+            outil@github:o/outil#abc:
+              version "1.0.0"
+              resolved "https://codeload.github.com/o/outil/tar.gz/abc"
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual(verrou.recopie["*"]["next"], {"^14.2.0", "14.2.24"})
+        self.assertEqual(verrou.recopie["*"]["@next/env"], {"14.2.24"})
+        self.assertEqual(verrou.recopie["*"]["outil"], {"github:o/outil#abc"})
+        next_ = paquet(inv, "next")
+        self.assertEqual((next_.version, next_.ligne.ligne), ("14.2.24", 10))
+        self.assertEqual(next_.source, "https://registry.yarnpkg.com/next/-/next-14.2.24.tgz#def")
+        self.assertEqual(paquet(inv, "@next/env").ligne.ligne, 5)
+        self.assertEqual(paquet(inv, "outil").source, "https://codeload.github.com/o/outil/tar.gz/abc")
+
+    def test_yarn_lock_berry(self):
+        inv = lire_npm("yarn.lock", """
+            # This file is generated by running "yarn install" inside your project.
+
+            __metadata:
+              version: 8
+              cacheKey: 10c0
+
+            "next@npm:14.2.24, next@npm:^14.2.0":
+              version: 14.2.24
+              resolution: "next@npm:14.2.24"
+              checksum: 10c0/abc
+              languageName: node
+              linkType: hard
+
+            "outil@https://github.com/o/outil.git#commit=abc":
+              version: 1.0.0
+              resolution: "outil@https://github.com/o/outil.git#commit=abc"
+              languageName: node
+              linkType: hard
+
+            "planning@workspace:.":
+              version: 0.0.0-use.local
+              resolution: "planning@workspace:."
+              languageName: unknown
+              linkType: soft
+            """)
+        verrou = inv.verrous[0]
+        self.assertEqual(verrou.recopie["*"]["next"], {"14.2.24", "^14.2.0"})
+        next_ = paquet(inv, "next")
+        self.assertEqual((next_.version, next_.ligne.ligne), ("14.2.24", 7))
+        self.assertIsNone(next_.source)
+        self.assertEqual(paquet(inv, "outil").source, "https://github.com/o/outil.git#commit=abc")
+        self.assertIsNone(paquet(inv, "planning").source)
+
+    def test_npmrc_et_yarnrc(self):
+        inv = lire_npm(".npmrc", """
+            ; configuration
+            registry=https://u:jeton@npm.interne.example/
+            @entreprise:registry = "https://npm.entreprise.example/"
+            //npm.interne.example/:_authToken=secret-npm
+            """)
+        self.assertEqual([(r.hote, r.ligne.ligne) for r in inv.registres],
+                         [("npm.interne.example", 2), ("npm.entreprise.example", 3)])
+        inv = lire_npm(".yarnrc", """
+            registry "https://registry.yarnpkg.com"
+            "@entreprise:registry" "https://npm.entreprise.example/"
+            """, inv)
+        inv = lire_npm(".yarnrc.yml", """
+            npmRegistryServer: "https://npm.interne.example"
+            npmScopes:
+              entreprise:
+                npmRegistryServer: "https://u:p@npm.entreprise.example"
+                npmAuthToken: "secret-yarn"
+            """, inv)
+        self.assertEqual([(r.ligne.fichier, r.hote, r.ligne.ligne) for r in inv.registres], [
+            (".npmrc", "npm.interne.example", 2), (".npmrc", "npm.entreprise.example", 3),
+            (".yarnrc", "registry.yarnpkg.com", 1), (".yarnrc", "npm.entreprise.example", 2),
+            (".yarnrc.yml", "npm.interne.example", 1), (".yarnrc.yml", "npm.entreprise.example", 4),
+        ])
+        texte = repr(inv)
+        for secret in ("jeton", "secret-npm", "secret-yarn", "u:p@"):
+            self.assertNotIn(secret, texte)
+
+    def test_identifiants_masques_dans_les_lockfiles(self):
+        inv = lire_npm("package-lock.json", """
+            {"lockfileVersion": 3, "packages": {
+              "": {"dependencies": {"o": "git+https://u:jeton-a@git.example/o.git"}},
+              "node_modules/o": {"version": "1.0.0", "resolved": "git+https://u:jeton-b@git.example/o.git#abc"}}}
+            """)
+        lire_npm("pnpm-lock.yaml", """
+            lockfileVersion: '9.0'
+            importers:
+              .:
+                dependencies:
+                  o:
+                    specifier: https://u:jeton-c@h.example/o.tgz
+                    version: https://u:jeton-c@h.example/o.tgz
+            packages:
+              o@https://u:jeton-d@h.example/o.tgz:
+                resolution: {tarball: 'https://u:jeton-d@h.example/o.tgz'}
+            """, inv)
+        lire_npm("yarn.lock", 'o@https://u:jeton-e@h.example/o.tgz:\n  version "1.0.0"\n'
+                              '  resolved "https://u:jeton-e@h.example/o.tgz"\n', inv)
+        self.assertNotIn("jeton", repr(inv))
+
+    def test_json_invalide(self):
+        with self.assertRaises(ErreurLecture):
+            lire_npm("package-lock.json", "{")
+        with self.assertRaises(ErreurLecture):
+            lire_npm("package.json", "[]")
+
+    def test_erreur_ne_laisse_rien_dans_l_inventaire(self):
+        inv = lire_npm(".pnpmfile.cjs", "module.exports = {}\n")
+        with self.assertRaises(ErreurLecture):
+            lire_npm("package.json", '{"dependencies": {"a": 3}}', inv)
+        self.assertEqual([d for m in inv.manifestes for d in m.declarations], [])
+
+    def test_contenus_inattendus_ne_levent_qu_erreur_lecture(self):
+        cas = [
+            ("package.json", '{"dependencies": []}'),
+            ("package.json", '{"scripts": {"postinstall": 3}}'),
+            ("package.json", "[" * 100000 + "]" * 100000),
+            ("package-lock.json", '{"lockfileVersion": 3, "packages": {"node_modules/a": 3}}'),
+            ("package-lock.json", '{"lockfileVersion": 3, "packages": []}'),
+            ("package-lock.json", '{"dependencies": {"a": {"dependencies": 3}}}'),
+            ("pnpm-lock.yaml", "- a\n"),
+            ("pnpm-lock.yaml", "packages:\n  a@1: 3\n"),
+            ("pnpm-lock.yaml", "importers:\n  .: 3\n"),
+            ("pnpm-lock.yaml", "a: [\n"),
+            ("yarn.lock", "__metadata:\n  version: 8\n\nx: 3\n"),
+            ("yarn.lock", "__metadata:\n  version: 8\n[\n"),
+            ("yarn.lock", "pas d'arobase:\n  version 1\n"),
+            (".yarnrc.yml", "npmScopes: 3\n"),
+            (".yarnrc.yml", "- a\n"),
+            ("pnpm-workspace.yaml", "packages: 3\n"),
+        ]
+        for fichier, texte in cas:
+            with self.subTest(fichier=fichier, texte=texte[:40]):
+                try:
+                    lire_npm(fichier, texte)
+                except ErreurLecture:
+                    pass
 
 
 if __name__ == "__main__":
