@@ -22,12 +22,13 @@ n'affiche jamais le contenu des fichiers du dépôt.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
 from pathlib import Path
 
-from raton_formats import ErreurFormat, charger, doublons, erreurs_schema
+from raton_formats import ErreurFormat, charger, conforme, doublons, erreurs_schema
 
 FORMATS = ("raton/rapport/v0", "raton/attendu/v0")
 MASQUE = "***"
@@ -35,7 +36,7 @@ EXTRAIT_MIN = 5  # caractères significatifs : en deçà, un extrait se retrouve
 PLAGE_MAX = 200  # lignes
 MASQUES_MAX = 10  # borne aussi le coût de la recherche
 TOLERANCE_LIGNES = 3  # pour apparier deux preuves de code
-TAILLE_FICHIER_MAX = 5_000_000
+TAILLE_FICHIER_MAX = 20_000_000  # comme les lecteurs de dépendances : un lockfile peut être gros
 
 
 # --- Validation --------------------------------------------------------------
@@ -67,6 +68,30 @@ def coherence(doc):
     if doc["format"] == "raton/rapport/v0" and not doc["perimetre"]["non_verifie"]:
         avert.append("périmètre : rien n'est déclaré non vérifié ; aucun contrôle ne couvre tout")
     return erreurs, avert
+
+
+PREUVE = "urn:raton:schema:constat:v0#/$defs/preuve"
+CONSTAT = "urn:raton:schema:constat:v0"
+LIEUX_FACULTATIFS = ("emplacement", "fichier", "ligne")
+
+
+def preuve_au_format(preuve):
+    """La preuve telle quelle si elle suit le schéma ; sinon, pour une preuve de dépendance
+    ou d'absence, la même sans son emplacement (facultatif) s'il est seul en cause ; None
+    sinon. Un outil la construit avec des valeurs du dépôt (nom de paquet, chemin), que
+    l'auteur choisit : une seule hors du format ne doit pas invalider tout le rapport."""
+    if conforme(PREUVE, preuve):
+        return preuve
+    if isinstance(preuve, dict) and preuve.get("type") in ("dependance", "absence"):
+        allegee = {k: v for k, v in preuve.items() if k not in LIEUX_FACULTATIFS}
+        if conforme(PREUVE, allegee):
+            return allegee
+    return None
+
+
+def constat_au_format(constat) -> bool:
+    """Le constat suit-il le schéma ? L'identifiant est fourni s'il manque encore."""
+    return conforme(CONSTAT, {"id": "X01", **constat})
 
 
 def valider_document(doc):
@@ -107,8 +132,20 @@ def _fichier_du_depot(depot: Path, relatif: str):
     return chemin, None
 
 
+@functools.lru_cache(maxsize=4)
+def _lignes_lues(chemin: str, taille: int, date: int):
+    return tuple(Path(chemin).read_text(encoding="utf-8", errors="replace").splitlines())
+
+
 def _lignes(chemin):
-    return chemin.read_text(encoding="utf-8", errors="replace").splitlines()
+    """Lignes du fichier, lues une fois par vérification même si cent preuves le citent."""
+    st = chemin.stat()
+    return list(_lignes_lues(str(chemin), st.st_size, st.st_mtime_ns))
+
+
+@functools.lru_cache(maxsize=4)
+def _texte_normalise(chemin: str, taille: int, date: int):
+    return _nom_paquet("\n".join(_lignes_lues(chemin, taille, date)))
 
 
 def _verifier_code(depot, p):
@@ -161,13 +198,14 @@ def _verifier_dependance(depot, p):
     if err:
         return False, err
     if "ligne" not in p:
-        texte = "\n".join(_lignes(chemin))
+        st = chemin.stat()
+        texte = _texte_normalise(str(chemin), st.st_size, st.st_mtime_ns)
     else:
         lignes = _lignes(chemin)
         if p["ligne"] > len(lignes):
             return False, f"le fichier n'a que {len(lignes)} lignes"
-        texte = lignes[p["ligne"] - 1]
-    if _nom_paquet(p["paquet"]) not in _nom_paquet(texte):
+        texte = _nom_paquet(lignes[p["ligne"] - 1])
+    if _nom_paquet(p["paquet"]) not in texte:
         return False, "paquet absent de l'emplacement cité"
     return True, None
 

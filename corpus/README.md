@@ -49,3 +49,4 @@ python3 plugin/scripts/constats.py comparer corpus/<cas>/attendu.yaml <rapport>�
 |---|---|
 | [notes-de-frais](notes-de-frais/) | SDK de remontée d'erreurs ajouté par l'IA, absent du dossier, qui envoie données et identité des utilisateurs à un service externe |
 | [reservation-salles](reservation-salles/) | Secrets : jeton GitLab commité puis retiré du code sans être changé, mot de passe de la base en valeur par défaut, marqueur qui fait taire la détection de secrets de la CI |
+| [planning-conges](planning-conges/) | Chaîne d'approvisionnement : Next.js à une version qui laisse contourner le middleware chargé de l'autorisation, composant pris dans le dépôt GitHub d'un compte inconnu, script qui télécharge des polices à l'installation |

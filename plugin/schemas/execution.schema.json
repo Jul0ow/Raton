@@ -55,6 +55,21 @@
         }
       }
     },
+    "registres": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "description": "Registres admis pour la chaîne d'approvisionnement : noms d'hôtes en minuscules, sans schéma ni port. Présent quand la fiche exige ce contrôle.",
+      "items": {
+        "type": "string",
+        "maxLength": 253,
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+      }
+    },
+    "sbom": {
+      "$ref": "urn:raton:schema:constat:v0#/$defs/chemin",
+      "description": "SBOM CycloneDX des dépendances, produit par Trivy, relatif au répertoire de sortie ; valeurs secrètes masquées."
+    },
     "controles": {
       "type": "array",
       "items": {

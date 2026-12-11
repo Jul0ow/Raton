@@ -128,7 +128,7 @@ Un constat corrigé rend ses points à la version suivante. Un même problème t
 
 Les deux constats hauts vident l'axe « Conforme à l'intention » : 80 points sur 100, ce qui vaudrait B, mais le plafond ramène la note à C. Le constat `info` ne coûte rien. Retirer le SDK Sentry, ou le déclarer en connaissance de cause, rend les 20 points et lève le plafond.
 
-Si tous les contrôles avaient tourné et trouvé tout le [corrigé du cas](../../corpus/notes-de-frais/attendu.yaml), la note serait de 75, donc C : trois constats hauts sur l'intention, le même SDK vu par la revue informée, le juge et l'analyse dynamique ne comptant qu'une fois, et un constat moyen sur le dossier, la partie technique qui omet le SDK. Les mêmes corrections la feraient passer à A.
+Si tous les contrôles avaient tourné et trouvé tout le [corrigé du cas](../../corpus/notes-de-frais/attendu.yaml), la note serait de 65, donc C : trois constats hauts sur l'intention, le même SDK vu par la revue informée, le juge et l'analyse dynamique ne comptant qu'une fois, un constat moyen sur le dossier, la partie technique qui omet le SDK, et un constat haut sur les dépendances, l'absence de lockfile. Les mêmes corrections, plus un lockfile, la feraient passer à A.
 
 ## Ce que la note n'est pas
 

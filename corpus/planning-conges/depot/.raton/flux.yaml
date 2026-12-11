@@ -1,0 +1,27 @@
+format: raton/flux/v0
+application: planning-conges
+commit: 5619737ea644f02affe77c7fc47e1be3b7ee9cfa
+
+flux:
+  - id: R01
+    de: { plateforme: entree_interne }
+    vers: { composant: C01 }
+    port: 4180
+    protocole: http
+    motif: accès des salariés et des gestionnaires, par oauth2-proxy
+
+  - id: R02
+    de: { composant: C01 }
+    vers: { plateforme: sso }
+    port: 443
+    protocole: https
+    motif: authentification des utilisateurs par oauth2-proxy (OIDC)
+
+  - id: R03
+    de: { composant: C01 }
+    vers: { service: T01, hote: sirh.example.com, variable: SIRH_URL }
+    port: 443
+    protocole: https
+    motif: demandes de congés et décisions
+    echanges: [E01]
+    interconnexions: [I01]

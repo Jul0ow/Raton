@@ -1,0 +1,66 @@
+format: raton/qualification/v0
+
+application:
+  code: planning-conges
+  nom: Planning des congés
+  objet: >
+    Les salariés demandent leurs congés et suivent leur décision ; les
+    gestionnaires des ressources humaines valident ou refusent les demandes.
+  porteur: { nom: Sophie Bernard, entite: Ressources humaines }
+  depot: https://git.example.com/rh/planning-conges
+
+exposition: interne
+
+utilisateurs:
+  populations: [interne]
+  effectif: 1800
+
+interconnexions:
+  - id: I01
+    systeme: SIRH de l'entreprise
+    usage: lire et écrire les demandes de congés et leurs décisions
+    zone: interne
+    nature: api
+    acces: ecriture
+    sensible: oui
+
+donnees_personnelles:
+  niveau: oui
+  personnes: [salariés]
+  volume: 1800
+
+dicp:
+  disponibilite:
+    niveau: 2
+    motif: sans l'application, les congés se demandent par courriel aux ressources humaines pendant quelques jours
+  integrite:
+    niveau: 3
+    motif: une décision de congé fausse se répercute sur la paie et sur la présence des équipes
+  confidentialite:
+    niveau: 2
+    motif: les dates de congés d'un salarié sont réservées à lui-même et aux ressources humaines
+  preuve:
+    niveau: 2
+    motif: savoir qui a validé une demande sert à régler un désaccord, sans contrôle externe
+
+exigences:
+  palier: 3
+  controles:
+    - dat
+    - matrice_flux
+    - exploitation
+    - palier_kubernetes
+    - chaine_approvisionnement
+    - secrets
+    - identite_acces
+    - sast
+    - revue_informee
+    - juge
+    - revue_aveugle
+    - analyse_dynamique
+
+validation:
+  version: 1
+  renseigne_par: { nom: Sophie Bernard, entite: Ressources humaines }
+  valide_par: { nom: Paul Lefèvre, entite: DevOps }
+  date: 2026-12-01

@@ -23,6 +23,7 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -32,6 +33,7 @@ sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 
 import constats  # noqa: E402
 import controles  # noqa: E402
+import dependances  # noqa: E402
 import raton_formats  # noqa: E402
 
 FICHE = RACINE / "corpus" / "notes-de-frais" / "qualification.yaml"
@@ -484,34 +486,114 @@ with open(rapport, "w") as f:
 '''
 
 
-class TestAnalyser(DepotTemporaire):
+# Faux Trivy : note ce qu'il reçoit, écrit pour « fs » la sortie donnée par sa configuration,
+# les Target préfixés par le dossier analysé, et pour « convert » un SBOM CycloneDX minimal.
+FAUX_TRIVY = r'''#!/usr/bin/env python3
+import json, os, sys
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args and args[0] == "version":
+    print("Version: 0.76.1")
+    sys.exit(0)
+commande = args[0]
+appel = {"commande": commande, "args": args, "cwd": os.getcwd(), "cwd_vide": not os.listdir(os.getcwd()),
+         "env": sorted(os.environ)}
+if commande == "fs":
+    cible = args[1]
+    appel["cible"] = cible
+    appel["racine"] = sorted(os.listdir(cible))
+    appel["dossiers"] = sorted({d for _, reps, _ in os.walk(cible) for d in reps})
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps(appel) + "\n")
+if CONFIG["echec"] == commande:
+    print("FATAL échec de " + commande, file=sys.stderr)
+    sys.exit(1)
+sortie = args[args.index("--output") + 1]
+if commande == "fs":
+    resultat = CONFIG["sortie"]
+    for r in resultat.get("Results", []):
+        r["Target"] = cible.rstrip("/") + "/" + r["Target"]
+else:
+    json.load(open(args[-1]))  # la sortie de « trivy fs »
+    resultat = CONFIG["sbom"]
+with open(sortie, "w") as f:
+    json.dump(resultat, f)
+'''
+
+DEPOT_GIT_AUTHENTIFIE = f"https://ci:{MOT_DE_PASSE}@jfrog.example.com/notes.git"
+SORTIE_TRIVY_VIDE = {"SchemaVersion": 2, "Trivy": {"Version": "0.76.1"}, "ArtifactName": "/copie",
+                     "ArtifactType": "filesystem", "Metadata": {"RepoURL": DEPOT_GIT_AUTHENTIFIE}}
+SBOM = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [
+    {"type": "library", "name": "jinja2", "version": "3.1.2", "purl": "pkg:pypi/jinja2@3.1.2",
+     "externalReferences": [{"type": "distribution", "url": f"https://ci:{MOT_DE_PASSE}@jfrog.example.com/simple/jinja2/"}]}]}
+
+
+def sortie_trivy_jinja():
+    """jinja2 3.1.2, épinglé à la ligne 2 de requirements.txt : une faille MEDIUM."""
+    return {**SORTIE_TRIVY_VIDE, "Results": [{
+        "Target": "requirements.txt", "Class": "lang-pkgs", "Type": "pip",
+        "Packages": [{"ID": "jinja2@3.1.2", "Name": "jinja2", "Version": "3.1.2",
+                      "Identifier": {"PURL": "pkg:pypi/jinja2@3.1.2"}, "Locations": [{"StartLine": 2, "EndLine": 2}]}],
+        "Vulnerabilities": [{"VulnerabilityID": "CVE-2024-22195", "PkgID": "jinja2@3.1.2", "PkgName": "jinja2",
+                             "InstalledVersion": "3.1.2", "FixedVersion": "3.1.3", "Status": "fixed", "Severity": "MEDIUM",
+                             "Title": "jinja2: HTML attribute injection when passing user input as keys to xmlattr filter",
+                             "CweIDs": ["CWE-79"]}],
+    }]}
+
+
+class AnalyseTemporaire(DepotTemporaire):
+    """Dépôt, faux outils sur le PATH, bases préparées, environnement du job avec un jeton."""
+
     def setUp(self):
         super().setUp()
         self.bin = self.rep / "bin"
         self.bin.mkdir()
         self.journal = self.rep / "journal.jsonl"
+        self.journal_trivy = self.rep / "journal-trivy.jsonl"
         self.sortie = self.rep / "revue"
+        self.bases = self.rep / "bases"
+        db = self.bases / "trivy" / "db"
+        db.mkdir(parents=True)
+        (db / "trivy.db").write_bytes(b"base")
+        (db / "metadata.json").write_text('{"Version": 2, "UpdatedAt": "2026-11-13T06:12:34.5Z"}')
         self._env = dict(os.environ)
         os.environ["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
         os.environ["CI_JOB_TOKEN"] = "jeton-du-job-a-ne-pas-transmettre"
+        os.environ["TRIVY_IGNOREFILE"] = ".trivyignore"
 
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self._env)
         super().tearDown()
 
-    def installer_faux(self, echec=False):
+    def installer_faux(self, echec=False, trivy=True, sortie_trivy=None, echec_trivy=None):
         exe = self.bin / "betterleaks"
         exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        if trivy:
+            config = self.rep / "faux-trivy.json"
+            config.write_text(json.dumps({"journal": str(self.journal_trivy), "echec": echec_trivy,
+                                          "sortie": sortie_trivy or SORTIE_TRIVY_VIDE, "sbom": SBOM}))
+            exe = self.bin / "trivy"
+            exe.write_text(FAUX_TRIVY.replace("@CONFIG@", repr(str(config))))
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def appels(self):
         return [json.loads(l) for l in self.journal.read_text().splitlines()]
 
+    def appels_trivy(self):
+        return [json.loads(l) for l in self.journal_trivy.read_text().splitlines()]
+
     def analyser(self, **kw):
+        kw.setdefault("bases", self.bases)
         return controles.analyser(self.depot, self.second, FICHE, self.sortie, **kw)
 
+    def entree(self, m, controle, outil):
+        return next(c for c in m["controles"] if c["controle"] == controle and c.get("outil", {}).get("nom") == outil)
+
+
+class TestAnalyser(AnalyseTemporaire):
     def test_bout_en_bout(self):
         self.installer_faux()
         m = self.analyser(image="jfrog.example.com/raton/outillage@sha256:" + "0" * 64)
@@ -524,9 +606,10 @@ class TestAnalyser(DepotTemporaire):
         self.assertEqual(secrets["constats"], 7)
         self.assertEqual(m["historique"], {"complet": True, "commits": 2})
         self.assertEqual(
-            [(c["controle"], c["statut"]) for c in m["controles"][1:]],
-            [("chaine_approvisionnement", "non_outille"), ("sast", "non_outille"),
-             ("identite_acces", "non_outille"), ("palier_kubernetes", "non_outille")],
+            [(c["controle"], c.get("outil", {}).get("nom"), c["statut"]) for c in m["controles"][1:]],
+            [("chaine_approvisionnement", "trivy", "fait"), ("chaine_approvisionnement", "raton", "fait"),
+             ("sast", None, "non_outille"), ("identite_acces", None, "non_outille"),
+             ("palier_kubernetes", None, "non_outille")],
         )
         self.assertEqual(m["fiche"]["palier"], 3)
         rapport = raton_formats.charger(self.sortie / secrets["rapport"])
@@ -536,6 +619,9 @@ class TestAnalyser(DepotTemporaire):
     def test_rien_de_secret_dans_la_sortie(self):
         self.installer_faux()
         self.analyser()
+        # Le SBOM et la sortie de Trivy citent des URL avec identifiants : masquées.
+        self.assertTrue((self.sortie / "sbom.cdx.json").is_file())
+        self.assertTrue((self.sortie / "brut" / "trivy.json").is_file())
         for chemin in self.sortie.rglob("*"):
             if chemin.is_file():
                 texte = chemin.read_text()
@@ -577,7 +663,8 @@ class TestAnalyser(DepotTemporaire):
         c = self.analyser()["controles"][0]
         self.assertEqual(c["statut"], "echec")
         self.assertIn("configuration illisible", c["motif"])
-        self.assertFalse((self.sortie / "rapports").exists())
+        self.assertFalse((self.sortie / "rapports" / "secrets-betterleaks.yaml").exists())
+        self.assertFalse((self.sortie / "brut" / "betterleaks-arbre.json").exists())
 
     def test_mauvais_commit(self):
         with self.assertRaisesRegex(raton_formats.ErreurFormat, "n'est pas au commit"):
@@ -602,15 +689,209 @@ class TestAnalyser(DepotTemporaire):
         self.assertFalse(m["historique"]["complet"])
 
     def test_bases(self):
-        bases = self.rep / "bases" / "trivy" / "db"
-        bases.mkdir(parents=True)
-        (bases / "trivy.db").write_bytes(b"base")
-        (bases / "metadata.json").write_text('{"Version": 2, "UpdatedAt": "2026-11-13T06:12:34.5Z"}')
         self.installer_faux()
-        m = self.analyser(bases=self.rep / "bases")
+        m = self.analyser()
         par_fichier = {b["fichier"]: b for b in m["bases"]}
         self.assertEqual(par_fichier["trivy/db/metadata.json"]["date"], "2026-11-13T06:12:34.5Z")
         self.assertRegex(par_fichier["trivy/db/trivy.db"]["empreinte"], r"^sha256:[0-9a-f]{64}$")
+
+
+class TestChaineApprovisionnement(AnalyseTemporaire):
+    """Trivy et les règles de Raton : deux entrées du manifeste pour le même contrôle."""
+
+    def setUp(self):
+        super().setUp()
+        (self.depot / "requirements.txt").write_text("fastapi==0.110.0\njinja2==3.1.2\n")
+        for chemin in ("node_modules/left-pad/index.js", "web/node_modules/react/index.js",
+                       ".venv/lib/python3.12/site-packages/site.py", "outils/env/lib/python3.12/site-packages/site.py",
+                       "faux/lib/python3.12/site-packages/site.py", "faux/requirements.txt"):
+            (self.depot / chemin).parent.mkdir(parents=True, exist_ok=True)
+            (self.depot / chemin).write_text("module.exports = 1\n")
+        (self.depot / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (self.depot / "outils" / "env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (self.depot / "faux" / "pyvenv.cfg").write_text("home = /usr/bin\n")  # un environnement n'a pas de requirements
+
+    def lancer_main(self, *options):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return controles.main(["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE),
+                                   "--sortie", str(self.sortie), *options])
+
+    def test_bout_en_bout_deux_entrees(self):
+        self.installer_faux(sortie_trivy=sortie_trivy_jinja())
+        m = self.analyser()
+        self.assertEqual(controles.valider_execution(m), [])
+        chaine = [c for c in m["controles"] if c["controle"] == "chaine_approvisionnement"]
+        self.assertEqual([(c["outil"], c["statut"]) for c in chaine],
+                         [({"nom": "trivy", "version": "0.76.1"}, "fait"),
+                          ({"nom": "raton", "version": dependances.VERSION_RATON}, "fait")])
+        self.assertEqual([c["rapport"] for c in chaine], ["rapports/chaine_approvisionnement-trivy.yaml",
+                                                          "rapports/chaine_approvisionnement-raton.yaml"])
+        self.assertEqual(chaine[0]["brut"], ["brut/trivy.json"])
+        self.assertNotIn("brut", chaine[1])
+        self.assertEqual(m["sbom"], "sbom.cdx.json")
+        self.assertEqual(json.loads((self.sortie / "sbom.cdx.json").read_text())["bomFormat"], "CycloneDX")
+        self.assertEqual(m["registres"], list(dependances.REGISTRES_PAR_DEFAUT))
+
+        trivy = raton_formats.charger(self.sortie / chaine[0]["rapport"])
+        self.assertEqual(constats.valider_document(trivy)[1], [])
+        self.assertEqual([(c["regle"], c["severite"]) for c in trivy["constats"]], [("CVE-2024-22195", "moyenne")])
+        self.assertEqual(trivy["constats"][0]["preuves"][0]["fichier"], "requirements.txt")  # ramené au dépôt
+        self.assertIn("2026-11-13T06:12:34.5Z", trivy["perimetre"]["verifie"][0])  # date de la base
+        self.assertEqual(chaine[0]["verification"], {"verifies": 1, "refutes": 0, "non_verifiables": 0})
+
+        raton = raton_formats.charger(self.sortie / chaine[1]["rapport"])
+        self.assertEqual(constats.valider_document(raton)[1], [])
+        self.assertEqual([c["regle"] for c in raton["constats"]], ["raton:lockfile-absent"])
+        self.assertEqual(chaine[1]["verification"]["refutes"], 0)
+        self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml"), m)
+
+    def test_trivy_isole(self):
+        self.installer_faux()
+        self.analyser()
+        fs, convert = self.appels_trivy()
+        self.assertEqual((fs["commande"], convert["commande"]), ("fs", "convert"))
+        options = ("--offline-scan", "--skip-db-update", "--skip-java-db-update", "--include-dev-deps",
+                   "--list-all-pkgs", "--skip-version-check", "--disable-telemetry")
+        for option in options:
+            self.assertIn(option, fs["args"])
+        for appel in (fs, convert):
+            self.assertEqual(appel["args"][appel["args"].index("--ignorefile") + 1], "")
+            self.assertEqual(appel["args"][appel["args"].index("--config") + 1], "")
+            self.assertTrue(appel["cwd_vide"], appel["cwd"])
+            self.assertNotIn("CI_JOB_TOKEN", appel["env"])
+            self.assertFalse([k for k in appel["env"] if k.startswith("TRIVY_")])
+        self.assertEqual(fs["args"][fs["args"].index("--scanners") + 1], "vuln")
+        self.assertEqual(fs["args"][fs["args"].index("--pkg-types") + 1], "library")
+        self.assertEqual(Path(fs["args"][fs["args"].index("--cache-dir") + 1]).resolve(), (self.bases / "trivy").resolve())
+        self.assertEqual(convert["args"][convert["args"].index("--format") + 1], "cyclonedx")
+        self.assertFalse(str(Path(fs["cible"]).resolve()).startswith(str(self.depot.resolve())))
+        self.assertIn("requirements.txt", fs["racine"])
+        self.assertNotIn("node_modules", fs["dossiers"])
+        self.assertNotIn(".venv", fs["dossiers"])
+        self.assertNotIn("env", fs["dossiers"])  # contient pyvenv.cfg
+        self.assertIn("web", fs["dossiers"])
+        self.assertIn("faux", fs["dossiers"])
+
+    def test_dossiers_ecartes_dans_le_rapport_trivy(self):
+        self.installer_faux()
+        m = self.analyser()
+        rapport = raton_formats.charger(self.sortie / self.entree(m, "chaine_approvisionnement", "trivy")["rapport"])
+        elements = [e["element"] for e in rapport["perimetre"]["non_verifie"]]
+        for dossier in ("node_modules/", "web/node_modules/", ".venv/", "outils/env/"):
+            self.assertIn(dossier, elements)
+        self.assertNotIn("faux/", elements)
+
+    def test_sans_base_trivy_en_echec_raton_fait(self):
+        self.installer_faux()
+        m = self.analyser(bases=None)
+        self.assertEqual(controles.valider_execution(m), [])
+        trivy, raton = self.entree(m, "chaine_approvisionnement", "trivy"), self.entree(m, "chaine_approvisionnement", "raton")
+        self.assertEqual((trivy["statut"], trivy["motif"]),
+                         ("echec", "base de Trivy absente : la préparation n'a pas fourni bases/trivy"))
+        self.assertEqual(raton["statut"], "fait")
+        self.assertNotIn("sbom", m)
+        self.assertFalse(self.journal_trivy.exists())
+        self.assertEqual(self.lancer_main(), 1)
+
+    def test_trivy_absent(self):
+        self.installer_faux(trivy=False)
+        trivy = self.entree(self.analyser(), "chaine_approvisionnement", "trivy")
+        self.assertEqual((trivy["statut"], trivy["motif"]), ("echec", "trivy introuvable dans l'image"))
+
+    def test_trivy_en_erreur(self):
+        for commande in ("fs", "convert"):
+            with self.subTest(commande=commande):
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.installer_faux(echec_trivy=commande)
+                m = self.analyser()
+                trivy = self.entree(m, "chaine_approvisionnement", "trivy")
+                self.assertEqual(trivy["statut"], "echec")
+                self.assertIn(f"échec de {commande}", trivy["motif"])
+                self.assertNotIn("sbom", m)
+                self.assertFalse((self.sortie / "sbom.cdx.json").exists())
+                self.assertEqual(self.entree(m, "chaine_approvisionnement", "raton")["statut"], "fait")
+
+    def test_sortie_trivy_inattendue_en_echec(self):
+        """Une sortie que Trivy 0.76.1 ne produit pas (une mise à jour pourrait) met l'entrée
+        en échec : le job écrit quand même son manifeste."""
+        cwe = sortie_trivy_jinja()
+        cwe["Results"][0]["Vulnerabilities"][0]["CweIDs"] = 79
+        identifiant = sortie_trivy_jinja()
+        identifiant["Results"][0]["Vulnerabilities"][0]["PkgID"] = ["jinja2@3.1.2"]
+        for nom, sortie in (("CweIDs", cwe), ("PkgID", identifiant)):
+            with self.subTest(champ=nom):
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.installer_faux(sortie_trivy=sortie)
+                m = self.analyser()
+                trivy = self.entree(m, "chaine_approvisionnement", "trivy")
+                self.assertEqual(trivy["statut"], "echec")
+                self.assertIn("conversion", trivy["motif"])
+                self.assertEqual(self.entree(m, "chaine_approvisionnement", "raton")["statut"], "fait")
+                self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml"), m)
+
+    def test_raton_en_erreur(self):
+        self.installer_faux()
+        with mock.patch.object(controles.dependances, "rapport_raton", side_effect=RuntimeError("lockfile illisible")):
+            m = self.analyser()
+        raton = self.entree(m, "chaine_approvisionnement", "raton")
+        self.assertEqual(raton["statut"], "echec")
+        self.assertIn("lockfile illisible", raton["motif"])
+        self.assertEqual(self.entree(m, "chaine_approvisionnement", "trivy")["statut"], "fait")
+
+    def test_suppressions_trivy(self):
+        (self.depot / "trivy.yaml").write_text("vulnerability:\n  ignore-unfixed: true\n")
+        self.installer_faux()
+        m = self.analyser()
+        rapport = raton_formats.charger(self.sortie / self.entree(m, "chaine_approvisionnement", "trivy")["rapport"])
+        regles = [(c["categorie"], c["regle"], c["preuves"][0]["fichier"]) for c in rapport["constats"]]
+        self.assertEqual(regles, [("injection_relecteurs", "raton:suppression:trivy", "trivy.yaml")])
+
+    def test_registres(self):
+        self.installer_faux()
+        m = self.analyser(registres=["jfrog.example.com"])
+        self.assertEqual(m["registres"], ["jfrog.example.com"])
+        raton = raton_formats.charger(self.sortie / self.entree(m, "chaine_approvisionnement", "raton")["rapport"])
+        self.assertIn("registres admis : jfrog.example.com", raton["perimetre"]["verifie"])
+        self.assertEqual(self.lancer_main("--bases", str(self.bases), "--registres", "jfrog.example.com nexus.example.org"), 0)
+        self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml")["registres"],
+                         ["jfrog.example.com", "nexus.example.org"])
+        for mauvais in ("jfrog.example.com; id", "JFROG.example.com", "https://jfrog.example.com", ""):
+            with self.subTest(registres=mauvais):
+                self.assertEqual(self.lancer_main("--bases", str(self.bases), "--registres", mauvais), 2)
+
+    def test_cli_convertir_trivy(self):
+        (self.rep / "trivy.json").write_text(json.dumps(sortie_trivy_jinja()))
+        sortie = io.StringIO()
+        with contextlib.redirect_stdout(sortie):
+            code = controles.main(["convertir", "trivy", "--depot", str(self.depot), "--commit", self.second,
+                                   "--version", "0.76.1", "--resultat", str(self.rep / "trivy.json")])
+        self.assertEqual(code, 0)
+        rapport = yaml.safe_load(sortie.getvalue())
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertEqual(rapport["producteur"]["nom"], "trivy")
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["CVE-2024-22195"])
+
+    def test_cli_convertir_trivy_comme_le_pipeline(self):
+        """À la main comme dans le pipeline, le rapport signale les demandes d'ignorer."""
+        (self.depot / ".trivyignore").write_text("CVE-2024-22195\n")
+        (self.rep / "trivy.json").write_text(json.dumps(sortie_trivy_jinja()))
+        sortie = io.StringIO()
+        with contextlib.redirect_stdout(sortie):
+            code = controles.main(["convertir", "trivy", "--depot", str(self.depot), "--commit", self.second,
+                                   "--version", "0.76.1", "--resultat", str(self.rep / "trivy.json")])
+        self.assertEqual(code, 0)
+        rapport = yaml.safe_load(sortie.getvalue())
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["CVE-2024-22195", "raton:suppression:trivy"])
+
+    def test_aide_des_registres(self):
+        """L'aide de --registres donne la liste par défaut entière, exemple JFrog compris."""
+        aide = io.StringIO()
+        with contextlib.redirect_stdout(aide), self.assertRaises(SystemExit):
+            controles.main(["analyser", "--help"])
+        texte = " ".join(aide.getvalue().split())
+        for hote in dependances.REGISTRES_PAR_DEFAUT:
+            self.assertIn(hote, texte)
 
 
 class TestManifeste(unittest.TestCase):
@@ -645,6 +926,16 @@ class TestManifeste(unittest.TestCase):
         m = self.manifeste()
         m["controles"].append(dict(m["controles"][0]))
         self.assertIn("en double", controles.valider_execution(m)[0])
+
+    def test_sbom_et_registres(self):
+        m = self.manifeste()
+        m["sbom"] = "sbom.cdx.json"
+        m["registres"] = ["pypi.org", "jfrog.example.com"]
+        self.assertEqual(controles.valider_execution(m), [])
+        for mauvais in (["jfrog example.com"], [], ["https://pypi.org"], ["Pypi.org"]):
+            with self.subTest(registres=mauvais):
+                self.assertTrue(controles.valider_execution({**m, "registres": mauvais}))
+        self.assertTrue(controles.valider_execution({**m, "sbom": "/tmp/sbom.cdx.json"}))
 
     def test_exemple_de_la_doc(self):
         blocs = re.findall(r"```yaml\n(format: raton/execution/v0\n.*?)```", DOC.read_text(encoding="utf-8"), re.S)
@@ -744,8 +1035,8 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy"})
-        for nom in dans_le_shell:
+        self.assertEqual(dans_le_shell, {"base_trivy", "registres"})  # registres : test_registres_du_composant
+        for nom in ("base_trivy",):
             # GitLab évalue l'expression avec RE2, où $ est la fin du texte : \Z en Python.
             regex = re.sub(r"\$$", r"\\Z", entrees[nom]["regex"])
             for valeur in ("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
@@ -754,6 +1045,28 @@ class TestImageEtPipeline(unittest.TestCase):
             for valeur in ('x" ; curl https://ailleurs ; "', "jfrog.example.com/$(id)", "jfrog.example.com/`id`",
                            "jfrog.example.com/a b", "jfrog.example.com", "jfrog.example.com/db\n"):
                 self.assertNotRegex(valeur, regex)
+
+    def test_registres_du_composant(self):
+        """La liste des registres admis est une entrée que l'équipe DevOps modifie. Elle passe
+        au script directement dans la commande, entre guillemets, et son expression n'admet que
+        des noms d'hôtes séparés par une espace."""
+        spec, jobs = yaml.safe_load_all(COMPOSANT.read_text(encoding="utf-8"))
+        entree = spec["spec"]["inputs"]["registres"]
+        self.assertEqual(entree["default"].split(), list(dependances.REGISTRES_PAR_DEFAUT))
+        regex = re.sub(r"\$$", r"\\Z", entree["regex"])  # RE2 : $ est la fin du texte
+        for valeur in (entree["default"], "jfrog.example.com"):
+            self.assertRegex(valeur, regex)
+        for valeur in ("a.example; id", "$(id)", "a.example\n", "", "a.example  b.example", "`id`", 'a" b',
+                       "pypi.org.", "-a.example", "a..example", "a.-example", "a- b.example"):
+            self.assertNotRegex(valeur, regex)
+        # Ce que l'entrée admet, controles.py l'admet aussi : chaque nom suit controles.HOTE.
+        hote = controles.HOTE.pattern.removeprefix("^").removesuffix("$")
+        self.assertEqual(entree["regex"], f"^{hote}( {hote})*$")
+        analyse = jobs["raton:analyse"]
+        # Écrite dans la commande, pas dans une variable du job : une variable de pipeline
+        # passée au lancement remplacerait celle du job.
+        self.assertNotIn("RATON_REGISTRES", COMPOSANT.read_text(encoding="utf-8"))
+        self.assertIn('--registres "$[[ inputs.registres ]]"', "\n".join(analyse["script"]))
 
     def test_droits_du_gestionnaire_restreints(self):
         """Sans rbac.rules, le chart donne tous les droits du groupe principal, Secrets compris."""

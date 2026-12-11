@@ -1,0 +1,52 @@
+format: raton/intention/v0
+
+application:
+  nom: Planning des congés
+  objet: >
+    Les salariés demandent leurs congés et suivent leur décision ; les
+    gestionnaires des ressources humaines valident ou refusent les demandes.
+    Les demandes sont tenues par le SIRH de l'entreprise.
+  porteur: { nom: Sophie Bernard, entite: Ressources humaines }
+
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1800 }
+  - { id: P02, libelle: Gestionnaire des ressources humaines, population: interne, effectif: 12 }
+
+donnees:
+  - id: D01
+    libelle: Demandes de congés (salarié, dates, nombre de jours ouvrés, décision)
+    origine: saisies par P01, décision par P02
+    personnelles: oui
+    conservation: non stockées
+
+fonctions:
+  - id: F01
+    libelle: Demander ses congés et suivre leur décision
+    profils: [P01]
+    donnees: { lit: [D01], ecrit: [D01] }
+    echanges: [E01]
+  - id: F02
+    libelle: Valider ou refuser les demandes en attente
+    profils: [P02]
+    donnees: { lit: [D01], ecrit: [D01] }
+    echanges: [E01]
+
+echanges:
+  - id: E01
+    partenaire: SIRH de l'entreprise
+    interconnexions: [I01]
+    sens: les_deux
+    donnees: [D01]
+    motif: les demandes de congés et leurs décisions sont tenues par le SIRH
+
+exclusions:
+  - { id: X01, libelle: Seuls les gestionnaires des ressources humaines valident ou refusent une demande }
+  - { id: X02, libelle: Aucun accès depuis Internet }
+  - { id: X03, libelle: Aucune donnée ne sort de l'entreprise }
+
+validation:
+  version: 1
+  redige_par: Sophie Bernard
+  valide_par: Sophie Bernard
+  date: 2026-11-30
+  redige_sans_le_code: true
