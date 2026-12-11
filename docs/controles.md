@@ -1,10 +1,10 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
-Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi le premier contrôle outillé, celui des **secrets**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
+Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi les contrôles outillés : celui des **secrets**, puis la première partie de celui de la **chaîne d'approvisionnement**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
 
 Il s'appuie sur les réponses de l'équipe DevOps du 2026-11-13 :
 
@@ -469,7 +469,7 @@ Le standard retenu : les secrets arrivent par des variables d'environnement, à 
 
 ## Contrôle de la chaîne d'approvisionnement
 
-Statut : **proposé** le 2026-12-07. Trois points ont été tranchés le même jour : l'ordre des trois parties, l'abandon provisoire des licences (décision 22) et la sévérité des failles connues (décision 23). Le reste est à valider (décisions 24 et 25).
+Statut : **proposé** le 2026-12-07. Trois points ont été tranchés le même jour : l'ordre des trois parties, l'abandon provisoire des licences (décision 22) et la sévérité des failles connues (décision 23). Le reste est à valider (décisions 24 et 25). La première partie est construite le 2026-12-11 : Trivy et les règles de Raton tournent dans la phase d'analyse, testés sur des sorties construites ; Trivy n'a pas encore tourné pour de vrai.
 
 Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendances, d'où elles viennent, si leurs versions sont figées, et ce qu'elles exécutent à l'installation. Le [modèle de menace](feuille-de-route.md#principes-directeurs) y place une bonne part du risque : une dépendance vulnérable, compromise ou inventée par une IA.
 
@@ -748,7 +748,7 @@ Proposées le 2026-12-07 :
 
 ## Reporté
 
-- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même.
+- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job.
 - **Archivage automatique** des rapports dans le dépôt de l'équipe DevOps, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
 - **Analyseur de secrets de Trivy** en second avis de Betterleaks : à décider sur une mesure du corpus, pour ne pas doubler le bruit.
