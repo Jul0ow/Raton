@@ -674,7 +674,7 @@ Le même pipeline pourra copier les bases d'osv-scanner, et le jeu de règles de
 
 - `analyser` est la phase d'analyse du pipeline ; `--registres "hôte …"` remplace la liste des registres admis, des noms d'hôtes en minuscules séparés par des espaces ;
 - `convertir betterleaks` convertit une sortie JSON de Betterleaks 1.x, obtenue sans `--redact`, en rapport ;
-- `convertir trivy --resultat trivy.json` convertit une sortie JSON de `trivy fs` 0.76.1 en rapport ;
+- `convertir trivy --resultat trivy.json` convertit une sortie JSON de `trivy fs` 0.76.1 en rapport, avec les constats sur les demandes d'ignorer du dépôt, comme dans le pipeline ;
 - `suppressions` liste ce que le dépôt demande aux outils d'ignorer ;
 - `inventorier` dresse l'inventaire des bases préparées ;
 - `valider` contrôle un manifeste d'exécution.

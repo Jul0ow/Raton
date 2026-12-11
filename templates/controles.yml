@@ -35,7 +35,9 @@ spec:
       default: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
       # Écrite dans la commande, entre guillemets, et non dans une variable du job, qu'une
       # variable passée au lancement remplacerait : rien d'autre que des noms d'hôtes.
-      regex: ^[a-z0-9.-]+( [a-z0-9.-]+)*$
+      # La même expression que controles.py (HOTE) pour chaque nom : une faute de frappe est
+      # refusée par GitLab, au lieu d'arrêter l'analyse avant son manifeste.
+      regex: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*( [a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)*$
     runner_preparation:
       description: Étiquette du runner de préparation, au réseau limité à JFrog et à GitLab
       default: raton-preparation

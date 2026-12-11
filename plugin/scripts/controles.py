@@ -782,8 +782,8 @@ def chaine_trivy(depot, commit, travail, contexte):
             supplementaires=suppressions(depot, "trivy"),
             non_verifies=[(d, dependances.ECARTE) for d in ecartes])
         bom = convertisseur_trivy.brut_trivy(_charger_objet_json(sbom))
-    except (ErreurConversion, convertisseur_trivy.ErreurTrivy, ValueError) as e:
-        return Resultat("chaine_approvisionnement", "echec", f"conversion : {e}", outil)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour de Trivy) ne doit pas empêcher le manifeste
+        return Resultat("chaine_approvisionnement", "echec", f"conversion : {masquer_jetons(str(e))[:300]}", outil)
     return Resultat("chaine_approvisionnement", "fait", None, outil, rapport,
                     {"trivy.json": convertisseur_trivy.brut_trivy(sortie)}, bom)
 
@@ -1022,7 +1022,8 @@ def _cmd_convertir(args):
         if not args.resultat:
             raise ErreurFormat("convertir trivy : --resultat est obligatoire")
         sortie = _charger_objet_json(Path(args.resultat))
-        _dump(convertisseur_trivy.rapport_trivy(Path(args.depot), args.commit, args.version, sortie))
+        _dump(convertisseur_trivy.rapport_trivy(Path(args.depot), args.commit, args.version, sortie,
+                                                supplementaires=suppressions(Path(args.depot), "trivy")))
         return 0
     arbre = _charger_json(Path(args.arbre)) if args.arbre else None
     historique = _charger_json(Path(args.historique)) if args.historique else None
@@ -1062,8 +1063,9 @@ def main(argv=None):
     p.add_argument("--bases", help="répertoire préparé par la phase de préparation")
     p.add_argument("--image", help="image d'outillage, nom et digest, pour le manifeste")
     p.add_argument("--application", help="code attendu de l'application, vérifié contre la fiche")
-    p.add_argument("--registres", help="registres admis, noms d'hôtes séparés par des espaces ; par défaut, les "
-                                       "registres publics de pip et npm")
+    p.add_argument("--registres", help="registres admis, noms d'hôtes séparés par des espaces ; par défaut : "
+                                       f"{' '.join(dependances.REGISTRES_PAR_DEFAUT)} (jfrog.example.com est un "
+                                       "exemple, à remplacer par l'hôte JFrog de l'entreprise)")
     p.set_defaults(func=_cmd_analyser)
     p = sous.add_parser("convertir", help="convertir une sortie d'outil en rapport")
     p.add_argument("outil", choices=["betterleaks", "trivy"])

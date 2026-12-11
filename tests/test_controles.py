@@ -811,6 +811,24 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
                 self.assertFalse((self.sortie / "sbom.cdx.json").exists())
                 self.assertEqual(self.entree(m, "chaine_approvisionnement", "raton")["statut"], "fait")
 
+    def test_sortie_trivy_inattendue_en_echec(self):
+        """Une sortie que Trivy 0.76.1 ne produit pas (une mise à jour pourrait) met l'entrée
+        en échec : le job écrit quand même son manifeste."""
+        cwe = sortie_trivy_jinja()
+        cwe["Results"][0]["Vulnerabilities"][0]["CweIDs"] = 79
+        identifiant = sortie_trivy_jinja()
+        identifiant["Results"][0]["Vulnerabilities"][0]["PkgID"] = ["jinja2@3.1.2"]
+        for nom, sortie in (("CweIDs", cwe), ("PkgID", identifiant)):
+            with self.subTest(champ=nom):
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.installer_faux(sortie_trivy=sortie)
+                m = self.analyser()
+                trivy = self.entree(m, "chaine_approvisionnement", "trivy")
+                self.assertEqual(trivy["statut"], "echec")
+                self.assertIn("conversion", trivy["motif"])
+                self.assertEqual(self.entree(m, "chaine_approvisionnement", "raton")["statut"], "fait")
+                self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml"), m)
+
     def test_raton_en_erreur(self):
         self.installer_faux()
         with mock.patch.object(controles.dependances, "rapport_raton", side_effect=RuntimeError("lockfile illisible")):
@@ -852,6 +870,28 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         self.assertEqual(constats.valider_document(rapport)[1], [])
         self.assertEqual(rapport["producteur"]["nom"], "trivy")
         self.assertEqual([c["regle"] for c in rapport["constats"]], ["CVE-2024-22195"])
+
+    def test_cli_convertir_trivy_comme_le_pipeline(self):
+        """À la main comme dans le pipeline, le rapport signale les demandes d'ignorer."""
+        (self.depot / ".trivyignore").write_text("CVE-2024-22195\n")
+        (self.rep / "trivy.json").write_text(json.dumps(sortie_trivy_jinja()))
+        sortie = io.StringIO()
+        with contextlib.redirect_stdout(sortie):
+            code = controles.main(["convertir", "trivy", "--depot", str(self.depot), "--commit", self.second,
+                                   "--version", "0.76.1", "--resultat", str(self.rep / "trivy.json")])
+        self.assertEqual(code, 0)
+        rapport = yaml.safe_load(sortie.getvalue())
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["CVE-2024-22195", "raton:suppression:trivy"])
+
+    def test_aide_des_registres(self):
+        """L'aide de --registres donne la liste par défaut entière, exemple JFrog compris."""
+        aide = io.StringIO()
+        with contextlib.redirect_stdout(aide), self.assertRaises(SystemExit):
+            controles.main(["analyser", "--help"])
+        texte = " ".join(aide.getvalue().split())
+        for hote in dependances.REGISTRES_PAR_DEFAUT:
+            self.assertIn(hote, texte)
 
 
 class TestManifeste(unittest.TestCase):
@@ -1016,8 +1056,12 @@ class TestImageEtPipeline(unittest.TestCase):
         regex = re.sub(r"\$$", r"\\Z", entree["regex"])  # RE2 : $ est la fin du texte
         for valeur in (entree["default"], "jfrog.example.com"):
             self.assertRegex(valeur, regex)
-        for valeur in ("a.example; id", "$(id)", "a.example\n", "", "a.example  b.example", "`id`", 'a" b'):
+        for valeur in ("a.example; id", "$(id)", "a.example\n", "", "a.example  b.example", "`id`", 'a" b',
+                       "pypi.org.", "-a.example", "a..example", "a.-example", "a- b.example"):
             self.assertNotRegex(valeur, regex)
+        # Ce que l'entrée admet, controles.py l'admet aussi : chaque nom suit controles.HOTE.
+        hote = controles.HOTE.pattern.removeprefix("^").removesuffix("$")
+        self.assertEqual(entree["regex"], f"^{hote}( {hote})*$")
         analyse = jobs["raton:analyse"]
         # Écrite dans la commande, pas dans une variable du job : une variable de pipeline
         # passée au lancement remplacerait celle du job.
