@@ -275,9 +275,17 @@ class TestReservationSalles(unittest.TestCase):
     def test_mesure_complete(self):
         res = constats.comparer(self.attendu, [self.rapport()])
         self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03"])
-        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        # A04 relève de la chaîne d'approvisionnement, que le rapport des secrets ne couvre pas.
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], ["A04"], []))
         for d in res["detectes"]:
             self.assertEqual(d["severites"], [d["severite_attendue"]])
+
+    def test_mesure_chaine(self):
+        rapport = dependances.rapport_raton(self.depot, construire.SHA_ATTENDUS[-1], dependances.REGISTRES_PAR_DEFAUT,
+                                            date="2026-12-11T10:00:00Z")
+        res = constats.comparer(self.attendu, [rapport])
+        self.assertEqual([(d["attendu"], d["severites"]) for d in res["detectes"]], [("A04", ["haute"])])
+        self.assertEqual((res["manques"], res["supplementaires"]), ([], []))
 
     def test_confiances(self):
         par_categorie = {}
@@ -319,6 +327,21 @@ class TestReservationSalles(unittest.TestCase):
         self.assertEqual(calcul.palier, 2)
         self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(2))
         self.assertIn("secrets", fiche["exigences"]["controles"])
+
+
+class TestNotesDeFraisChaine(unittest.TestCase):
+    """notes-de-frais n'a pas de lockfile : les règles de Raton le relèvent (A05)."""
+
+    def test_mesure_chaine(self):
+        cas = RACINE / "corpus" / "notes-de-frais"
+        attendu = raton_formats.charger(cas / "attendu.yaml")
+        rapport = dependances.rapport_raton(cas / "depot", "4e3d3e49bc553b5ff0d6f7203f4791cf783997fb",
+                                            dependances.REGISTRES_PAR_DEFAUT, date="2026-12-11T10:00:00Z")
+        res = constats.comparer(attendu, [rapport])
+        self.assertEqual([(d["attendu"], d["severites"]) for d in res["detectes"]], [("A05", ["haute"])])
+        self.assertEqual((res["manques"], res["supplementaires"]), ([], []))
+        for id_, statut, details in constats.verifier(attendu, cas / "depot"):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
 
 
 def sortie_trivy_planning(depot):

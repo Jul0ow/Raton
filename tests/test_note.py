@@ -154,13 +154,14 @@ class TestNoter(unittest.TestCase):
 
     def test_corrige_complet(self):
         n = note.noter(fiche(), rapports_du_corrige())
-        self.assertEqual([c["ref"] for c in n["constats"]], ["revue_informee#1:A01", "revue_informee#1:A02", "revue_informee#1:A03", "juge#1:A04"])
+        self.assertEqual([c["ref"] for c in n["constats"]], ["revue_informee#1:A01", "revue_informee#1:A02", "revue_informee#1:A03",
+                                                            "juge#1:A04", "chaine_approvisionnement#1:A05"])
         self.assertEqual(n["constats"][0]["aussi"], ["juge#1:A01", "analyse_dynamique#1:A01"])
         points = {a["axe"]: a["points"] for a in n["axes"]}
-        self.assertEqual((points["intention"], points["dossier"]), (0, 15))
-        self.assertEqual((n["total"], n["lettre"]), (75, "C"))
+        self.assertEqual((points["intention"], points["dossier"], points["dependances"]), (0, 15, 10))
+        self.assertEqual((n["total"], n["lettre"]), (65, "C"))
         self.assertEqual(n["prochaine_lettre"]["lettre"], "A")
-        self.assertEqual(len(n["prochaine_lettre"]["corriger"]), 3)
+        self.assertEqual(len(n["prochaine_lettre"]["corriger"]), 4)
 
     def test_soupcon_non_compte(self):
         n = note.noter(fiche(), [rapport("revue_informee", [constat("R01", confiance="faible")])])
