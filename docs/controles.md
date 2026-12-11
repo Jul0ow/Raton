@@ -513,16 +513,26 @@ Trivy dit si une version est vulnérable. Il ne dit pas si les versions sont fig
 
 | Règle | Situation | Catégorie | Sévérité | Preuve |
 |---|---|---|---|---|
-| `raton:lockfile-absent` | un manifeste qui déclare des dépendances, sans lockfile qui le couvre | `version_non_epinglee` | moyenne | `absence` du lockfile, dans le dossier du manifeste ; `dependance` pour chaque dépendance déclarée sans version exacte |
-| `raton:lockfile-desynchronise` | une dépendance du manifeste absente du lockfile, ou déclarée autrement que ce que le lockfile en recopie (npm, pnpm, Yarn, uv) | `version_non_epinglee` | moyenne | `dependance`, dans le manifeste |
+| `raton:lockfile-absent` | un manifeste qui déclare des dépendances, sans lockfile qui le couvre | `version_non_epinglee` | haute | `absence` du lockfile, dans le dossier du manifeste ; `dependance` pour chaque dépendance déclarée sans version exacte |
+| `raton:lockfile-desynchronise` | une dépendance du manifeste absente du lockfile, ou déclarée autrement que ce que le lockfile en recopie (npm, pnpm, Yarn, uv) | `version_non_epinglee` | haute | `dependance`, dans le manifeste |
 | `raton:source-hors-registre` | une dépendance prise ailleurs que dans un registre : dépôt git, URL d'archive, chemin hors du dépôt ; ou un registre, un index ou un miroir autre que les registres admis, dans un manifeste, un lockfile ou une configuration | `dependance_suspecte` | moyenne | `code` : la ligne qui la déclare |
 | `raton:script-installation` | du code de l'application exécuté à l'installation : scripts `preinstall`, `install`, `postinstall` ou `prepare` de `package.json` ; `.pnpmfile.cjs` ; `setup.py` ; backend de construction placé dans le dépôt (`backend-path` de `pyproject.toml`) | `script_installation` | basse | `code` |
 | `raton:script-installation-dependance` | une dépendance qui exécute du code à son installation : `hasInstallScript` dans `package-lock.json`, `requiresBuild` dans `pnpm-lock.yaml`, paquet Python sans wheel dans `uv.lock` ou `poetry.lock` | `script_installation` | info | `dependance` |
 
 - **Confiance élevée** pour toutes : chaque règle lit un fait écrit dans un fichier.
 - **Un constat par manifeste** pour les deux premières règles, avec une preuve par dépendance concernée, dans la limite de 20. **Un constat par dépendance**, ou par ligne de configuration, pour les trois autres.
-- **Registres admis** : PyPI (`pypi.org`, `files.pythonhosted.org`), npm (`registry.npmjs.org`, `registry.yarnpkg.com`), et ceux de l'entreprise, donnés par une entrée du composant (`registres`, par défaut `jfrog.example.com`). Les registres publics sont admis parce que JFrog les reproduit et que la construction passe par lui. Un chemin à l'intérieur du dépôt, ou un membre d'un espace de travail, n'est pas une source hors registre.
-- **Pourquoi moyenne pour un lockfile absent.** Sans lockfile, deux constructions du même commit peuvent installer des versions différentes : la revue ne porte plus sur ce qui part en production. C'est le cas d'un `requirements.txt` épinglé sans somme, très courant.
+- **Registres admis** : une liste de noms d'hôtes, tenue par l'équipe DevOps dans une entrée du composant (`registres`). Elle compte les registres publics comme ceux de l'entreprise, et chacun s'y ajoute ou s'en retire.
+  - Par défaut : PyPI (`pypi.org`, `files.pythonhosted.org`), npm (`registry.npmjs.org`, `registry.yarnpkg.com`) et `jfrog.example.com`. Les registres publics y figurent parce que JFrog les reproduit et que la construction passe par lui : un lockfile écrit sur un poste de développement pointe souvent vers eux.
+  - Retirer les registres publics impose que tout passe par JFrog, jusque sur le poste de l'auteur : un lockfile qui pointe vers `registry.npmjs.org` devient alors un constat.
+  - Le manifeste d'exécution recopie la liste utilisée : un avis dit avec quels registres il a été rendu.
+
+  Un chemin à l'intérieur du dépôt, ou un membre d'un espace de travail, n'est pas une source hors registre.
+- **Pourquoi haute pour un lockfile absent ou désynchronisé.** C'est à corriger avant la mise en production, au sens du [guide des constats](../plugin/references/constats.md#sévérité) :
+  - la revue ne porte plus sur ce qui part en production : deux constructions du même commit peuvent installer des dépendances indirectes différentes, alors qu'un avis porte sur un commit précis ;
+  - les autres contrôles deviennent aveugles : Trivy ne voit que les dépendances directes, et une dépendance indirecte compromise arrive en production sans revue ni délai de carence ;
+  - la correction est peu coûteuse : une commande (`uv lock`, `pip-compile --generate-hashes`, `npm install`) suffit, et la note remonte aussitôt.
+
+  C'est le cas d'un `requirements.txt` épinglé sans somme, très courant : la plupart des applications Python reçues seront plafonnées à C tant qu'elles n'auront pas de lockfile.
 - **Pourquoi info pour les scripts des dépendances.** Beaucoup de paquets légitimes compilent ou téléchargent un binaire à leur installation (esbuild, par exemple). Le constat ne coûte rien à la note : il dit à l'analyse dynamique quoi surveiller, et à la phase registre quoi examiner. Le script de l'application elle-même est différent : son auteur l'a écrit, il tourne sur la machine de construction, et les agents relecteurs le liront.
 
 ### Demandes d'ignorer adressées à Trivy
@@ -699,7 +709,7 @@ Tranchées le 2026-12-07 :
 
 Proposées le 2026-12-07 :
 
-- (24) **Des règles de Raton pour ce que Trivy ne vérifie pas** : lockfile absent ou désynchronisé, source hors des registres admis, scripts d'installation de l'application et des dépendances. Elles lisent les fichiers sans rien exécuter, et forment un rapport à part.
+- (24) **Des règles de Raton pour ce que Trivy ne vérifie pas** : lockfile absent ou désynchronisé (sévérité haute), source hors des registres admis, scripts d'installation de l'application et des dépendances. Elles lisent les fichiers sans rien exécuter, et forment un rapport à part. La liste des registres admis, publics comme privés, est une entrée du composant que l'équipe DevOps modifie.
 - (25) **Un SBOM CycloneDX à chaque revue**, tiré de la sortie de Trivy et conservé avec les rapports.
 
 ## Reporté
