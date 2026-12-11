@@ -16,11 +16,13 @@ import ast
 import configparser
 import posixpath
 import re
+import shlex
 import tomllib
 
 from dependances_modele import (
     Declaration,
     ErreurLecture,
+    Inclusion,
     Inventaire,
     Ligne,
     Manifeste,
@@ -53,6 +55,23 @@ _COMMENTAIRE = re.compile(r"(^|\s)#.*$")
 # Hôte qui sert les fichiers d'un index, quand ce n'est pas l'index lui-même.
 HOTES_FICHIERS = {"pypi.org": {"files.pythonhosted.org"}}
 
+# Options d'un fichier requirements, telles que pip 26.3.1 les déclare
+# (pip/_internal/req/req_file.py, cli/cmdoptions.py), plus --global-option des versions
+# antérieures : option longue → (sens pour Raton, prend une valeur). pip les lit avec
+# optparse, qui admet un préfixe non ambigu d'une option longue (`--extra-index`) et une
+# valeur collée à une option courte (`-ihttps://…`).
+OPTIONS_PIP = {
+    "--index-url": ("index", True), "--pypi-url": ("index", True), "--extra-index-url": ("index", True),
+    "--find-links": ("index", True), "--editable": ("editable", True), "--requirement": ("inclusion", True),
+    "--constraint": ("inclusion", True), "--no-index": (None, False), "--no-binary": (None, True),
+    "--only-binary": (None, True), "--prefer-binary": (None, False), "--require-hashes": (None, False),
+    "--no-require-hashes": (None, False), "--pre": (None, False), "--all-releases": (None, True),
+    "--only-final": (None, True), "--trusted-host": (None, True), "--use-feature": (None, True),
+    "--hash": (None, True), "--config-settings": (None, True), "--global-option": (None, True),
+}
+COURTES_PIP = {"-i": "--index-url", "-f": "--find-links", "-e": "--editable", "-r": "--requirement",
+               "-c": "--constraint", "-C": "--config-settings"}
+
 
 def reconnait(nom: str) -> bool:
     return bool(
@@ -63,13 +82,14 @@ def reconnait(nom: str) -> bool:
     )
 
 
-def lire(fichier: str, texte: str, inv: Inventaire) -> None:
+def lire(fichier: str, texte: str, inv: Inventaire, requirements: bool = False) -> None:
     """Lit un fichier reconnu et complète l'inventaire. Lève ErreurLecture si son contenu
-    est invalide : rien n'est alors ajouté."""
+    est invalide : rien n'est alors ajouté. `requirements` force la lecture au format pip,
+    pour un fichier inclus par `-r` ou `-c` quel que soit son nom."""
     nom = posixpath.basename(fichier)
     lignes = texte.splitlines()
     partiel = Inventaire()
-    if nom.startswith("requirements"):
+    if requirements or nom.startswith("requirements"):
         _requirements(fichier, lignes, partiel)
     elif nom == "pyproject.toml":
         _pyproject(fichier, lignes, _toml(texte), partiel)
@@ -95,6 +115,7 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
     inv.verrous += partiel.verrous
     inv.registres += partiel.registres
     inv.non_verifies += partiel.non_verifies
+    inv.inclusions += partiel.inclusions
 
 
 # --- Outils communs -------------------------------------------------------------------
@@ -251,12 +272,48 @@ def _lignes_logiques(lignes):
         i += 1
 
 
-def _valeur_option(jetons):
-    """Valeur d'une option `--opt valeur`, `--opt=valeur` ou `-o valeur`."""
-    premier = jetons[0]
-    if premier.startswith("--") and "=" in premier:
-        return premier.split("=", 1)[1]
-    return jetons[1] if len(jetons) > 1 else ""
+def _option_longue(nom):
+    """Option longue de pip désignée par `nom`, entière ou abrégée sans ambiguïté, comme
+    optparse la résout ; None si elle est inconnue ou ambiguë."""
+    if nom in OPTIONS_PIP:
+        return nom
+    candidates = [o for o in OPTIONS_PIP if o.startswith(nom)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _options_pip(jetons):
+    """[(option longue, valeur)] d'une ligne d'options, lue comme optparse la lit ; lève
+    ValueError pour une option inconnue, ambiguë, ou dont la valeur manque : pip refuserait
+    le fichier."""
+    resultat, i = [], 0
+    while i < len(jetons):
+        jeton = jetons[i]
+        i += 1
+        if jeton == "--":
+            break
+        if jeton.startswith("--"):
+            nom, egal, valeur = jeton.partition("=")
+            longue = _option_longue(nom)
+            if longue is None:
+                raise ValueError(nom)
+            if not OPTIONS_PIP[longue][1]:
+                if egal:
+                    raise ValueError(nom)
+                resultat.append((longue, ""))
+                continue
+        elif jeton.startswith("-") and len(jeton) > 1:
+            longue, valeur, egal = COURTES_PIP.get(jeton[:2]), jeton[2:], bool(jeton[2:])
+            if longue is None:
+                raise ValueError(jeton[:2])
+        else:
+            continue  # argument : pip l'ignore sur une ligne d'options
+        if not egal:
+            if i >= len(jetons):
+                raise ValueError(longue)
+            valeur = jetons[i]
+            i += 1
+        resultat.append((longue, valeur))
+    return resultat
 
 
 def _requirements(fichier, lignes, inv):
@@ -267,18 +324,23 @@ def _requirements(fichier, lignes, inv):
             continue
         ligne = citer(fichier, lignes, numero)
         if texte.startswith("-"):
-            jetons = texte.split()
-            option = jetons[0].split("=", 1)[0]
-            if option in ("-i", "--index-url", "--extra-index-url", "-f", "--find-links"):
-                valeur = _valeur_option(jetons)
-                if valeur:
+            try:
+                options = _options_pip(shlex.split(texte))
+            except ValueError:
+                inv.non_verifies.append((f"{fichier}, ligne {numero}", "option inconnue, ambiguë ou sans valeur : pip "
+                                                                       "refuserait le fichier ; ligne non lue"))
+                continue
+            for option, valeur in options:
+                sens = OPTIONS_PIP[option][0]
+                if sens == "index" and valeur:
                     inv.registres.append(_registre(fichier, lignes, valeur, numero))
-            elif option in ("-e", "--editable"):
-                valeur = _valeur_option(jetons)
-                if not valeur:
-                    raise ErreurLecture(f"option {option} sans valeur ligne {numero}")
-                declarations.append(_declaration_directe(fichier, valeur, ligne))
-                tout_fige = False
+                elif sens == "editable":
+                    if not valeur.strip():
+                        raise ErreurLecture(f"option {option} sans valeur ligne {numero}")
+                    declarations.append(_declaration_directe(fichier, valeur, ligne))
+                    tout_fige = False
+                elif sens == "inclusion":
+                    _inclusion(fichier, lignes, valeur, numero, ligne, inv)
             continue
         m = _OPTION.search(texte)
         exigence, options = (texte[: m.start()], texte[m.start():]) if m else (texte, "")
@@ -301,6 +363,20 @@ def _requirements(fichier, lignes, inv):
     inv.manifestes.append(Manifeste(ECO, fichier, declarations, [], False))
     if declarations and tout_fige:
         inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
+
+
+def _inclusion(fichier, lignes, valeur, numero, ligne, inv):
+    """`-r` ou `-c` : un fichier du dépôt est lu ensuite par l'inventaire ; un fichier
+    distant est une source de dépendances, citée comme un registre et non lue."""
+    valeur = valeur.strip()
+    if not valeur:
+        return
+    if _SCHEMA.match(valeur) and not valeur.lower().startswith("file:"):
+        inv.registres.append(_registre(fichier, lignes, valeur, numero))
+        inv.non_verifies.append((masquer_identifiants_url(valeur)[:200], f"inclus par {fichier}, ligne {numero} : "
+                                                                          "fichier distant, non lu"))
+    else:
+        inv.inclusions.append(Inclusion(valeur, ligne))
 
 
 # --- pyproject.toml -------------------------------------------------------------------

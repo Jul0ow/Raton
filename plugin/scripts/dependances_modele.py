@@ -26,7 +26,9 @@ MASQUE = "***"
 
 # Partie « autorité » d'une URL qui contient des identifiants : tout ce qui précède le
 # dernier « @ » avant le chemin. Un « @ » du chemin (`/@types/node`) n'en fait pas partie.
-_IDENTIFIANTS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s\"'<>`,]*@")
+# Des identifiants vides (`https://@hôte`) ne cachent rien : ils ne sont pas masqués, sinon
+# l'extrait cité ne se retrouverait plus dans le fichier (« *** » y vaut au moins un caractère).
+_IDENTIFIANTS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s\"'<>`,]+@")
 
 
 class ErreurLecture(ValueError):
@@ -62,6 +64,7 @@ class Manifeste:
     declarations: list[Declaration]
     scripts: list[Ligne]  # code de l'application exécuté à l'installation
     espace_de_travail: bool  # déclare des membres (workspaces, [tool.uv.workspace])
+    nom: str | None = None  # nom du paquet que le manifeste décrit (`name` de package.json)
 
 
 @dataclass(frozen=True)
@@ -96,12 +99,21 @@ class Registre:
     ligne: Ligne
 
 
+@dataclass(frozen=True)
+class Inclusion:
+    """Fichier de dépendances inclus par un autre (`-r` ou `-c` d'un requirements)."""
+
+    chemin: str  # tel qu'écrit : relatif au dossier du fichier qui l'inclut, ou `file:`
+    ligne: Ligne  # ligne de l'inclusion, dans le fichier qui inclut
+
+
 @dataclass
 class Inventaire:
     manifestes: list[Manifeste] = field(default_factory=list)
     verrous: list[Verrou] = field(default_factory=list)
     registres: list[Registre] = field(default_factory=list)
     non_verifies: list[tuple[str, str]] = field(default_factory=list)  # (élément, motif)
+    inclusions: list[Inclusion] = field(default_factory=list)  # lues ensuite par l'inventaire
 
 
 def masquer_identifiants_url(texte: str) -> str:
@@ -175,8 +187,10 @@ def premiere_ligne_citable(lignes: list[str]) -> int | None:
 
 def hote_url(url: str) -> str | None:
     """Nom d'hôte d'une URL (`scheme://…`), en minuscules ; None pour un chemin ou une URL
-    sans hôte."""
-    m = re.match(r"(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)", url.strip())
+    sans hôte. Une barre oblique inverse clôt l'autorité, comme pour npm, Yarn et uv, qui
+    lisent les URL selon WHATWG : dans `https://evil.example\\@pypi.org/`, l'hôte est
+    evil.example."""
+    m = re.match(r"(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)", url.strip().replace("\\", "/"))
     if not m or not m.group(1):
         return None
     return m.group(1).lower()

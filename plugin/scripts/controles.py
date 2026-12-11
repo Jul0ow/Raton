@@ -151,22 +151,24 @@ def _lignes_du_depot(depot, relatif):
     return None if err else constats._lignes(chemin)
 
 
-def _dossier_de_dependances(chemin, nom):
-    """Dépendances installées : node_modules, un environnement virtuel Python."""
-    return nom in dependances.DOSSIERS_IGNORES or os.path.lexists(os.path.join(chemin, "pyvenv.cfg"))
-
-
-def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bool = False):
+def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bool = False) -> list[str]:
     """Copie l'arbre de travail sans .git, sans liens symboliques ni fichiers spéciaux, et
     sans les fichiers de la racine que l'outil lirait quelles que soient ses options. Avec
     sans_dependances, sans les dépendances installées que le dépôt contiendrait
-    (node_modules, environnements virtuels) : ce que l'outil analyse, ce sont les
-    manifestes et les lockfiles."""
-    depot, total = Path(depot), 0
+    (node_modules, environnements virtuels réels) : ce que l'outil analyse, ce sont les
+    manifestes et les lockfiles. Renvoie les dossiers ainsi écartés, relatifs, terminés par /."""
+    depot, total, ecartes = Path(depot), 0, []
     for racine, reps, fichiers in os.walk(depot, followlinks=False):
         rel = Path(racine).relative_to(depot)
-        reps[:] = [r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r))
-                   and not (sans_dependances and _dossier_de_dependances(os.path.join(racine, r), r))]
+        gardes = []
+        for r in sorted(reps):
+            if (rel == Path(".") and r == ".git") or os.path.islink(os.path.join(racine, r)):
+                continue
+            if sans_dependances and dependances.dossier_de_dependances(os.path.join(racine, r), r):
+                ecartes.append((rel / r).as_posix() + "/")
+                continue
+            gardes.append(r)
+        reps[:] = gardes
         (dest / rel).mkdir(parents=True, exist_ok=True)
         for nom in fichiers:
             if rel == Path(".") and nom in exclus_racine:
@@ -179,6 +181,7 @@ def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bo
             if total > TAILLE_DEPOT_MAX:
                 raise ErreurFormat(f"dépôt de plus de {TAILLE_DEPOT_MAX // 1_000_000} Mo")
             shutil.copyfile(src, dest / rel / nom)
+    return ecartes
 
 
 # --- Demandes d'ignorer adressées aux outils -----------------------------------
@@ -753,7 +756,7 @@ def chaine_trivy(depot, commit, travail, contexte):
     copie, vide = travail / "arbre", travail / "vide"
     vide.mkdir()
     try:
-        copier_arbre(depot, copie, sans_dependances=True)
+        ecartes = copier_arbre(depot, copie, sans_dependances=True)
     except ErreurFormat as e:
         return Resultat("chaine_approvisionnement", "echec", str(e), outil)
     json_trivy, sbom = travail / "trivy.json", travail / "sbom.cdx.json"
@@ -776,7 +779,8 @@ def chaine_trivy(depot, commit, travail, contexte):
         rapport = convertisseur_trivy.rapport_trivy(
             depot, commit, outil["version"], sortie, base=_date_metadata(Path(bases) / "trivy" / "db" / "metadata.json"),
             racines=[copie],
-            supplementaires=suppressions(depot, "trivy"))
+            supplementaires=suppressions(depot, "trivy"),
+            non_verifies=[(d, dependances.ECARTE) for d in ecartes])
         bom = convertisseur_trivy.brut_trivy(_charger_objet_json(sbom))
     except (ErreurConversion, convertisseur_trivy.ErreurTrivy, ValueError) as e:
         return Resultat("chaine_approvisionnement", "echec", f"conversion : {e}", outil)

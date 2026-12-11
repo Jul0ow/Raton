@@ -89,7 +89,7 @@ include:
       registres: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
 ```
 
-`registres` est la liste des registres de paquets admis, publics comme privés : des noms d'hôtes en minuscules, séparés par une espace. Une dépendance prise ailleurs est un constat (voir [Règles de Raton](#règles-de-raton--ce-que-trivy-ne-vérifie-pas)). L'entrée est facultative : par défaut, PyPI, npm, Yarn et `jfrog.example.com`, à remplacer par l'hôte JFrog de l'entreprise. Son expression ne laisse passer que des noms d'hôtes, et `controles.py` les vérifie encore un par un.
+`registres` est la liste des registres de paquets admis, publics comme privés : des noms d'hôtes en minuscules, séparés par une espace. Une dépendance prise ailleurs est un constat (voir [Règles de Raton](#règles-de-raton--ce-que-trivy-ne-vérifie-pas)). L'entrée est facultative : par défaut, PyPI, npm, Yarn et `jfrog.example.com`, à remplacer par l'hôte JFrog de l'entreprise. Son expression ne laisse passer que des noms d'hôtes, et `controles.py` les vérifie encore un par un. Elle est écrite dans la commande du job, pas dans une variable : une variable passée au lancement du pipeline remplacerait celle du job, et avec elle la liste de l'équipe DevOps.
 
 On lance ensuite une revue avec quatre variables : le code de l'application, le chemin de son dépôt dans GitLab, le commit soumis et le chemin de la fiche validée.
 
@@ -498,12 +498,15 @@ Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendanc
 - **Un lockfile couvre les manifestes du même écosystème dans son dossier.** Dans un espace de travail (workspaces npm, pnpm ou Yarn ; workspace uv), le lockfile de la racine couvre les membres.
 - Un `requirements.txt` épinglé avec ses sommes est un lockfile : pip refuse alors d'installer un paquet, même indirect, qui n'y figure pas avec sa somme. Épinglé sans somme, il ne fige que les dépendances directes : c'est un manifeste.
 - Les dépendances d'un `setup.py` ne sont lues que si elles y sont écrites en toutes lettres (`install_requires=[...]`), sans rien exécuter ; sinon, le rapport les déclare non vérifiées.
-- **Sont ignorés** `.git/`, `node_modules/` et les environnements virtuels (`.venv/`, `venv/`, tout dossier qui contient un `pyvenv.cfg`). Leur contenu n'est pas vérifié, et le rapport le dit.
-- **Un fichier illisible** (syntaxe invalide, encodage, taille) compte comme absent, et le rapport le nomme dans ce qui n'a pas été vérifié. Les limites de taille sont celles de la copie de l'arbre.
+- **Les options d'un `requirements` sont lues comme pip les lit** (optparse) : une option abrégée sans ambiguïté (`--extra-index`) ou une valeur collée (`-ihttps://…`) comptent. Une option inconnue ou ambiguë, que pip refuserait, laisse sa ligne non vérifiée.
+- **Les fichiers inclus par `-r` et `-c` sont lus**, quel que soit leur nom (`requirements/base.txt`), relativement au fichier qui les inclut et de proche en proche. Un fichier inclus hors du dépôt, par un lien symbolique ou absent est déclaré non vérifié ; un fichier distant (`-r https://…`) est cité comme un registre.
+- **Sont ignorés** `.git/`, `node_modules/` et les environnements virtuels commités : un dossier qui contient un `pyvenv.cfg`, un `site-packages`, et rien d'autre que ce que venv ou virtualenv créent. Un `pyvenv.cfg` seul ne suffit pas : l'auteur cacherait ce qu'il veut. Le contenu des dossiers ignorés n'est pas vérifié, et les deux rapports, celui de Trivy et celui de Raton, les nomment.
+- **Un fichier illisible** (syntaxe invalide, encodage, taille) compte comme absent, et le rapport le nomme dans ce qui n'a pas été vérifié. Un fichier de plus de 20 Mo n'est pas lu : c'est aussi la limite de la vérification des preuves, qui sinon réfuterait un constat vrai.
+- **Une valeur du dépôt hors du format des rapports** (un paquet sans nom, un chemin qui contient `..\`) est retirée de la preuve qui la cite, ou la preuve est écartée ; un constat sans preuve restante est nommé dans ce qui n'a pas été vérifié. Une seule valeur piégée ne fait pas tomber le rapport.
 
 ### Trivy : failles connues
 
-Trivy analyse une copie de l'arbre, faite comme pour Betterleaks (sans `.git`, liens symboliques ni fichiers spéciaux), sans `node_modules/` ni environnement virtuel. Il tourne depuis un répertoire vide, avec un environnement vide :
+Trivy analyse une copie de l'arbre, faite comme pour Betterleaks (sans `.git`, liens symboliques ni fichiers spéciaux), sans `node_modules/` ni environnement virtuel ; son rapport nomme les dossiers ainsi écartés. Il tourne depuis un répertoire vide, avec un environnement vide :
 
 ```
 trivy fs <copie> --scanners vuln --pkg-types library --include-dev-deps --list-all-pkgs
@@ -557,7 +560,8 @@ Trivy dit si une version est vulnérable. Il ne dit pas si les versions sont fig
   - Retirer les registres publics impose que tout passe par JFrog, jusque sur le poste de l'auteur : un lockfile qui pointe vers `registry.npmjs.org` devient alors un constat.
   - Le manifeste d'exécution recopie la liste utilisée : un avis dit avec quels registres il a été rendu.
 
-  Un chemin à l'intérieur du dépôt, ou un membre d'un espace de travail, n'est pas une source hors registre.
+  Un chemin à l'intérieur du dépôt, ou un membre d'un espace de travail, n'est pas une source hors registre. Une adresse qui dépend d'une variable d'environnement (`registry=${NPM_REGISTRY}`) en est une : elle n'est connue qu'à la construction. L'hôte d'une URL est lu comme npm, Yarn et uv le lisent : une barre oblique inverse clôt l'autorité (`https://evil.example\@pypi.org/` vise `evil.example`).
+- **Désynchronisation** : un lockfile qui recopie les contraintes du manifeste (pnpm, npm, Yarn) en décide, alias `npm:` compris. Une dépendance vers un membre de l'espace de travail (`workspace:*`, ou un membre frère que Yarn 1 ne recopie pas) n'est pas un écart.
 - **Pourquoi haute pour un lockfile absent ou désynchronisé.** C'est à corriger avant la mise en production, au sens du [guide des constats](../plugin/references/constats.md#sévérité) :
   - la revue ne porte plus sur ce qui part en production : deux constructions du même commit peuvent installer des dépendances indirectes différentes, alors qu'un avis porte sur un commit précis ;
   - les autres contrôles deviennent aveugles : Trivy ne voit que les dépendances directes, et une dépendance indirecte compromise arrive en production sans revue ni délai de carence ;

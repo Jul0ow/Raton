@@ -115,6 +115,17 @@ def _validateur(format_):
     return Draft202012Validator(schema(format_), registry=_registre())
 
 
+@functools.cache
+def _validateur_definition(ref):
+    return Draft202012Validator({"$ref": ref}, registry=_registre())
+
+
+def conforme(ref: str, valeur) -> bool:
+    """La valeur suit-elle la définition `ref` (`urn:raton:schema:…`, éventuellement suivie de
+    `#/$defs/…`) ?"""
+    return _validateur_definition(ref).is_valid(valeur)
+
+
 def _chemin_json(erreur):
     return "/".join(str(p) for p in erreur.absolute_path) or "(racine)"
 

@@ -22,7 +22,7 @@ import constats  # noqa: E402
 import dependances  # noqa: E402
 import dependances_npm  # noqa: E402
 import dependances_python  # noqa: E402
-from dependances_modele import ErreurLecture, Inventaire, hors_du_depot, masquer_identifiants_url  # noqa: E402
+from dependances_modele import ErreurLecture, Inventaire, hors_du_depot, hote_url, masquer_identifiants_url  # noqa: E402
 
 
 def lire(fichier, texte, inv=None, lecteur=dependances_python):
@@ -1132,9 +1132,10 @@ class TestRegles(unittest.TestCase):
     def test_liens_et_dossiers_ignores(self):
         tmp, racine = depot_de({
             "node_modules/x/package.json": '{"scripts": {"postinstall": "node x.js"}}\n',
-            ".venv/lib/site-packages/y/pyproject.toml": '[project]\ndependencies = ["y"]\n',
+            ".venv/pyvenv.cfg": "home = /usr/bin\n",
+            ".venv/lib/python3.12/site-packages/y/pyproject.toml": '[project]\ndependencies = ["y"]\n',
             "env/pyvenv.cfg": "home = /usr/bin\n",
-            "env/lib/z/setup.py": "setup(install_requires=['z'])\n",
+            "env/lib/python3.12/site-packages/z/setup.py": "setup(install_requires=['z'])\n",
         })
         self.addCleanup(tmp.cleanup)
         with tempfile.TemporaryDirectory() as dehors:
@@ -1194,6 +1195,268 @@ class TestRegles(unittest.TestCase):
     def test_version_raton_egale_plugin_json(self):
         plugin = json.loads((RACINE / "plugin" / ".claude-plugin" / "plugin.json").read_text())
         self.assertEqual(dependances.VERSION_RATON, plugin["version"])
+
+
+
+def environnement_virtuel(racine, chemin):
+    """Environnement virtuel tel que `python -m venv` le crée : pyvenv.cfg, bin/, lib/…/site-packages/."""
+    base = racine / chemin
+    (base / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+    (base / "bin").mkdir()
+    (base / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    return base
+
+
+class TestContournements(unittest.TestCase):
+    """Ce qu'un auteur pourrait écrire pour faire passer une source hors des registres admis
+    sans constat, ou pour cacher des dépendances aux règles."""
+
+    def regles(self, fichiers, registres=dependances.REGISTRES_PAR_DEFAUT):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        return dependances.regles(dependances.inventorier(racine), registres)
+
+    def hors_registre(self, liste):
+        return [c for c in liste if c["regle"] == "raton:source-hors-registre"]
+
+    def test_barre_oblique_inverse_avant_l_arobase(self):
+        # npm, Yarn et uv lisent l'URL selon WHATWG : « \ » y clôt l'autorité, l'hôte est evil.example.net.
+        self.assertEqual(hote_url("https://evil.example.net\\@registry.npmjs.org/"), "evil.example.net")
+        self.assertEqual(hote_url("https://u:p@registry.npmjs.org\\x"), "registry.npmjs.org")
+        liste = self.regles({".npmrc": "registry=https://evil.example.net\\@registry.npmjs.org/\n"})
+        self.assertEqual([c["regle"] for c in liste], ["raton:source-hors-registre"])
+        self.assertIn("evil.example.net", liste[0]["titre"])
+
+    def test_options_pip_abregees_ou_collees(self):
+        # pip lit les options d'un requirements avec optparse : préfixe unique et valeur collée admis.
+        liste = self.regles({"requirements.txt": textwrap.dedent("""\
+            --extra-index https://a.evil.example/simple
+            -ihttps://b.evil.example/simple
+            --find=https://c.evil.example/roues/
+            --index-u=https://d.evil.example/simple
+            --pypi-url https://e.evil.example/simple
+            fastapi==0.162.2 --hash=sha256:0000000000000000000000000000000000000000000000000000000000000000
+            """)})
+        titres = " ".join(c["titre"] for c in self.hors_registre(liste))
+        for hote in ("a.evil.example", "b.evil.example", "c.evil.example", "d.evil.example", "e.evil.example"):
+            self.assertIn(hote, titres)
+
+    def test_option_pip_inconnue_ou_ambigue_non_verifiee(self):
+        inv = lire("requirements.txt", """
+            --frobnicate https://x.example
+            --e ./lib
+            --no-index
+            --pre
+            --trusted-host pypi.org
+            fastapi==0.162.2
+            """)
+        elements = [e for e, _ in inv.non_verifies]
+        self.assertEqual(elements, ["requirements.txt, ligne 1", "requirements.txt, ligne 2"])
+        self.assertEqual(declaration(inv, "fastapi").spec, "==0.162.2")
+
+    def test_fichiers_inclus_suivis(self):
+        liste = self.regles({
+            "requirements.txt": "-r requirements/base.txt\n--constraint=contraintes/versions.txt\n",
+            "requirements/base.txt": "django>=4\nfoo @ git+https://github.com/x/foo\n-r commun.txt\n",
+            "requirements/commun.txt": "httpx==0.28.1\n-r base.txt\n",
+            "contraintes/versions.txt": "django==5.1.4\n",
+        })
+        absents = sorted(c["preuves"][0]["emplacement"] for c in liste if c["regle"] == "raton:lockfile-absent")
+        self.assertEqual(absents, ["contraintes/versions.txt", "requirements/base.txt", "requirements/commun.txt"])
+        self.assertEqual([c["titre"] for c in self.hors_registre(liste)],
+                         ["Dépendance foo prise hors du registre (dépôt git ou autre gestionnaire de versions)"])
+
+    def test_fichiers_inclus_illisibles_non_verifies(self):
+        tmp, racine = depot_de({
+            "requirements.txt": "-r ../ailleurs.txt\n-r lien.txt\n-r https://raw.example.net/reqs.txt\n-r absent.txt\n"
+                                "-r dossier/lien/x.txt\n",
+            "vrai/x.txt": "flask>=3\n",
+        })
+        self.addCleanup(tmp.cleanup)
+        os.symlink(racine / "vrai" / "x.txt", racine / "lien.txt")
+        (racine / "dossier").mkdir()
+        os.symlink(racine / "vrai", racine / "dossier" / "lien")
+        rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT)
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertNotIn("flask", json.dumps(rapport["constats"]))
+        motifs = {e["element"]: e["motif"] for e in rapport["perimetre"]["non_verifie"]}
+        self.assertIn("hors du dépôt", motifs["../ailleurs.txt"])
+        self.assertIn("lien symbolique", motifs["lien.txt"])
+        self.assertIn("lien symbolique", motifs["dossier/lien/x.txt"])
+        self.assertIn("absent", motifs["absent.txt"])
+        self.assertEqual([c["titre"] for c in rapport["constats"]],
+                         ["Registre non admis dans requirements.txt : raw.example.net"])
+
+    def test_registre_donne_par_une_variable(self):
+        liste = self.regles({
+            ".npmrc": "registry=${NPM_REGISTRY}\n",
+            "requirements.txt": "--index-url ${PIP_INDEX_URL}\nfoo @ ${FOO_URL}\n",
+        })
+        trouves = self.hors_registre(liste)
+        self.assertEqual(sorted(c["titre"] for c in trouves), [
+            "Dépendance foo prise hors du registre (chemin hors du dépôt)",
+            "Registre non admis dans .npmrc : ${NPM_REGISTRY}",
+            "Registre non admis dans requirements.txt : ${PIP_INDEX_URL}",
+        ])
+        for c in trouves:
+            self.assertIn("variable d'environnement", c["description"])
+
+    def test_pyvenv_cfg_seul_ne_cache_rien(self):
+        tmp, racine = depot_de({
+            "app/pyvenv.cfg": "home = /usr/bin\n",
+            "app/requirements.txt": "django>=4\n",
+            "venv/requirements.txt": "flask>=3\n",
+            "faux/pyvenv.cfg": "home = /usr/bin\n",
+            "faux/lib/python3.12/site-packages/.keep": "",
+            "faux/requirements.txt": "httpx>=0.28\n",
+        })
+        self.addCleanup(tmp.cleanup)
+        vrai = environnement_virtuel(racine, "outils/.venv")
+        (vrai / "lib" / "python3.12" / "site-packages" / "y").mkdir()
+        (vrai / "lib" / "python3.12" / "site-packages" / "y" / "pyproject.toml").write_text(
+            '[project]\ndependencies = ["y"]\n')
+        rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT)
+        absents = sorted(c["preuves"][0]["emplacement"] for c in rapport["constats"])
+        self.assertEqual(absents, ["app/requirements.txt", "faux/requirements.txt", "venv/requirements.txt"])
+        elements = [e["element"] for e in rapport["perimetre"]["non_verifie"]]
+        self.assertIn("outils/.venv/", elements)
+        self.assertNotIn("app/", elements)
+
+
+class TestPreuvesEtFormat(unittest.TestCase):
+    """Un vrai constat ne doit jamais être réfuté par sa propre preuve, ni faire tomber le
+    rapport parce qu'une valeur du dépôt sort du format."""
+
+    def rapport(self, fichiers):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        return dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT), racine
+
+    def test_memes_limites_de_taille_partout(self):
+        self.assertEqual(constats.TAILLE_FICHIER_MAX, dependances.TAILLE_FICHIER_MAX)
+
+    def test_gros_lockfile_preuves_verifiees(self):
+        lock = lock_npm({"evil": "1.0.0", "gros": "1.0.0"},
+                        {"evil": {"resolved": "https://evil.example.net/evil/-/evil-1.0.0.tgz"},
+                         "gros": {"description": "x" * 6_000_000}})
+        self.assertGreater(len(lock), 5_000_000)
+        rapport, racine = self.rapport({
+            "package.json": '{"dependencies": {"evil": "1.0.0", "gros": "1.0.0"}}\n',
+            "package-lock.json": lock,
+        })
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["raton:source-hors-registre"])
+        self.assertEqual([s[1] for s in constats.verifier(rapport, racine)], ["verifie"])
+
+    def test_identifiants_vides_non_masques(self):
+        self.assertEqual(masquer_identifiants_url("https://@evil.example.net/simple"),
+                         "https://@evil.example.net/simple")
+        rapport, racine = self.rapport({
+            "requirements.txt": "--index-url https://@evil.example.net/simple\nfastapi==0.162.2\n"})
+        self.assertIn("raton:source-hors-registre", [c["regle"] for c in rapport["constats"]])
+        self.assertEqual([s for s in constats.verifier(rapport, racine) if s[1] == "refute"], [])
+
+    def test_valeur_hors_format_ecartee_des_preuves(self):
+        rapport, racine = self.rapport({
+            "package.json": '{"dependencies": {"": "^1.0.0", "left-pad": "^1.0.0"}}\n',
+            "..\\x/requirements.txt": "django>=4\n",
+        })
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertEqual(len(rapport["constats"]), 2)
+        npm = next(c for c in rapport["constats"] if "package.json" in c["titre"])
+        self.assertEqual([p.get("paquet") for p in npm["preuves"]], [None, "left-pad"])
+        pip = next(c for c in rapport["constats"] if "requirements.txt" in c["titre"])
+        self.assertEqual(pip["preuves"], [{"type": "absence", "attendu": "lockfile"},
+                                          {"type": "dependance", "ecosysteme": "pypi", "paquet": "django"}])
+        self.assertEqual([s for s in constats.verifier(rapport, racine) if s[1] == "refute"], [])
+
+
+class TestDesynchronisationEspacesEtAlias(unittest.TestCase):
+    """Espaces de travail et alias `npm:` : un lockfile à jour ne doit pas passer pour désynchronisé."""
+
+    def desynchronises(self, fichiers):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        liste = dependances.regles(dependances.inventorier(racine), dependances.REGISTRES_PAR_DEFAUT)
+        return [c for c in liste if c["regle"] == "raton:lockfile-desynchronise"]
+
+    def test_pnpm_alias_et_espace_de_travail(self):
+        self.assertEqual(self.desynchronises({
+            "package.json": '{"dependencies": {"foo": "npm:bar@^1.0.0", "my-lib": "workspace:*"}}\n',
+            "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+            "packages/my-lib/package.json": '{"name": "my-lib", "dependencies": {"left-pad": "1.3.0"}}\n',
+            "pnpm-lock.yaml": """
+                lockfileVersion: '9.0'
+                importers:
+                  .:
+                    dependencies:
+                      foo:
+                        specifier: npm:bar@^1.0.0
+                        version: bar@1.0.0
+                      my-lib:
+                        specifier: workspace:*
+                        version: link:packages/my-lib
+                  packages/my-lib:
+                    dependencies:
+                      left-pad:
+                        specifier: 1.3.0
+                        version: 1.3.0
+                packages:
+                  bar@1.0.0:
+                    resolution: {integrity: sha512-aaaa}
+                  left-pad@1.3.0:
+                    resolution: {integrity: sha512-bbbb}
+                snapshots:
+                  bar@1.0.0: {}
+                  left-pad@1.3.0: {}
+                """,
+        }), [])
+
+    def test_yarn_berry_alias(self):
+        self.assertEqual(self.desynchronises({
+            "package.json": '{"name": "app", "dependencies": {"foo": "npm:bar@^1.0.0", "zod": "^3.23.8"}}\n',
+            "yarn.lock": """
+                __metadata:
+                  version: 8
+                  cacheKey: 10c0
+
+                "foo@npm:bar@^1.0.0":
+                  version: 1.0.0
+                  resolution: "bar@npm:1.0.0"
+                  checksum: 10c0/aaaa
+                  languageName: node
+                  linkType: hard
+
+                "zod@npm:^3.23.8":
+                  version: 3.23.8
+                  resolution: "zod@npm:3.23.8"
+                  checksum: 10c0/bbbb
+                  languageName: node
+                  linkType: hard
+
+                "app@workspace:.":
+                  version: 0.0.0-use.local
+                  resolution: "app@workspace:."
+                  languageName: unknown
+                  linkType: soft
+                """,
+        }), [])
+
+    def test_yarn_v1_membres_freres(self):
+        trouves = self.desynchronises({
+            "package.json": '{"private": true, "workspaces": ["packages/*"]}\n',
+            "packages/a/package.json": '{"name": "a", "dependencies": {"b": "^1.0.0", "left-pad": "^1.3.0", '
+                                       '"zod": "^3.23.8"}}\n',
+            "packages/b/package.json": '{"name": "b", "version": "1.0.0"}\n',
+            "yarn.lock": """
+                # yarn lockfile v1
+
+
+                left-pad@^1.3.0:
+                  version "1.3.0"
+                  resolved "https://registry.yarnpkg.com/left-pad/-/left-pad-1.3.0.tgz#5b8a3a7765dfe001261dde915589e782f8c94d1e"
+                """,
+        })
+        self.assertEqual([[p["paquet"] for p in c["preuves"]] for c in trouves], [["zod"]])
 
 
 if __name__ == "__main__":

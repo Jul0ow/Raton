@@ -33,7 +33,8 @@ spec:
     registres:
       description: "Registres de paquets admis, publics comme privés : noms d'hôtes séparés par une espace"
       default: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
-      # Passée au script par une variable, entre guillemets : rien d'autre que des noms d'hôtes.
+      # Écrite dans la commande, entre guillemets, et non dans une variable du job, qu'une
+      # variable passée au lancement remplacerait : rien d'autre que des noms d'hôtes.
       regex: ^[a-z0-9.-]+( [a-z0-9.-]+)*$
     runner_preparation:
       description: Étiquette du runner de préparation, au réseau limité à JFrog et à GitLab
@@ -78,7 +79,6 @@ raton:analyse:
   needs: [raton:preparation]
   variables:
     GIT_DEPTH: "1"  # de ce dépôt, seule la fiche sert
-    RATON_REGISTRES: "$[[ inputs.registres ]]"
   script:
     - printf '%s\n' "$RATON_COMMIT" | grep -Eqx '[0-9a-f]{40}'
     # Clone complet (l'historique est analysé), sans hook ni sous-module. Le jeton du job
@@ -87,7 +87,7 @@ raton:analyse:
     - git -C depot remote set-url origin "${CI_SERVER_URL}/${RATON_PROJET}.git"
     - git -C depot -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach "$RATON_COMMIT"
     - controles.py analyser depot --commit "$RATON_COMMIT" --fiche "$RATON_FICHE" --application "$RATON_APPLICATION"
-        --bases bases --image "$CI_JOB_IMAGE" --registres "$RATON_REGISTRES" --sortie "revue/$RATON_APPLICATION/$RATON_COMMIT"
+        --bases bases --image "$CI_JOB_IMAGE" --registres "$[[ inputs.registres ]]" --sortie "revue/$RATON_APPLICATION/$RATON_COMMIT"
   artifacts:
     when: always  # un contrôle en échec garde son manifeste : il ne doit pas passer pour un contrôle sans constat
     paths: [revue/]

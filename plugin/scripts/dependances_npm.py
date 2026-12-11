@@ -96,6 +96,7 @@ class _Ajout:
 
     def __init__(self):
         self.declarations: list[Declaration] | None = None  # None : pas un manifeste
+        self.nom: str | None = None
         self.scripts: list[Ligne] = []
         self.espace = False
         self.verrous: list[Verrou] = []
@@ -111,6 +112,7 @@ class _Ajout:
             manifeste = Manifeste(ECO, fichier_manifeste, [], [], False)
             inv.manifestes.append(manifeste)
         manifeste.declarations += self.declarations or []
+        manifeste.nom = manifeste.nom or self.nom
         manifeste.scripts += self.scripts
         manifeste.espace_de_travail = manifeste.espace_de_travail or self.espace
 
@@ -249,6 +251,7 @@ def _package_json(fichier, lignes, doc, ajout):
             _chaine(scripts[nom], f"scripts.{nom}")
             ajout.scripts.append(citer(fichier, lignes, _ligne_cle_json(lignes, nom, debut)))
     ajout.declarations = declarations
+    ajout.nom = doc["name"] if isinstance(doc.get("name"), str) and doc["name"].strip() else None
     ajout.espace = bool(doc.get("workspaces"))
 
 
@@ -414,7 +417,9 @@ def _yarn_berry(fichier, lignes, doc, ajout):
         if not descripteurs:
             raise ErreurLecture("descripteur vide")
         for nom, plage in descripteurs:
-            plage = plage[4:] if plage.startswith("npm:") else plage
+            # Yarn écrit `npm:^1.0.0` pour la plage `^1.0.0` du manifeste ; un alias
+            # `npm:bar@^1.0.0` reste tel quel, comme dans le manifeste.
+            plage = plage[4:] if plage.startswith("npm:") and "@" not in plage[4:] else plage
             contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage))
         resolution = _texte(entree.get("resolution"))
         source = None

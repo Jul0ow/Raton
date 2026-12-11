@@ -703,11 +703,13 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         super().setUp()
         (self.depot / "requirements.txt").write_text("fastapi==0.110.0\njinja2==3.1.2\n")
         for chemin in ("node_modules/left-pad/index.js", "web/node_modules/react/index.js",
-                       ".venv/lib/site.py", "outils/env/lib/site.py"):
+                       ".venv/lib/python3.12/site-packages/site.py", "outils/env/lib/python3.12/site-packages/site.py",
+                       "faux/lib/python3.12/site-packages/site.py", "faux/requirements.txt"):
             (self.depot / chemin).parent.mkdir(parents=True, exist_ok=True)
             (self.depot / chemin).write_text("module.exports = 1\n")
         (self.depot / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
         (self.depot / "outils" / "env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (self.depot / "faux" / "pyvenv.cfg").write_text("home = /usr/bin\n")  # un environnement n'a pas de requirements
 
     def lancer_main(self, *options):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -768,6 +770,16 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         self.assertNotIn(".venv", fs["dossiers"])
         self.assertNotIn("env", fs["dossiers"])  # contient pyvenv.cfg
         self.assertIn("web", fs["dossiers"])
+        self.assertIn("faux", fs["dossiers"])
+
+    def test_dossiers_ecartes_dans_le_rapport_trivy(self):
+        self.installer_faux()
+        m = self.analyser()
+        rapport = raton_formats.charger(self.sortie / self.entree(m, "chaine_approvisionnement", "trivy")["rapport"])
+        elements = [e["element"] for e in rapport["perimetre"]["non_verifie"]]
+        for dossier in ("node_modules/", "web/node_modules/", ".venv/", "outils/env/"):
+            self.assertIn(dossier, elements)
+        self.assertNotIn("faux/", elements)
 
     def test_sans_base_trivy_en_echec_raton_fait(self):
         self.installer_faux()
@@ -983,8 +995,8 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy"})
-        for nom in dans_le_shell:
+        self.assertEqual(dans_le_shell, {"base_trivy", "registres"})  # registres : test_registres_du_composant
+        for nom in ("base_trivy",):
             # GitLab évalue l'expression avec RE2, où $ est la fin du texte : \Z en Python.
             regex = re.sub(r"\$$", r"\\Z", entrees[nom]["regex"])
             for valeur in ("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
@@ -996,8 +1008,8 @@ class TestImageEtPipeline(unittest.TestCase):
 
     def test_registres_du_composant(self):
         """La liste des registres admis est une entrée que l'équipe DevOps modifie. Elle passe
-        au script par une variable, entre guillemets, et son expression n'admet que des noms
-        d'hôtes séparés par une espace."""
+        au script directement dans la commande, entre guillemets, et son expression n'admet que
+        des noms d'hôtes séparés par une espace."""
         spec, jobs = yaml.safe_load_all(COMPOSANT.read_text(encoding="utf-8"))
         entree = spec["spec"]["inputs"]["registres"]
         self.assertEqual(entree["default"].split(), list(dependances.REGISTRES_PAR_DEFAUT))
@@ -1007,8 +1019,10 @@ class TestImageEtPipeline(unittest.TestCase):
         for valeur in ("a.example; id", "$(id)", "a.example\n", "", "a.example  b.example", "`id`", 'a" b'):
             self.assertNotRegex(valeur, regex)
         analyse = jobs["raton:analyse"]
-        self.assertEqual(analyse["variables"]["RATON_REGISTRES"], "$[[ inputs.registres ]]")
-        self.assertIn('--registres "$RATON_REGISTRES"', "\n".join(analyse["script"]))
+        # Écrite dans la commande, pas dans une variable du job : une variable de pipeline
+        # passée au lancement remplacerait celle du job.
+        self.assertNotIn("RATON_REGISTRES", COMPOSANT.read_text(encoding="utf-8"))
+        self.assertIn('--registres "$[[ inputs.registres ]]"', "\n".join(analyse["script"]))
 
     def test_droits_du_gestionnaire_restreints(self):
         """Sans rbac.rules, le chart donne tous les droits du groupe principal, Secrets compris."""

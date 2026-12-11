@@ -188,11 +188,46 @@ class TestConversionTrivy(unittest.TestCase):
         self.assertEqual(len(rapport["constats"][0]["preuves"]), 2)
 
     def test_chemins_absolus_ramenes(self):
-        rapport = convertir(sortie_trivy(resultat("/travail/copie/api/requirements.txt", "pip",
-                                                  [paquet("x", "1.0", type_="pip")],
-                                                  [faille("CVE-2025-1", "x", "1.0", "HIGH")])),
-                            racines=["/travail/copie"])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "api").mkdir()
+            (Path(tmp) / "api" / "requirements.txt").write_text("x==1.0\n")
+            rapport = convertir(sortie_trivy(resultat("/travail/copie/api/requirements.txt", "pip",
+                                                      [paquet("x", "1.0", type_="pip")],
+                                                      [faille("CVE-2025-1", "x", "1.0", "HIGH")])),
+                                Path(tmp), racines=["/travail/copie"])
         self.assertEqual(rapport["constats"][0]["preuves"][0]["fichier"], "api/requirements.txt")
+
+    def test_nom_absent_du_fichier_preuve_sans_fichier(self):
+        """pom.xml écrit groupId et artifactId sur deux lignes : le nom de Trivy n'y figure pas
+        tel quel. La preuve ne cite pas le fichier, sinon la vérification la réfuterait."""
+        nom = "org.apache.logging.log4j:log4j-core"
+        with tempfile.TemporaryDirectory() as tmp:
+            depot = Path(tmp)
+            (depot / "pom.xml").write_text(
+                "<project>\n  <dependencies>\n    <dependency>\n"
+                "      <groupId>org.apache.logging.log4j</groupId>\n      <artifactId>log4j-core</artifactId>\n"
+                "      <version>2.14.1</version>\n    </dependency>\n  </dependencies>\n</project>\n")
+            sortie = sortie_trivy(resultat("pom.xml", "pom", [paquet(nom, "2.14.1", type_="pom")],
+                                           [faille("CVE-2021-44228", nom, "2.14.1", "CRITICAL", "2.15.0")]))
+            rapport = convertir(sortie, depot)
+            statuts = constats.verifier(rapport, depot)
+        self.assertEqual(rapport["constats"][0]["preuves"], [
+            {"type": "dependance", "ecosysteme": "maven", "paquet": nom, "version": "2.14.1"}])
+        self.assertEqual([s[1] for s in statuts], ["non_verifiable"])
+
+    def test_dossiers_ecartes_dans_le_perimetre(self):
+        rapport = convertir(sortie_trivy(), non_verifies=[("web/node_modules/", "dépendances recopiées")])
+        self.assertIn({"element": "web/node_modules/", "motif": "dépendances recopiées"},
+                      rapport["perimetre"]["non_verifie"])
+
+    def test_paquet_au_nom_vide_ecarte(self):
+        """Un lockfile piégé peut donner un paquet sans nom : le rapport reste valide."""
+        rapport = convertir(sortie_trivy(resultat("package-lock.json", "npm", [paquet("", "1.0.0")],
+                                                  [faille("CVE-2025-1", "", "1.0.0", "HIGH"),
+                                                   faille("CVE-2025-2", "a", "1.0.0", "HIGH")])))
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["CVE-2025-2"])
+        self.assertTrue(any("constat écarté" in e["element"] for e in rapport["perimetre"]["non_verifie"]))
 
     def test_target_hors_du_depot_ignore(self):
         rapport = convertir(sortie_trivy(

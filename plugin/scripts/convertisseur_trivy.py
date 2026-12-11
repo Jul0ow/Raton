@@ -43,7 +43,7 @@ ECOSYSTEMES: dict[str, str] = {
 
 PREUVES_MAX = 20
 LIGNES_CHERCHEES = 50  # au-delà de StartLine, pour retrouver la ligne qui nomme le paquet
-TAILLE_LUE_MAX = 20_000_000
+TAILLE_LUE_MAX = constats.TAILLE_FICHIER_MAX  # au-delà, la vérification des preuves ne lirait pas le fichier
 _CWE = re.compile(r"^CWE-[0-9]{1,5}$")
 
 
@@ -99,7 +99,15 @@ class _Lecteur:
     """Lignes des fichiers du dépôt, lues une fois, sans sortir du dépôt."""
 
     def __init__(self, depot: Path):
-        self.depot, self.cache = Path(depot), {}
+        self.depot, self.cache, self.textes = Path(depot), {}, {}
+
+    def nomme(self, relatif, paquet) -> bool:
+        """Le fichier nomme-t-il le paquet, comme la vérification le cherchera ?"""
+        if relatif not in self.textes:
+            lignes = self.lignes(relatif)
+            self.textes[relatif] = None if lignes is None else _nom_paquet("\n".join(lignes))
+        texte = self.textes[relatif]
+        return texte is not None and _nom_paquet(paquet) in texte
 
     def lignes(self, relatif):
         if relatif not in self.cache:
@@ -208,12 +216,16 @@ def _constat(g, lecteur):
         p = {"type": "dependance", "ecosysteme": eco, "paquet": paquet[:200]}
         if version:
             p["version"] = version[:100]
-        if len(fichier) <= 500:
+        # Le fichier n'est cité que s'il nomme le paquet tel que Trivy l'écrit : pom.xml sépare
+        # groupId et artifactId, et la vérification réfuterait la preuve.
+        if len(fichier) <= 500 and lecteur.nomme(fichier, paquet):
             p["fichier"] = fichier
             ligne = _ligne_citee(lecteur, fichier, paquet, entree)
             if ligne is not None:
                 p["ligne"] = ligne
-        preuves.append(p)
+        p = constats.preuve_au_format(p)
+        if p is not None:
+            preuves.append(p)
     c = {
         "categorie": "dependance_vulnerable",
         "severite": severite,
@@ -229,7 +241,7 @@ def _constat(g, lecteur):
     return c
 
 
-def _perimetre(base, ignores):
+def _perimetre(base, ignores, non_verifies=(), ecartes=()):
     verifie = [f"failles connues des paquets à version exacte (lockfiles, requirements épinglés), "
                f"base Trivy du {base or 'jour de la préparation (date inconnue)'}"[:200]]
     non_verifie = [
@@ -243,6 +255,10 @@ def _perimetre(base, ignores):
     ]
     if ignores:
         non_verifie.append({"element": f"{ignores} résultat(s) de Trivy", "motif": "chemin hors du dépôt : ignoré(s)"})
+    for regle in ecartes:
+        non_verifie.append({"element": f"constat écarté : {regle}"[:200],
+                            "motif": "valeur venue du dépôt hors du format des rapports"})
+    non_verifie += [{"element": e[:200], "motif": m[:200]} for e, m in non_verifies]
     return {"verifie": verifie, "non_verifie": non_verifie}
 
 
@@ -261,15 +277,23 @@ def maintenant():
 
 
 def rapport_trivy(depot: Path, commit: str, version: str, sortie: dict, date: str | None = None,
-                  base: str | None = None, racines: Sequence[str] = (), supplementaires: Sequence[dict] = ()) -> dict:
+                  base: str | None = None, racines: Sequence[str] = (), supplementaires: Sequence[dict] = (),
+                  non_verifies: Sequence[tuple[str, str]] = ()) -> dict:
     """Rapport `raton/rapport/v0` de la chaîne d'approvisionnement depuis la sortie JSON de
     `trivy fs`. `base` est la date de la base de Trivy ; `racines`, les préfixes absolus à
-    retirer des Target ; `supplementaires`, des constats sans identifiant ajoutés à la fin."""
+    retirer des Target ; `supplementaires`, des constats sans identifiant ajoutés à la fin ;
+    `non_verifies`, des (élément, motif) que Trivy n'a pas vus (dossiers écartés de la copie)."""
     resultats = _resultats(sortie)
     racines = [str(Path(r).resolve()) for r in racines] + [str(r) for r in racines]
     groupes, ignores = _groupes(resultats, racines)
     lecteur = _Lecteur(depot)
-    trouves = [_constat(g, lecteur) for g in groupes.values()]
+    trouves, ecartes = [], []
+    for g in groupes.values():
+        c = _constat(g, lecteur)
+        if c["preuves"] and constats.constat_au_format(c):
+            trouves.append(c)
+        else:
+            ecartes.append(c["regle"])
     trouves.sort(key=lambda c: (-RANG_RATON[c["severite"]], c["preuves"][0]["paquet"].lower(),
                                 c["preuves"][0].get("version", "")))
     trouves += [dict(c) for c in supplementaires]
@@ -279,7 +303,7 @@ def rapport_trivy(depot: Path, commit: str, version: str, sortie: dict, date: st
         "producteur": {"type": "outil", "nom": "trivy", "version": str(version)[:100]},
         "commit": commit,
         "date": date or maintenant(),
-        "perimetre": _perimetre(base, ignores),
+        "perimetre": _perimetre(base, ignores, non_verifies, sorted(ecartes)),
         "constats": [{"id": f"T{i:02d}", **{k: v for k, v in c.items() if k != "id"}} for i, c in enumerate(trouves, 1)],
     }
     return _masquer(rapport)
