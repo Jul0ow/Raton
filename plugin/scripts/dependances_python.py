@@ -34,6 +34,7 @@ from dependances_modele import (
     masquer_identifiants_url,
     normaliser_nom,
     normaliser_spec,
+    premiere_ligne_citable,
 )
 
 ECO = "pypi"
@@ -464,8 +465,7 @@ def _setup_py(fichier, texte, lignes, inv):
                 ligne = citer(fichier, lignes, noeud.lineno)
                 declarations.append(_declaration_pep508(fichier, noeud.value, ligne))
     if not appels:
-        premiere = next((i + 1 for i, l in enumerate(lignes) if l.strip()), 1)
-        scripts.append(citer(fichier, lignes, premiere))
+        scripts.append(citer(fichier, lignes, premiere_ligne_citable(lignes) or 1))
         inv.non_verifies.append((f"{fichier} : dépendances", "aucun appel à setup() lisible"))
     inv.manifestes.append(Manifeste(ECO, fichier, declarations, scripts, False))
 

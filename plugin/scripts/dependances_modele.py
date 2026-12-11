@@ -52,6 +52,7 @@ class Declaration:
     ligne: Ligne  # ligne de la déclaration ; ligne 1 si introuvable
     exacte: bool  # version exacte
     source: str | None  # ce qui remplace le registre : URL, dépôt git ou chemin ; None sinon
+    pair: bool = False  # npm `peerDependencies` : fournie par l'hôte, un lockfile ne la recopie pas toujours
 
 
 @dataclass
@@ -161,6 +162,15 @@ def citer(fichier: str, lignes: list[str], numero: int) -> Ligne:
     if len(extrait) > EXTRAIT_MAX:
         extrait = extrait[:EXTRAIT_MAX].rstrip("*").rstrip()
     return Ligne(fichier, numero, extrait)
+
+
+def premiere_ligne_citable(lignes: list[str]) -> int | None:
+    """Première ligne d'au moins 5 caractères significatifs (assez pour être citée en
+    preuve), sinon première ligne non vide ; None pour un texte vide."""
+    for i, ligne in enumerate(lignes):
+        if len("".join(ligne.split())) >= 5:
+            return i + 1
+    return next((i + 1 for i, ligne in enumerate(lignes) if ligne.strip()), None)
 
 
 def hote_url(url: str) -> str | None:

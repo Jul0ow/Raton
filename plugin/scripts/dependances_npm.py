@@ -36,6 +36,7 @@ from dependances_modele import (
     masquer_identifiants_url,
     normaliser_nom,
     normaliser_spec,
+    premiere_ligne_citable,
 )
 
 ECO = "npm"
@@ -75,7 +76,7 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
     elif nom == ".yarnrc.yml":
         _yarnrc_yml(fichier, lignes, _table(_yaml(texte), nom), ajout)
     elif nom == ".pnpmfile.cjs":
-        premiere = next((i + 1 for i, ligne in enumerate(lignes) if ligne.strip()), None)
+        premiere = premiere_ligne_citable(lignes)
         if premiere is not None:
             ajout.scripts.append(citer(fichier, lignes, premiere))
     elif nom == "pnpm-workspace.yaml":
@@ -239,7 +240,8 @@ def _package_json(fichier, lignes, doc, ajout):
             ligne = citer(fichier, lignes, _ligne_cle_json(lignes, nom, debut))
             source = _source(spec)
             declarations.append(Declaration(ECO, nom, masquer_identifiants_url(spec), ligne,
-                                            source is None and _exacte(spec), source))
+                                            source is None and _exacte(spec), source,
+                                            pair=section == "peerDependencies"))
     debut = _ligne_cle_json(lignes, "scripts")
     scripts = _table(doc.get("scripts"), "scripts")
     for nom in SCRIPTS_INSTALLATION:

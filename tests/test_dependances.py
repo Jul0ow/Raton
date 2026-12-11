@@ -7,7 +7,10 @@ Les lecteurs ne lancent aucun gestionnaire de paquets : ils lisent des textes. L
 leur donnent des textes écrits en ligne, au format de chaque fichier.
 """
 
+import json
+import os
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -15,6 +18,8 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 
+import constats  # noqa: E402
+import dependances  # noqa: E402
 import dependances_npm  # noqa: E402
 import dependances_python  # noqa: E402
 from dependances_modele import ErreurLecture, Inventaire, hors_du_depot, masquer_identifiants_url  # noqa: E402
@@ -534,6 +539,8 @@ class TestLectureNpm(unittest.TestCase):
             self.assertEqual(declaration(inv, nom).source, declaration(inv, nom).spec, nom)
         self.assertIsNone(declaration(inv, "alias").source)
         self.assertIsNone(declaration(inv, "next").source)
+        self.assertTrue(declaration(inv, "react-dom").pair)
+        self.assertFalse(declaration(inv, "react").pair)
 
     def test_package_json_versions_exactes(self):
         inv = lire_npm("package.json", '{"dependencies": {"a": "=1.2.3", "b": "v1.2.3", "c": "1.2.3-rc.1",'
@@ -907,6 +914,286 @@ class TestLectureNpm(unittest.TestCase):
                     lire_npm(fichier, texte)
                 except ErreurLecture:
                     pass
+
+
+COMMIT = "0" * 40
+
+
+def depot_de(fichiers):
+    """Écrit un petit dépôt dans un répertoire temporaire ; renvoie (gestionnaire, chemin)."""
+    tmp = tempfile.TemporaryDirectory()
+    racine = Path(tmp.name)
+    for chemin, texte in fichiers.items():
+        cible = racine / chemin
+        cible.parent.mkdir(parents=True, exist_ok=True)
+        cible.write_text(textwrap.dedent(texte).lstrip("\n"), encoding="utf-8")
+    return tmp, racine
+
+
+def lock_npm(racine_deps, paquets, membres=None):
+    """package-lock.json v3 : dépendances recopiées de la racine, paquets {nom: {champs}}."""
+    contenu = {"name": "app", "lockfileVersion": 3, "requires": True,
+               "packages": {"": {"name": "app", "dependencies": racine_deps}}}
+    for chemin, deps in (membres or {}).items():
+        contenu["packages"][chemin] = {"dependencies": deps}
+    for nom, champs in paquets.items():
+        contenu["packages"][f"node_modules/{nom}"] = {
+            "version": "1.0.0", "resolved": f"https://registry.npmjs.org/{nom}/-/{nom}-1.0.0.tgz", **champs}
+    return json.dumps(contenu, indent=2) + "\n"
+
+
+class TestRegles(unittest.TestCase):
+    def regles(self, fichiers, registres=dependances.REGISTRES_PAR_DEFAUT):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        return dependances.regles(dependances.inventorier(racine), registres)
+
+    def de_regle(self, liste, regle):
+        return [c for c in liste if c["regle"] == regle]
+
+    def test_lockfile_absent_requirements_epingle(self):
+        liste = self.regles({"requirements.txt": "fastapi==0.162.2\n"})
+        self.assertEqual(len(liste), 1)
+        c = liste[0]
+        self.assertEqual((c["regle"], c["categorie"], c["severite"], c["confiance"]),
+                         ("raton:lockfile-absent", "version_non_epinglee", "haute", "elevee"))
+        self.assertEqual(c["preuves"], [{"type": "absence", "attendu": "lockfile", "emplacement": "requirements.txt"}])
+        self.assertIn("pip-compile --generate-hashes", c["description"])
+
+    def test_lockfile_absent_cite_les_versions_libres(self):
+        liste = self.regles({"requirements.txt": "fastapi==0.162.2\nhttpx>=0.28\n"})
+        self.assertEqual(liste[0]["preuves"][1], {"type": "dependance", "ecosysteme": "pypi", "paquet": "httpx",
+                                                  "fichier": "requirements.txt", "ligne": 2})
+
+    def test_manifeste_sans_dependance_rien(self):
+        self.assertEqual(self.regles({"package.json": '{"name": "a", "private": true}\n'}), [])
+
+    def test_lockfile_du_meme_dossier_couvre(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"next": "14.2.24"}}\n',
+            "package-lock.json": lock_npm({"next": "14.2.24"}, {"next": {"version": "14.2.24"}}),
+        })
+        self.assertEqual(liste, [])
+
+    def test_lockfile_d_un_autre_dossier_ne_couvre_pas(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"next": "14.2.24"}}\n',
+            "package-lock.json": lock_npm({"next": "14.2.24"}, {"next": {"version": "14.2.24"}}),
+            "outils/package.json": '{"dependencies": {"zx": "8.1.0"}}\n',
+        })
+        self.assertEqual([(c["regle"], c["preuves"][0].get("emplacement")) for c in liste],
+                         [("raton:lockfile-absent", "outils/package.json")])
+
+    def test_espace_de_travail_couvre_les_membres(self):
+        liste = self.regles({
+            "package.json": '{"workspaces": ["packages/*"], "dependencies": {"next": "14.2.24"}}\n',
+            "package-lock.json": lock_npm({"next": "14.2.24"}, {"next": {}, "react": {}},
+                                          membres={"packages/web": {"react": "1.0.0"}}),
+            "packages/web/package.json": '{"dependencies": {"react": "1.0.0"}}\n',
+        })
+        self.assertEqual(self.de_regle(liste, "raton:lockfile-absent"), [])
+        self.assertEqual(liste, [])
+
+    def test_desynchronise(self):
+        liste = self.regles({
+            "package.json": '{\n  "dependencies": {\n    "next": "14.2.24",\n    "zod": "3.23.8"\n  }\n}\n',
+            "package-lock.json": lock_npm({"next": "14.2.24"}, {"next": {}}),
+        })
+        c = self.de_regle(liste, "raton:lockfile-desynchronise")
+        self.assertEqual(len(c), 1)
+        self.assertEqual((c[0]["categorie"], c[0]["severite"]), ("version_non_epinglee", "haute"))
+        self.assertEqual(c[0]["preuves"], [{"type": "dependance", "ecosysteme": "npm", "paquet": "zod",
+                                            "fichier": "package.json", "ligne": 4}])
+        liste = self.regles({
+            "package.json": '{"dependencies": {"react": "^18.2.0"}}\n',
+            "package-lock.json": lock_npm({"react": "^18.3.1"}, {"react": {}}),
+        })
+        self.assertEqual([p["paquet"] for c in self.de_regle(liste, "raton:lockfile-desynchronise")
+                          for p in c["preuves"]], ["react"])
+        liste = self.regles({
+            "pyproject.toml": '[tool.poetry.dependencies]\npython = "^3.12"\nfastapi = "^0.162"\n',
+            "poetry.lock": '[[package]]\nname = "fastapi"\nversion = "0.162.2"\nfiles = [{file = "f.whl", hash = "h"}]\n',
+        })
+        self.assertEqual(liste, [])
+
+    def test_desynchronise_ignore_les_dependances_pairs(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"next": "14.2.24"}, "peerDependencies": {"react-dom": "^18"}}\n',
+            "pnpm-lock.yaml": textwrap.dedent("""
+                lockfileVersion: '9.0'
+                importers:
+                  .:
+                    dependencies:
+                      next:
+                        specifier: 14.2.24
+                        version: 14.2.24
+                packages:
+                  next@14.2.24:
+                    resolution: {integrity: sha512-x}
+                """),
+        })
+        self.assertEqual(liste, [])
+
+    def test_source_hors_registre_dedoublonnee(self):
+        liste = self.regles({
+            "package.json": '{\n  "dependencies": {\n    "outil": "github:o/outil#abc"\n  }\n}\n',
+            "package-lock.json": lock_npm({"outil": "github:o/outil#abc"},
+                                          {"outil": {"resolved": "git+ssh://git@github.com/o/outil.git#abcdef"}}),
+        })
+        c = self.de_regle(liste, "raton:source-hors-registre")
+        self.assertEqual(len(c), 1)
+        self.assertEqual((c[0]["categorie"], c[0]["severite"], c[0]["confiance"]),
+                         ("dependance_suspecte", "moyenne", "elevee"))
+        self.assertEqual([(p["type"], p["fichier"]) for p in c[0]["preuves"]],
+                         [("code", "package.json"), ("code", "package-lock.json")])
+        self.assertEqual(c[0]["preuves"][0]["lignes"], [3, 3])
+
+    def test_registres_admis_et_modifiables(self):
+        fichiers = {
+            "package.json": '{"dependencies": {"next": "14.2.24"}}\n',
+            "package-lock.json": lock_npm({"next": "14.2.24"}, {"next": {"version": "14.2.24"}}),
+        }
+        self.assertEqual(self.regles(fichiers), [])
+        c = self.de_regle(self.regles(fichiers, ["jfrog.example.com"]), "raton:source-hors-registre")
+        self.assertEqual(len(c), 1)
+        self.assertIn("registry.npmjs.org", c[0]["titre"])
+        c = self.de_regle(self.regles({".npmrc": "registry=https://npm.ailleurs.example/\n"}),
+                          "raton:source-hors-registre")
+        self.assertEqual(len(c), 1)
+        self.assertEqual(c[0]["preuves"], [{"type": "code", "fichier": ".npmrc", "lignes": [1, 1],
+                                            "extrait": "registry=https://npm.ailleurs.example/"}])
+        self.assertEqual(self.regles({".npmrc": "registry=https://JFrog.Example.com/npm/\n"}), [])
+
+    def test_lockfile_hors_registre_groupe_par_hote(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"a": "1.0.0", "b": "1.0.0"}}\n',
+            "package-lock.json": lock_npm({"a": "1.0.0", "b": "1.0.0"}, {
+                "a": {"resolved": "https://miroir.example/a/-/a-1.0.0.tgz"},
+                "b": {"resolved": "https://miroir.example/b/-/b-1.0.0.tgz"}}),
+        })
+        c = self.de_regle(liste, "raton:source-hors-registre")
+        self.assertEqual(len(c), 1)
+        self.assertEqual(len(c[0]["preuves"]), 2)
+        self.assertIn("miroir.example", c[0]["titre"])
+
+    def test_chemins_dans_et_hors_du_depot(self):
+        liste = self.regles({"requirements.txt": "-e ./lib\n-e ../commun\n"})
+        c = self.de_regle(liste, "raton:source-hors-registre")
+        self.assertEqual(len(c), 1)
+        self.assertEqual(c[0]["preuves"][0]["extrait"], "-e ../commun")
+
+    def test_scripts_application(self):
+        liste = self.regles({"package.json": '{\n  "scripts": {\n    "postinstall": "node x.js"\n  }\n}\n'})
+        c = self.de_regle(liste, "raton:script-installation")
+        self.assertEqual(len(c), 1)
+        self.assertEqual((c[0]["categorie"], c[0]["severite"]), ("script_installation", "basse"))
+        self.assertEqual(c[0]["preuves"], [{"type": "code", "fichier": "package.json", "lignes": [3, 3],
+                                            "extrait": '"postinstall": "node x.js"'}])
+
+    def test_scripts_dependances_info(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"esbuild": "0.21.5"}}\n',
+            "package-lock.json": lock_npm({"esbuild": "0.21.5"}, {"esbuild": {"version": "0.21.5",
+                                                                                "hasInstallScript": True}}),
+        })
+        c = self.de_regle(liste, "raton:script-installation-dependance")
+        self.assertEqual(len(c), 1)
+        self.assertEqual((c[0]["categorie"], c[0]["severite"]), ("script_installation", "info"))
+        preuve = c[0]["preuves"][0]
+        self.assertEqual({k: preuve[k] for k in ("type", "ecosysteme", "paquet", "version", "fichier")},
+                         {"type": "dependance", "ecosysteme": "npm", "paquet": "esbuild", "version": "0.21.5",
+                          "fichier": "package-lock.json"})
+
+    def test_identifiants_masques(self):
+        tmp, racine = depot_de({"requirements.txt": "--extra-index-url https://u:jeton-tres-secret@x.example/simple\n"
+                                                    "fastapi==0.162.2\n"})
+        self.addCleanup(tmp.cleanup)
+        rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT)
+        self.assertNotIn("jeton-tres-secret", json.dumps(rapport, ensure_ascii=False))
+        self.assertTrue(self.de_regle(rapport["constats"], "raton:source-hors-registre"))
+
+    def test_fichier_illisible_compte_comme_absent(self):
+        tmp, racine = depot_de({"package.json": '{"dependencies": {"next": "14.2.24"}}\n', "package-lock.json": "{"})
+        self.addCleanup(tmp.cleanup)
+        rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT)
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["raton:lockfile-absent"])
+        self.assertIn("package-lock.json", [e["element"] for e in rapport["perimetre"]["non_verifie"]])
+
+    def test_fichier_non_utf8_et_trop_gros(self):
+        tmp, racine = depot_de({"package.json": '{"dependencies": {"next": "14.2.24"}}\n'})
+        self.addCleanup(tmp.cleanup)
+        (racine / "package-lock.json").write_bytes(b'{"a": "\xff"}')
+        (racine / "outils").mkdir()
+        with open(racine / "outils" / "package.json", "wb") as f:
+            f.truncate(dependances.TAILLE_FICHIER_MAX + 1)
+        inv = dependances.inventorier(racine)
+        self.assertEqual(sorted(e for e, _ in inv.non_verifies), ["outils/package.json", "package-lock.json"])
+
+    def test_liens_et_dossiers_ignores(self):
+        tmp, racine = depot_de({
+            "node_modules/x/package.json": '{"scripts": {"postinstall": "node x.js"}}\n',
+            ".venv/lib/site-packages/y/pyproject.toml": '[project]\ndependencies = ["y"]\n',
+            "env/pyvenv.cfg": "home = /usr/bin\n",
+            "env/lib/z/setup.py": "setup(install_requires=['z'])\n",
+        })
+        self.addCleanup(tmp.cleanup)
+        with tempfile.TemporaryDirectory() as dehors:
+            cible = Path(dehors) / "package.json"
+            cible.write_text('{"dependencies": {"secret": "1.0.0"}}\n')
+            os.symlink(cible, racine / "package.json")
+            self.assertEqual(dependances.fichiers_dependances(racine), [])
+            rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT)
+        self.assertEqual(rapport["constats"], [])
+        texte = json.dumps(rapport["constats"])
+        for nom in ("node_modules", ".venv", "env/", "secret"):
+            self.assertNotIn(nom, texte)
+        elements = [e["element"] for e in rapport["perimetre"]["non_verifie"]]
+        for attendu in ("node_modules/", ".venv/", "env/", "package.json"):
+            self.assertIn(attendu, elements)
+
+    def test_rapport_valide_et_preuves_verifiees(self):
+        tmp, racine = depot_de({
+            "package.json": textwrap.dedent("""
+                {
+                  "scripts": { "postinstall": "node scripts/polices.mjs" },
+                  "dependencies": {
+                    "next": "14.2.24",
+                    "react": "^18.2.0",
+                    "outil": "github:o/outil#abc",
+                    "esbuild": "0.21.5"
+                  }
+                }
+                """),
+            "package-lock.json": lock_npm(
+                {"next": "14.2.24", "react": "^18.3.1", "outil": "github:o/outil#abc", "esbuild": "0.21.5"},
+                {"next": {"version": "14.2.24"}, "react": {"version": "18.3.1"},
+                 "outil": {"resolved": "git+ssh://git@github.com/o/outil.git#abcdef"},
+                 "esbuild": {"version": "0.21.5", "hasInstallScript": True}}),
+            "api/requirements.txt": "fastapi==0.162.2\nhttpx>=0.28\n--index-url https://pypi.ailleurs.example/simple\n",
+        })
+        self.addCleanup(tmp.cleanup)
+        rapport = dependances.rapport_raton(racine, COMMIT, dependances.REGISTRES_PAR_DEFAUT, date="2026-12-11T10:00:00Z")
+        self.assertEqual(rapport["format"], "raton/rapport/v0")
+        self.assertEqual(rapport["controle"], "chaine_approvisionnement")
+        self.assertEqual(rapport["producteur"], {"type": "outil", "nom": "raton", "version": dependances.VERSION_RATON})
+        self.assertEqual(rapport["date"], "2026-12-11T10:00:00Z")
+        self.assertEqual(constats.valider_document(rapport)[1], [])
+        regles = [c["regle"] for c in rapport["constats"]]
+        self.assertEqual(sorted(set(regles)), sorted([
+            "raton:lockfile-absent", "raton:lockfile-desynchronise", "raton:source-hors-registre",
+            "raton:script-installation", "raton:script-installation-dependance"]))
+        self.assertEqual(regles, sorted(regles, key=[
+            "raton:lockfile-absent", "raton:lockfile-desynchronise", "raton:source-hors-registre",
+            "raton:script-installation", "raton:script-installation-dependance"].index))
+        self.assertEqual([c["id"] for c in rapport["constats"]],
+                         [f"R{i:02d}" for i in range(1, len(rapport["constats"]) + 1)])
+        statuts = constats.verifier(rapport, racine)
+        self.assertEqual([s for s in statuts if s[1] == "refute"], [])
+        self.assertIn("registres admis : pypi.org", " ".join(rapport["perimetre"]["verifie"]))
+
+    def test_version_raton_egale_plugin_json(self):
+        plugin = json.loads((RACINE / "plugin" / ".claude-plugin" / "plugin.json").read_text())
+        self.assertEqual(dependances.VERSION_RATON, plugin["version"])
 
 
 if __name__ == "__main__":

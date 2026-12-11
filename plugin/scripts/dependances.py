@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyyaml>=6"]
+# ///
+"""Contrôle de la chaîne d'approvisionnement : règles de Raton, ce que Trivy ne vérifie pas.
+
+Trivy dit si une version est vulnérable. Ces règles disent si les versions sont figées
+(lockfile présent et à jour), d'où viennent les paquets (registres admis), et ce qui
+s'exécute à l'installation. Elles lisent les fichiers de dépendances du dépôt sans rien
+exécuter, et produisent le rapport `chaine_approvisionnement-raton.yaml`.
+
+Le dépôt est une donnée non fiable : les liens symboliques ne sont jamais suivis, les
+fichiers trop gros ou illisibles comptent comme absents et sont déclarés non vérifiés, et
+les identifiants écrits dans les URL sont masqués dès la lecture.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import posixpath
+import re
+import stat
+from pathlib import Path
+from typing import Sequence
+
+import dependances_npm
+import dependances_python
+from dependances_modele import (
+    MASQUE,
+    Declaration,
+    ErreurLecture,
+    Inventaire,
+    Ligne,
+    Manifeste,
+    Verrou,
+    dossier_de,
+    hors_du_depot,
+    hote_url,
+    masquer_identifiants_url,
+    normaliser_nom,
+    normaliser_spec,
+)
+
+VERSION_RATON = "0.1.0"  # égale à « version » de plugin/.claude-plugin/plugin.json, absent de l'image
+REGISTRES_PAR_DEFAUT = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
+                        "jfrog.example.com")
+TAILLE_FICHIER_MAX = 20_000_000
+TAILLE_TOTALE_MAX = 200_000_000
+PREUVES_MAX = 20  # par constat, comme le schéma
+EXTRAIT_MIN = 5  # caractères significatifs d'un extrait, comme constats.py
+MASQUES_MAX = 10
+DOSSIERS_IGNORES = {"node_modules", ".venv", "venv"}
+LECTEURS = (dependances_python, dependances_npm)
+
+REGLES = ("raton:lockfile-absent", "raton:lockfile-desynchronise", "raton:source-hors-registre",
+          "raton:script-installation", "raton:script-installation-dependance")
+
+_VCS = re.compile(r"(?i)^(?:(?:git|hg|svn|bzr)\+|(?:git|ssh|github|gitlab|bitbucket|gist):)")
+_SCHEMA = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:")
+_LECTEUR_DISQUE = re.compile(r"^[A-Za-z]:[\\/]")
+_PREFIXE_CHEMIN = re.compile(r"(?i)^(?:link|portal):")
+_RACCOURCI_GITHUB = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
+
+
+# --- Parcours et lecture --------------------------------------------------------------
+
+
+def _lecteur(nom):
+    return next((lecteur for lecteur in LECTEURS if lecteur.reconnait(nom)), None)
+
+
+def _parcourir(depot: Path):
+    """(fichiers reconnus, écartés) : chemins relatifs triés des fichiers de dépendances
+    ordinaires, et (élément, motif) de ce qui n'est pas lu (dépendances commitées, liens
+    symboliques). `.git` est ignoré ; un lien symbolique n'est jamais suivi."""
+    fichiers, ecartes = [], []
+    for racine, reps, noms in os.walk(depot, followlinks=False):
+        rel = Path(racine).relative_to(depot).as_posix()
+        rel = "" if rel == "." else rel
+        gardes = []
+        for rep in sorted(reps):
+            chemin = os.path.join(racine, rep)
+            relatif = posixpath.join(rel, rep)
+            if rep == ".git" or os.path.islink(chemin):
+                continue
+            if rep in DOSSIERS_IGNORES or os.path.lexists(os.path.join(chemin, "pyvenv.cfg")):
+                ecartes.append((relatif + "/", "dépendances recopiées dans le dépôt : contenu non lu"))
+                continue
+            gardes.append(rep)
+        reps[:] = gardes
+        for nom in sorted(noms):
+            if _lecteur(nom) is None:
+                continue
+            relatif = posixpath.join(rel, nom)
+            try:
+                mode = os.lstat(os.path.join(racine, nom)).st_mode
+            except OSError:
+                ecartes.append((relatif, "illisible"))
+                continue
+            if stat.S_ISLNK(mode):
+                ecartes.append((relatif, "lien symbolique : non suivi, non lu"))
+            elif stat.S_ISREG(mode):
+                fichiers.append(relatif)
+    return sorted(fichiers), ecartes
+
+
+def fichiers_dependances(depot: Path) -> list[str]:
+    """Chemins relatifs, triés, des fichiers de dépendances reconnus ; liens symboliques
+    et dossiers ignorés non suivis."""
+    return _parcourir(Path(depot))[0]
+
+
+def _lire_octets(chemin: Path, taille: int) -> bytes:
+    fd = os.open(chemin, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(fd, "rb") as f:
+        return f.read(taille + 1)
+
+
+def inventorier(depot: Path) -> Inventaire:
+    """Lit chaque fichier de dépendances du dépôt. Un fichier trop gros, mal encodé ou
+    invalide compte comme absent, et va dans `non_verifies`."""
+    depot = Path(depot)
+    fichiers, ecartes = _parcourir(depot)
+    inv = Inventaire()
+    inv.non_verifies += ecartes
+    total = 0
+    for relatif in fichiers:
+        chemin = depot / relatif
+        try:
+            taille = os.lstat(chemin).st_size
+            if taille > TAILLE_FICHIER_MAX:
+                inv.non_verifies.append((relatif, f"plus de {TAILLE_FICHIER_MAX // 1_000_000} Mo : non lu"))
+                continue
+            if total + taille > TAILLE_TOTALE_MAX:
+                inv.non_verifies.append((relatif, f"au-delà de {TAILLE_TOTALE_MAX // 1_000_000} Mo de fichiers de "
+                                                  "dépendances : non lu"))
+                continue
+            total += taille
+            octets = _lire_octets(chemin, TAILLE_FICHIER_MAX)
+        except OSError:
+            inv.non_verifies.append((relatif, "illisible"))
+            continue
+        if len(octets) > TAILLE_FICHIER_MAX:
+            inv.non_verifies.append((relatif, f"plus de {TAILLE_FICHIER_MAX // 1_000_000} Mo : non lu"))
+            continue
+        try:
+            texte = octets.decode("utf-8").removeprefix("﻿")
+        except UnicodeDecodeError:
+            inv.non_verifies.append((relatif, "encodage illisible : UTF-8 attendu"))
+            continue
+        try:
+            _lecteur(posixpath.basename(relatif)).lire(relatif, texte, inv)
+        except ErreurLecture as e:
+            inv.non_verifies.append((relatif, (str(e) or "contenu invalide")[:200]))
+        except Exception as e:  # noqa: BLE001 — un fichier piégé ne doit pas faire tomber le contrôle
+            inv.non_verifies.append((relatif, f"lecture impossible ({type(e).__name__})"))
+    return inv
+
+
+# --- Preuves --------------------------------------------------------------------------
+
+
+def _nom_paquet(nom):
+    """Comme constats._nom_paquet, qui vérifiera la preuve."""
+    return re.sub(r"[-_.]+", "-", nom.lower())
+
+
+def _preuve_code(ligne: Ligne):
+    """Preuve `code` d'une ligne, si elle est assez longue pour être probante."""
+    significatif = "".join(ligne.extrait.replace(MASQUE, "").split())
+    if len(significatif) < EXTRAIT_MIN or ligne.extrait.count(MASQUE) > MASQUES_MAX or len(ligne.fichier) > 500:
+        return None
+    return {"type": "code", "fichier": ligne.fichier, "lignes": [ligne.ligne, ligne.ligne], "extrait": ligne.extrait}
+
+
+def _preuve_dependance(ecosysteme, paquet, ligne: Ligne, version=None):
+    preuve = {"type": "dependance", "ecosysteme": ecosysteme, "paquet": paquet[:200]}
+    if version:
+        preuve["version"] = version[:100]
+    if len(ligne.fichier) <= 500:
+        preuve["fichier"] = ligne.fichier
+        # La ligne n'est citée que si le nom y figure : la vérification la relira.
+        if _nom_paquet(paquet) in _nom_paquet(ligne.extrait):
+            preuve["ligne"] = ligne.ligne
+    return preuve
+
+
+def _sans_doublon(preuves):
+    vues, resultat = set(), []
+    for p in preuves:
+        cle = tuple(sorted((k, str(v)) for k, v in p.items()))
+        if cle not in vues:
+            vues.add(cle)
+            resultat.append(p)
+    return resultat
+
+
+def _constat(regle, categorie, severite, titre, description, preuves, cwe=None):
+    preuves = _sans_doublon(preuves)
+    total = len(preuves)
+    if total > PREUVES_MAX:
+        description += f" {total} emplacements, les {PREUVES_MAX} premiers cités."
+    c = {"categorie": categorie, "severite": severite, "confiance": "elevee", "titre": titre[:200],
+         "description": description[:2000], "regle": regle}
+    if cwe:
+        c["cwe"] = cwe
+    c["preuves"] = preuves[:PREUVES_MAX]
+    return c
+
+
+# --- Couverture des manifestes par les lockfiles --------------------------------------
+
+
+def _sous_dossier(dossier, parent):
+    return dossier != parent and (parent == "" or dossier.startswith(parent + "/"))
+
+
+def _verrous_couvrants(inv: Inventaire, manifeste: Manifeste) -> list[Verrou]:
+    """Un lockfile couvre les manifestes du même écosystème dans son dossier, et ceux des
+    sous-dossiers quand le manifeste de son dossier déclare un espace de travail."""
+    dossier = dossier_de(manifeste.fichier)
+    resultat = []
+    for verrou in inv.verrous:
+        if verrou.ecosysteme != manifeste.ecosysteme:
+            continue
+        dv = dossier_de(verrou.fichier)
+        espace = any(m.ecosysteme == verrou.ecosysteme and dossier_de(m.fichier) == dv and m.espace_de_travail
+                     for m in inv.manifestes)
+        if dv == dossier or (espace and _sous_dossier(dossier, dv)):
+            resultat.append(verrou)
+    return resultat
+
+
+def _commande(manifeste: Manifeste):
+    nom = posixpath.basename(manifeste.fichier)
+    if manifeste.ecosysteme == "npm":
+        return "`npm install` (ou `pnpm install`, `yarn install`), puis commiter le lockfile produit"
+    if nom == "pyproject.toml":
+        return "`uv lock` (ou `poetry lock`), puis commiter le lockfile produit"
+    return ("`pip-compile --generate-hashes` (pip-tools) ou `uv pip compile --generate-hashes`, qui écrivent un "
+            "requirements épinglé avec ses sommes, puis le commiter")
+
+
+def _lockfile_absent(inv: Inventaire):
+    resultat = []
+    for m in sorted(inv.manifestes, key=lambda m: m.fichier):
+        if not m.declarations or _verrous_couvrants(inv, m):
+            continue
+        libres = [d for d in m.declarations if not d.exacte]
+        preuves = [{"type": "absence", "attendu": "lockfile", "emplacement": m.fichier}]
+        preuves += [_preuve_dependance(d.ecosysteme, d.paquet, d.ligne) for d in libres]
+        n, k = len(m.declarations), len(libres)
+        description = (
+            f"{m.fichier} déclare {n} dépendance(s), dont {k} sans version exacte, et aucun lockfile ne le couvre. "
+            "Deux constructions du même commit peuvent installer des versions différentes, en particulier des "
+            "dépendances indirectes : la revue ne porte plus sur ce qui partira en production, et Trivy ne voit que "
+            "les versions exactes. Une dépendance indirecte compromise arriverait sans revue. "
+            f"Corriger : {_commande(m)}."
+        )
+        resultat.append(_constat("raton:lockfile-absent", "version_non_epinglee", "haute",
+                                 f"Aucun lockfile pour {m.fichier}", description, preuves))
+    return resultat
+
+
+def _en_accord(verrou: Verrou, manifeste: Manifeste, declaration: Declaration, noms_du_verrou) -> bool:
+    nom = normaliser_nom(declaration.ecosysteme, declaration.paquet)
+    if nom not in noms_du_verrou:
+        return False
+    recopie = verrou.recopie.get(manifeste.fichier, verrou.recopie.get("*"))
+    if recopie is None:
+        return True
+    return normaliser_spec(declaration.spec) in recopie.get(nom, set())
+
+
+def _desynchronise(inv: Inventaire):
+    noms = {id(v): {normaliser_nom(v.ecosysteme, p.paquet) for p in v.paquets} for v in inv.verrous}
+    resultat = []
+    for m in sorted(inv.manifestes, key=lambda m: m.fichier):
+        verrous = _verrous_couvrants(inv, m)
+        if not verrous:
+            continue
+        # Une déclaration est à jour si un lockfile qui couvre le manifeste en est d'accord :
+        # un dossier peut en garder un second, que l'installation n'utilise pas.
+        ecarts = [d for d in m.declarations if d.source is None and not d.pair
+                  and not any(_en_accord(v, m, d, noms[id(v)]) for v in verrous)]
+        if not ecarts:
+            continue
+        cites = ", ".join(d.paquet for d in ecarts[:10]) + (" …" if len(ecarts) > 10 else "")
+        lockfiles = ", ".join(v.fichier for v in verrous)
+        description = (
+            f"{m.fichier} déclare {len(ecarts)} dépendance(s) absente(s) de son lockfile ({lockfiles}), ou avec une "
+            f"autre contrainte que celle qu'il recopie : {cites}. Le manifeste a changé sans que le lockfile soit "
+            "régénéré : l'installation suit le lockfile, ou échoue (`npm ci`), et ce qui part en production n'est "
+            f"pas ce que le manifeste annonce. Corriger : {_commande(m)}."
+        )
+        preuves = [_preuve_dependance(d.ecosysteme, d.paquet, d.ligne) for d in ecarts]
+        resultat.append(_constat("raton:lockfile-desynchronise", "version_non_epinglee", "haute",
+                                 f"Lockfile désynchronisé de {m.fichier}", description, preuves))
+    return resultat
+
+
+# --- Sources hors registre ------------------------------------------------------------
+
+
+def _genre_source(source: str, raccourci_github: bool) -> str:
+    """vcs, url, chemin ou autre."""
+    s = source.strip()
+    if _VCS.match(s) or (raccourci_github and _RACCOURCI_GITHUB.match(s)):
+        return "vcs"
+    if re.match(r"(?i)^https?://", s):
+        return "url"
+    if s.lower().startswith("file:") or _PREFIXE_CHEMIN.match(s) or _LECTEUR_DISQUE.match(s) or not _SCHEMA.match(s):
+        return "chemin"
+    return "autre"
+
+
+def _hors_registre(genre: str, source: str, fichier: str, admis) -> bool:
+    if genre == "url":
+        return hote_url(source) not in admis
+    if genre == "chemin":
+        return hors_du_depot(dossier_de(fichier), _PREFIXE_CHEMIN.sub("", source.strip()))
+    return True
+
+
+GENRES = {"vcs": "dépôt git ou autre gestionnaire de versions", "url": "URL", "chemin": "chemin hors du dépôt",
+          "autre": "source inconnue"}
+
+RISQUE_SOURCE = (
+    "Le code ne vient pas d'un registre admis : il échappe aux contrôles faits à l'entrée du registre de l'entreprise, "
+    "et les bases de failles ne le connaissent pas sous ce nom et cette version. Une référence git qui n'est pas un "
+    "commit peut changer sans que le dépôt change. "
+)
+
+
+def _sources_hors_registre(inv: Inventaire, admis):
+    par_dependance, par_hote, registres = {}, {}, []
+    for m in inv.manifestes:
+        for d in m.declarations:
+            if d.source is None:
+                continue
+            genre = _genre_source(d.source, raccourci_github=d.ecosysteme == "npm")
+            if _hors_registre(genre, d.source, d.ligne.fichier, admis):
+                groupe = par_dependance.setdefault((d.ecosysteme, normaliser_nom(d.ecosysteme, d.paquet)),
+                                                   {"nom": d.paquet, "genres": set(), "lignes": []})
+                groupe["genres"].add(genre)
+                groupe["lignes"].append(("dependance", d.paquet, d.ligne))
+    for v in inv.verrous:
+        for p in v.paquets:
+            if p.source is None:
+                continue
+            genre = _genre_source(p.source, raccourci_github=False)
+            if not _hors_registre(genre, p.source, p.ligne.fichier, admis):
+                continue
+            cle = (v.ecosysteme, normaliser_nom(v.ecosysteme, p.paquet))
+            if genre == "url" and cle not in par_dependance:
+                # Un paquet ordinaire tiré d'un registre non admis : regroupé par lockfile et par hôte.
+                groupe = par_hote.setdefault((v.fichier, hote_url(p.source) or "?"), {"ecosysteme": v.ecosysteme,
+                                                                                      "lignes": []})
+                groupe["lignes"].append(("dependance", p.paquet, p.ligne))
+            else:
+                groupe = par_dependance.setdefault(cle, {"nom": p.paquet, "genres": set(), "lignes": []})
+                groupe["genres"].add(genre)
+                groupe["lignes"].append(("dependance", p.paquet, p.ligne))
+    for r in inv.registres:
+        if r.hote is not None:
+            hors = r.hote not in admis
+        else:
+            hors = _hors_registre(_genre_source(r.url, False), r.url, r.ligne.fichier, admis)
+        if hors:
+            registres.append(r)
+
+    resultat = []
+    for (eco, _), groupe in sorted(par_dependance.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        preuves = _preuves_lignes(inv, eco, groupe["lignes"])
+        genres = ", ".join(GENRES[g] for g in sorted(groupe["genres"]))
+        description = (f"La dépendance {groupe['nom']} ({eco}) est prise ailleurs que dans un registre admis : "
+                       f"{genres}. {RISQUE_SOURCE}Corriger : la publier dans le registre de l'entreprise, ou la "
+                       "remplacer par un paquet du registre, à une version exacte.")
+        resultat.append(_constat("raton:source-hors-registre", "dependance_suspecte", "moyenne",
+                                 f"Dépendance {groupe['nom']} prise hors du registre ({genres})", description,
+                                 preuves, cwe="CWE-829"))
+    for (fichier, hote), groupe in sorted(par_hote.items()):
+        n = len({nom for _, nom, _ in groupe["lignes"]})
+        preuves = _preuves_lignes(inv, groupe["ecosysteme"], groupe["lignes"])
+        description = (f"{fichier} fait télécharger {n} paquet(s) depuis {hote}, qui n'est pas dans la liste des "
+                       f"registres admis. {RISQUE_SOURCE}Corriger : régénérer le lockfile en passant par le registre "
+                       "de l'entreprise, ou faire ajouter cet hôte à la liste (entrée `registres` du composant) par "
+                       "l'équipe DevOps.")
+        resultat.append(_constat("raton:source-hors-registre", "dependance_suspecte", "moyenne",
+                                 f"{n} paquet(s) de {fichier} téléchargé(s) depuis {hote}, registre non admis",
+                                 description, preuves, cwe="CWE-829"))
+    for r in sorted(registres, key=lambda r: (r.ligne.fichier, r.ligne.ligne)):
+        preuve = _preuve_code(r.ligne)
+        if preuve is None:
+            inv.non_verifies.append((f"{r.ligne.fichier}, ligne {r.ligne.ligne}", "registre cité sur une ligne trop "
+                                                                                    "courte pour servir de preuve"))
+            continue
+        cible = r.hote or r.url
+        description = (f"{r.ligne.fichier} fait chercher des paquets sur {cible}, qui n'est pas dans la liste des "
+                       "registres admis. Les paquets qui en viennent échappent aux contrôles du registre de "
+                       "l'entreprise, et un index supplémentaire permet de substituer un paquet privé par un paquet "
+                       "public du même nom. Corriger : passer par le registre de l'entreprise, ou faire ajouter ce "
+                       "registre à la liste (entrée `registres` du composant) par l'équipe DevOps.")
+        resultat.append(_constat("raton:source-hors-registre", "dependance_suspecte", "moyenne",
+                                 f"Registre non admis dans {r.ligne.fichier} : {cible}", description, [preuve],
+                                 cwe="CWE-829"))
+    return resultat
+
+
+def _preuves_lignes(inv, ecosysteme, lignes):
+    preuves = []
+    for _, paquet, ligne in lignes:  # manifestes d'abord, puis lockfiles, chacun dans l'ordre des fichiers
+        preuves.append(_preuve_code(ligne) or _preuve_dependance(ecosysteme, paquet, ligne))
+    return preuves
+
+
+# --- Scripts d'installation -----------------------------------------------------------
+
+
+def _scripts(inv: Inventaire):
+    resultat = []
+    lignes = sorted({s for m in inv.manifestes for s in m.scripts}, key=lambda s: (s.fichier, s.ligne))
+    for ligne in lignes:
+        preuve = _preuve_code(ligne)
+        if preuve is None:
+            inv.non_verifies.append((f"{ligne.fichier}, ligne {ligne.ligne}", "script d'installation sur une ligne "
+                                                                              "trop courte pour servir de preuve"))
+            continue
+        description = (
+            f"{ligne.fichier}, ligne {ligne.ligne} : ce code de l'application s'exécute à l'installation des "
+            "dépendances, sur la machine qui construit l'application, avec ses droits et ses secrets. C'est parfois "
+            "légitime (générer des fichiers, installer des crochets git). Les agents relecteurs le liront, et "
+            "l'analyse dynamique observera ce qu'il fait. S'il n'est pas nécessaire, le retirer."
+        )
+        resultat.append(_constat("raton:script-installation", "script_installation", "basse",
+                                 f"Code exécuté à l'installation ({ligne.fichier}, ligne {ligne.ligne})",
+                                 description, [preuve]))
+    return resultat
+
+
+def _scripts_dependances(inv: Inventaire):
+    groupes = {}
+    for v in inv.verrous:
+        for p in v.paquets:
+            if p.script_installation:
+                cle = (v.ecosysteme, normaliser_nom(v.ecosysteme, p.paquet), p.version)
+                groupes.setdefault(cle, []).append(p)
+    resultat = []
+    for (eco, _, version), paquets in sorted(groupes.items()):
+        nom = paquets[0].paquet
+        preuves = [_preuve_dependance(eco, p.paquet, p.ligne, version=version) for p in paquets]
+        description = (
+            f"Le lockfile indique que {nom} {version} ({eco}) exécute du code à son installation : script "
+            "d'installation npm, construction pnpm, ou paquet Python sans wheel, construit depuis ses sources. "
+            "C'est courant et souvent légitime (compilation d'un module natif, téléchargement d'un binaire). Le "
+            "constat ne compte pas dans la note : il signale à l'analyse dynamique et à la phase registre quoi "
+            "examiner."
+        )
+        resultat.append(_constat("raton:script-installation-dependance", "script_installation", "info",
+                                 f"{nom} {version} exécute du code à son installation".replace("  ", " "),
+                                 description, preuves))
+    return resultat
+
+
+# --- Règles et rapport ----------------------------------------------------------------
+
+
+def _hotes_admis(registres: Sequence[str]) -> list[str]:
+    """Noms d'hôtes admis, en minuscules, sans doublon, dans l'ordre donné."""
+    return list(dict.fromkeys(h.strip().lower().rstrip(".") for h in registres if h and h.strip()))
+
+
+def regles(inv: Inventaire, registres: Sequence[str]) -> list[dict]:
+    """Constats des règles de Raton, sans identifiant, dans l'ordre des règles."""
+    admis = set(_hotes_admis(registres))
+    return (_lockfile_absent(inv) + _desynchronise(inv) + _sources_hors_registre(inv, admis) + _scripts(inv)
+            + _scripts_dependances(inv))
+
+
+NON_VERIFIE = (
+    ("contenu de node_modules/ et des environnements virtuels commités", "dépendances recopiées dans le dépôt : "
+                                                                          "non lues"),
+    ("dépendances des autres écosystèmes (Go, Java, Rust…)", "les règles de Raton ne lisent que Python et "
+                                                             "JavaScript ; Trivy cherche leurs failles"),
+    ("ce que font réellement les scripts d'installation", "rien n'est exécuté : relève de l'analyse dynamique"),
+    ("existence, ancienneté et réputation des paquets, paquets malveillants connus", "phase registre et "
+                                                                                     "osv-scanner (parties 2 et 3)"),
+    ("licences des dépendances", "écartées pour l'instant (décision 22)"),
+)
+
+
+def maintenant():
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _masquer_partout(valeur):
+    """Dernier filet : aucune chaîne du rapport ne garde d'identifiants dans une URL."""
+    if isinstance(valeur, str):
+        return masquer_identifiants_url(valeur)
+    if isinstance(valeur, list):
+        return [_masquer_partout(v) for v in valeur]
+    if isinstance(valeur, dict):
+        return {k: _masquer_partout(v) for k, v in valeur.items()}
+    return valeur
+
+
+def rapport_raton(depot: Path, commit: str, registres: Sequence[str], date: str | None = None) -> dict:
+    """Rapport `raton/rapport/v0` des règles de Raton sur le dépôt, au commit relu."""
+    inv = inventorier(Path(depot))
+    trouves = regles(inv, registres)
+    admis = ", ".join(_hotes_admis(registres)) or "aucun"
+    non_verifie = [{"element": e[:200], "motif": m[:200]} for e, m in inv.non_verifies]
+    non_verifie += [{"element": e, "motif": m} for e, m in NON_VERIFIE]
+    rapport = {
+        "format": "raton/rapport/v0",
+        "controle": "chaine_approvisionnement",
+        "producteur": {"type": "outil", "nom": "raton", "version": VERSION_RATON},
+        "commit": commit,
+        "date": date or maintenant(),
+        "perimetre": {
+            "verifie": [
+                "manifestes, lockfiles et configurations de pip, uv, Poetry, npm, pnpm et Yarn au commit relu, lus "
+                "sans rien exécuter",
+                f"registres admis : {admis}"[:200],
+            ],
+            "non_verifie": non_verifie,
+        },
+        "constats": [{"id": f"R{i:02d}", **c} for i, c in enumerate(trouves, 1)],
+    }
+    return _masquer_partout(rapport)
