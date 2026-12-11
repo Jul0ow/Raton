@@ -52,7 +52,7 @@ Situations que la spécification implique sans les détailler, et qu'un utilisat
 
 ---
 
-### Tâche 1 : vérifier Trivy 0.76.1 sur son code
+### Task 1: vérifier Trivy 0.76.1 sur son code
 
 Comme pour Betterleaks à la décision 19, la spécification laisse des points à vérifier sur le code de l'outil. Les réponses fixent les options passées à Trivy (tâche 6) et les champs lus par le convertisseur (tâche 5).
 
@@ -73,7 +73,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 2 : modèle de données et lecture des fichiers Python
+### Task 2: modèle de données et lecture des fichiers Python
 
 **Fichiers :**
 - Créer : `plugin/scripts/dependances_modele.py`
@@ -186,7 +186,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 3 : lecture des fichiers npm, pnpm et Yarn
+### Task 3: lecture des fichiers npm, pnpm et Yarn
 
 **Fichiers :**
 - Créer : `plugin/scripts/dependances_npm.py`
@@ -233,7 +233,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 4 : règles de Raton et rapport
+### Task 4: règles de Raton et rapport
 
 **Fichiers :**
 - Créer : `plugin/scripts/dependances.py`
@@ -303,7 +303,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 5 : convertisseur Trivy
+### Task 5: convertisseur Trivy
 
 **Fichiers :**
 - Créer : `plugin/scripts/convertisseur_trivy.py`
@@ -358,7 +358,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 6 : orchestration dans `controles.py` et manifeste d'exécution
+### Task 6: orchestration dans `controles.py` et manifeste d'exécution
 
 **Fichiers :**
 - Modifier : `plugin/scripts/controles.py`
@@ -450,7 +450,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 7 : entrée `registres` du composant GitLab
+### Task 7: entrée `registres` du composant GitLab
 
 **Fichiers :**
 - Modifier : `templates/controles.yml`
@@ -481,7 +481,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 8 : cas du corpus `planning-conges`
+### Task 8: cas du corpus `planning-conges`
 
 **Fichiers :**
 - Créer : `corpus/planning-conges/README.md`, `attendu.yaml`, `qualification.yaml`
@@ -532,7 +532,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 9 : corrigés des cas existants
+### Task 9: corrigés des cas existants
 
 **Fichiers :**
 - Modifier : `corpus/notes-de-frais/attendu.yaml` (`A05`), `corpus/reservation-salles/attendu.yaml` (`A04`)
@@ -567,7 +567,7 @@ Comme pour Betterleaks à la décision 19, la spécification laisse des points �
 
 ---
 
-### Tâche 10 : documentation d'ensemble et vérification finale
+### Task 10: documentation d'ensemble et vérification finale
 
 **Fichiers :**
 - Modifier :
