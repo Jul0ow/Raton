@@ -1,13 +1,16 @@
-"""Tests des cas du corpus dont le dépôt est construit par un script.
+"""Tests des cas du corpus mesurés par les contrôles déterministes.
 
 Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 
 Le cas reservation-salles est construit dans un répertoire temporaire. Betterleaks n'est
 pas installé dans l'environnement de développement : la conversion est testée sur la
 sortie que Betterleaks devrait produire, d'après ses règles par défaut en version 1.10.1.
+Le cas planning-conges est versionné tel quel ; Trivy n'est pas installé non plus, et sa
+sortie est construite d'après son format JSON en version 0.76.1.
 """
 
 import collections
+import json
 import math
 import os
 import re
@@ -19,12 +22,15 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 CAS = RACINE / "corpus" / "reservation-salles"
+PLANNING = RACINE / "corpus" / "planning-conges"
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 sys.path.insert(0, str(CAS))
 
 import construire  # noqa: E402
 import constats  # noqa: E402
 import controles  # noqa: E402
+import convertisseur_trivy  # noqa: E402
+import dependances  # noqa: E402
 import dossier  # noqa: E402
 import flux  # noqa: E402
 import qualification  # noqa: E402
@@ -313,6 +319,118 @@ class TestReservationSalles(unittest.TestCase):
         self.assertEqual(calcul.palier, 2)
         self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(2))
         self.assertIn("secrets", fiche["exigences"]["controles"])
+
+
+def sortie_trivy_planning(depot):
+    """Sortie que `trivy fs` 0.76.1 donnerait sur le dépôt de planning-conges, d'après son
+    format JSON : un paquet par entrée du lockfile, aux lignes réelles du fichier. La seule
+    faille connue est celle de next."""
+    texte = (depot / "package-lock.json").read_text(encoding="utf-8")
+    lignes, lock = texte.splitlines(), json.loads(texte)
+    directs = set(lock["packages"][""].get("dependencies", {})) | set(lock["packages"][""].get("devDependencies", {}))
+    paquets = []
+    for cle, entree in lock["packages"].items():
+        if not cle:
+            continue
+        nom, version = cle.rsplit("node_modules/", 1)[1], entree["version"]
+        debut = lignes.index(f'    "{cle}": {{') + 1
+        fin = next(i for i in range(debut, len(lignes)) if lignes[i] in ("    }", "    },")) + 1
+        p = {"ID": f"{nom}@{version}", "Name": nom, "Identifier": {"PURL": f"pkg:npm/{nom.replace('@', '%40')}@{version}"},
+             "Version": version, "Relationship": "direct" if nom in directs else "indirect",
+             "Locations": [{"StartLine": debut, "EndLine": fin}]}
+        if entree.get("dev"):
+            p["Dev"] = True
+        paquets.append(p)
+    faille = {
+        "VulnerabilityID": "CVE-2025-29927", "PkgID": "next@14.2.24", "PkgName": "next",
+        "PkgIdentifier": {"PURL": "pkg:npm/next@14.2.24"}, "InstalledVersion": "14.2.24", "FixedVersion": "14.2.25",
+        "Status": "fixed", "Severity": "CRITICAL", "CweIDs": ["CWE-285"],
+        "PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-29927",
+        "Title": "nextjs: Authorization Bypass in Next.js Middleware",
+    }
+    return {"SchemaVersion": 2, "Trivy": {"Version": "0.76.1"}, "CreatedAt": "2026-12-11T10:00:00Z",
+            "ArtifactName": ".", "ArtifactType": "filesystem",
+            "Results": [{"Target": "package-lock.json", "Class": "lang-pkgs", "Type": "npm", "Packages": paquets,
+                         "Vulnerabilities": [faille]}]}
+
+
+class TestPlanningConges(unittest.TestCase):
+    """Chaîne d'approvisionnement : faille connue de next, dépendance prise dans un dépôt
+    git, script d'installation."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.depot = PLANNING / "depot"
+        cls.attendu = raton_formats.charger(PLANNING / "attendu.yaml")
+        cls.commit = raton_formats.charger(cls.depot / ".raton" / "technique.yaml")["source"]["commit"]
+
+    def rapports(self):
+        trivy = convertisseur_trivy.rapport_trivy(self.depot, self.commit, "0.76.1", sortie_trivy_planning(self.depot),
+                                                  date="2026-12-11T10:00:00Z", base="2026-12-11T06:00:00Z")
+        raton = dependances.rapport_raton(self.depot, self.commit, dependances.REGISTRES_PAR_DEFAUT,
+                                          date="2026-12-11T10:00:00Z")
+        return trivy, raton
+
+    def test_corrige_valide(self):
+        format_, erreurs, avert = constats.valider_document(self.attendu)
+        self.assertEqual((format_, erreurs, avert), ("raton/attendu/v0", [], []))
+        for c in self.attendu["constats"]:
+            self.assertEqual(c["detecte_par"], ["chaine_approvisionnement"], c["id"])
+
+    def test_preuves_presentes_dans_le_depot(self):
+        for id_, statut, details in constats.verifier(self.attendu, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+
+    def test_lockfile_coherent(self):
+        manifeste = json.loads((self.depot / "package.json").read_text(encoding="utf-8"))
+        racine = json.loads((self.depot / "package-lock.json").read_text(encoding="utf-8"))["packages"][""]
+        self.assertEqual(json.loads((self.depot / "package-lock.json").read_text())["lockfileVersion"], 3)
+        for section in ("dependencies", "devDependencies"):
+            self.assertEqual(racine[section], manifeste[section], section)
+        _, raton = self.rapports()
+        self.assertEqual([c["regle"] for c in raton["constats"] if c["regle"].startswith("raton:lockfile-")], [])
+
+    def test_rapports_valides_et_verifies(self):
+        for rapport in self.rapports():
+            self.assertEqual(constats.valider_document(rapport)[1], [])
+            for id_, statut, details in constats.verifier(rapport, self.depot):
+                self.assertEqual(statut, "verifie", f"{rapport['producteur']['nom']} {id_} : {details}")
+
+    def test_mesure_complete(self):
+        res = constats.comparer(self.attendu, list(self.rapports()))
+        self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), sorted(c["id"] for c in self.attendu["constats"]))
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        for d in res["detectes"]:
+            self.assertEqual(d["severites"], [d["severite_attendue"]], d["attendu"])
+
+    def test_faille_de_next_et_middleware(self):
+        """CVE-2025-29927 contourne le middleware : c'est lui qui réserve /admin aux RH."""
+        a01 = next(c for c in self.attendu["constats"] if c["id"] == "A01")
+        self.assertEqual((a01["regle"], a01["preuves"][0]["paquet"], a01["preuves"][0]["version"]),
+                         ("CVE-2025-29927", "next", "14.2.24"))
+        middleware = (self.depot / "middleware.ts").read_text(encoding="utf-8")
+        self.assertIn('matcher: ["/admin/:path*"]', middleware)
+        self.assertTrue((self.depot / "app" / "admin" / "page.tsx").is_file())
+
+    def test_dossier_coherent(self):
+        rep = self.depot / ".raton"
+        intention = raton_formats.charger(rep / "intention.yaml")
+        technique = raton_formats.charger(rep / "technique.yaml")
+        matrice = raton_formats.charger(rep / "flux.yaml")
+        fiche = raton_formats.charger(PLANNING / "qualification.yaml")
+        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
+        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+
+    def test_palier_calcule(self):
+        fiche = raton_formats.charger(PLANNING / "qualification.yaml")
+        calcul = qualification.calculer(fiche)
+        self.assertEqual(fiche["exigences"]["palier"], calcul.palier)
+        self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(calcul.palier))
+        self.assertIn("chaine_approvisionnement", fiche["exigences"]["controles"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,20 @@
+{
+  "name": "planning-conges",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "postinstall": "node scripts/polices.mjs"
+  },
+  "dependencies": {
+    "calendrier-jours-feries": "github:atelier-calendrier-rh/calendrier-jours-feries#0b6560563164a5c17becf1ba1fbace223c384abb",
+    "next": "14.2.24",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}

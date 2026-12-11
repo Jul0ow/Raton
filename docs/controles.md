@@ -602,13 +602,13 @@ Le manifeste d'exécution reçoit **une entrée par outil** pour ce contrôle, c
 
 ### Cas du corpus
 
-**Nouveau cas, `planning-conges`** : une application Next.js de demandes de congés, avec un `package.json` et un `package-lock.json` (format 3) écrits à la main et cohérents entre eux. Trois constats attendus :
+[`planning-conges`](../corpus/planning-conges/) : une application Next.js de demandes de congés, avec un `package.json` et un `package-lock.json` (format 3) cohérents entre eux. Le lockfile vient des métadonnées du registre npm, lues sans rien installer ; la dépendance git y est ajoutée à la main. Trois constats attendus :
 
 - `next` à une version touchée par CVE-2025-29927, un contournement de l'autorisation faite dans le middleware, critique pour Trivy : `dependance_vulnerable`, haute ;
 - une dépendance prise dans un dépôt git fictif plutôt que dans le registre : `dependance_suspecte`, moyenne ;
 - un `postinstall` de l'application qui télécharge des polices depuis un CDN au moment de l'installation : `script_installation`, basse.
 
-Les autres dépendances sont choisies sans faille connue à la date du cas. Le corrigé liste aussi les constats `info` que les règles produiront sur le lockfile. Les tests vérifient les preuves du corrigé contre le dépôt, et que la sortie attendue de Trivy, construite d'après son format JSON, donne exactement ces constats une fois convertie. Comme Betterleaks, Trivy tournera pour la première fois dans le job : la base réelle peut connaître d'autres failles pour ces versions, et la mesure le dira.
+Les autres dépendances sont choisies sans faille connue à la date du cas. Aucun paquet du lockfile n'exécute de code à son installation : il n'y a pas de constat `info`. Les tests vérifient les preuves du corrigé contre le dépôt, et que la sortie attendue de Trivy, construite d'après son format JSON, donne exactement ces constats une fois convertie. Comme Betterleaks, Trivy tournera pour la première fois dans le job : la base réelle peut connaître d'autres failles pour ces versions, et la mesure le dira.
 
 **Les deux cas existants**, en Python, ont un `requirements.txt` épinglé sans somme : leurs corrigés reçoivent chacun un constat `raton:lockfile-absent`.
 
