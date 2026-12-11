@@ -86,7 +86,10 @@ include:
     inputs:
       image: jfrog.example.com/raton/outillage@sha256:…
       base_trivy: jfrog.example.com/ghcr/aquasecurity/trivy-db:2
+      registres: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
 ```
+
+`registres` est la liste des registres de paquets admis, publics comme privés : des noms d'hôtes en minuscules, séparés par une espace. Une dépendance prise ailleurs est un constat (voir [Règles de Raton](#règles-de-raton--ce-que-trivy-ne-vérifie-pas)). L'entrée est facultative : par défaut, PyPI, npm, Yarn et `jfrog.example.com`, à remplacer par l'hôte JFrog de l'entreprise. Son expression ne laisse passer que des noms d'hôtes, et `controles.py` les vérifie encore un par un.
 
 On lance ensuite une revue avec quatre variables : le code de l'application, le chemin de son dépôt dans GitLab, le commit soumis et le chemin de la fiche validée.
 

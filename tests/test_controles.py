@@ -994,6 +994,22 @@ class TestImageEtPipeline(unittest.TestCase):
                            "jfrog.example.com/a b", "jfrog.example.com", "jfrog.example.com/db\n"):
                 self.assertNotRegex(valeur, regex)
 
+    def test_registres_du_composant(self):
+        """La liste des registres admis est une entrée que l'équipe DevOps modifie. Elle passe
+        au script par une variable, entre guillemets, et son expression n'admet que des noms
+        d'hôtes séparés par une espace."""
+        spec, jobs = yaml.safe_load_all(COMPOSANT.read_text(encoding="utf-8"))
+        entree = spec["spec"]["inputs"]["registres"]
+        self.assertEqual(entree["default"].split(), list(dependances.REGISTRES_PAR_DEFAUT))
+        regex = re.sub(r"\$$", r"\\Z", entree["regex"])  # RE2 : $ est la fin du texte
+        for valeur in (entree["default"], "jfrog.example.com"):
+            self.assertRegex(valeur, regex)
+        for valeur in ("a.example; id", "$(id)", "a.example\n", "", "a.example  b.example", "`id`", 'a" b'):
+            self.assertNotRegex(valeur, regex)
+        analyse = jobs["raton:analyse"]
+        self.assertEqual(analyse["variables"]["RATON_REGISTRES"], "$[[ inputs.registres ]]")
+        self.assertIn('--registres "$RATON_REGISTRES"', "\n".join(analyse["script"]))
+
     def test_droits_du_gestionnaire_restreints(self):
         """Sans rbac.rules, le chart donne tous les droits du groupe principal, Secrets compris."""
         regles = []
