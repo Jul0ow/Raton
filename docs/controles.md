@@ -379,11 +379,13 @@ controles:
     statut: fait
     rapport: rapports/chaine_approvisionnement-raton.yaml
     constats: 1
-    verification: { verifies: 1, refutes: 0, non_verifiables: 0 }
+    verification: { verifies: 0, refutes: 0, non_verifiables: 1 }
   - { controle: sast, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: identite_acces, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: palier_kubernetes, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
 ```
+
+Le constat des règles de Raton, « lockfile absent », compte comme non vérifiable : sa preuve est une absence, qui ne se relit dans aucun fichier.
 
 ## Contrôle des secrets
 

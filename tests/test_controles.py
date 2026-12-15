@@ -944,6 +944,20 @@ class TestManifeste(unittest.TestCase):
         self.assertEqual(controles.valider_execution(exemple), [])
         self.assertEqual(exemple["fiche"]["empreinte"], controles._empreinte(FICHE))
 
+    def test_exemple_de_la_doc_dit_ce_que_raton_produit(self):
+        """L'entrée raton de l'exemple compte les constats et leur vérification comme les règles
+        de Raton le font sur le cas notes-de-frais : une preuve d'absence n'est pas vérifiable."""
+        bloc = re.findall(r"```yaml\n(format: raton/execution/v0\n.*?)```", DOC.read_text(encoding="utf-8"), re.S)[0]
+        exemple = yaml.safe_load(bloc)
+        self.assertEqual(exemple["application"], "notes-de-frais")
+        entree = next(c for c in exemple["controles"] if c.get("outil", {}).get("nom") == "raton")
+        depot = RACINE / "corpus" / "notes-de-frais" / "depot"
+        rapport = dependances.rapport_raton(depot, exemple["commit"], exemple["registres"])
+        statuts = [s for _, s, _ in constats.verifier(rapport, depot)]
+        self.assertEqual(entree["constats"], len(rapport["constats"]))
+        self.assertEqual(entree["verification"], {"verifies": statuts.count("verifie"), "refutes": statuts.count("refute"),
+                                                  "non_verifiables": statuts.count("non_verifiable")})
+
 
 class TestInventaire(unittest.TestCase):
     def test_inventaire(self):
