@@ -765,7 +765,9 @@ Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu 
 - `analyser` est la phase d'analyse du pipeline ; `--registres "hôte …"` remplace la liste des registres admis, des noms d'hôtes en minuscules séparés par des espaces ;
 - `convertir betterleaks` convertit une sortie JSON de Betterleaks 1.x, obtenue sans `--redact`, en rapport ;
 - `convertir trivy --resultat trivy.json` convertit une sortie JSON de `trivy fs` 0.76.1 en rapport, avec les constats sur les demandes d'ignorer du dépôt, comme dans le pipeline ;
+- `convertir osv-scanner --resultat osv-scanner.json` convertit une sortie JSON d'osv-scanner 2.7.1 en rapport, de même ; les chemins absolus qu'écrit osv-scanner sont ramenés au dépôt passé par `--depot` ;
 - `suppressions` liste ce que le dépôt demande aux outils d'ignorer ;
+- `telecharger-osv --miroir <base_osv> --sortie bases/osv` télécharge et contrôle les bases d'OSV de npm et PyPI, dans la préparation ;
 - `inventorier` dresse l'inventaire des bases préparées ;
 - `valider` contrôle un manifeste d'exécution.
 

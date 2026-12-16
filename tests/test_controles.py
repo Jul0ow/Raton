@@ -1127,6 +1127,38 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         self.assertEqual(rapport["producteur"]["nom"], "osv-scanner")
         self.assertEqual([c["regle"] for c in rapport["constats"]], ["MAL-2025-7", "raton:suppression:osv-scanner"])
 
+    def test_cli_convertir_osv_chemins_absolus(self):
+        """osv-scanner écrit le chemin absolu de chaque fichier lu : la commande le ramène au
+        dépôt passé par --depot, comme l'analyse le fait pour sa copie."""
+        (self.depot / "requirements.txt").write_text("fastapi==0.110.0\njinja2==3.1.2\nmalin==1.0\n")
+        for racine in (str(self.depot), str(self.depot.resolve())):
+            with self.subTest(racine=racine):
+                brute = sortie_osv_malin()
+                brute["results"][0]["source"]["path"] = f"{racine}/requirements.txt"
+                (self.rep / "osv.json").write_text(json.dumps(brute))
+                sortie = io.StringIO()
+                with contextlib.redirect_stdout(sortie):
+                    code = controles.main(["convertir", "osv-scanner", "--depot", str(self.depot), "--commit",
+                                           self.second, "--version", "2.7.1", "--resultat", str(self.rep / "osv.json")])
+                self.assertEqual(code, 0)
+                rapport = yaml.safe_load(sortie.getvalue())
+                self.assertEqual([(c["regle"], c["preuves"][0].get("fichier")) for c in rapport["constats"]],
+                                 [("MAL-2025-7", "requirements.txt")])
+
+    def test_outillage_documente(self):
+        """La section « Outillage de Raton » de la documentation cite chaque commande de
+        controles.py, et chaque outil que « convertir » connaît."""
+        section = DOC.read_text(encoding="utf-8").split("## Outillage de Raton", 1)[1].split("\n## ", 1)[0]
+        for argv in (["--help"], ["convertir", "--help"]):
+            aide = io.StringIO()
+            with contextlib.redirect_stdout(aide), self.assertRaises(SystemExit):
+                controles.main(argv)
+            choix = re.search(r"\{([a-z,-]+)\}", aide.getvalue()).group(1).split(",")
+            for nom in choix:
+                with self.subTest(commande=nom):
+                    attendu = f"`{nom}" if argv == ["--help"] else f"`convertir {nom}"
+                    self.assertIn(attendu, section)
+
     def test_aide_des_registres(self):
         """L'aide de --registres donne la liste par défaut entière, exemple JFrog compris."""
         aide = io.StringIO()

@@ -1140,7 +1140,9 @@ def _cmd_convertir(args):
         if not args.resultat:
             raise ErreurFormat("convertir osv-scanner : --resultat est obligatoire")
         sortie = _charger_objet_json(Path(args.resultat))
+        # osv-scanner écrit le chemin absolu de chaque fichier lu : il est ramené au dépôt.
         _dump(convertisseur_osv.rapport_osv(Path(args.depot), args.commit, args.version, sortie,
+                                            racines=[args.depot],
                                             supplementaires=suppressions(Path(args.depot), "osv-scanner")))
         return 0
     if args.outil == "trivy":
