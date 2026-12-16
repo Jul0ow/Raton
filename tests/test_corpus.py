@@ -29,6 +29,7 @@ sys.path.insert(0, str(CAS))
 import construire  # noqa: E402
 import constats  # noqa: E402
 import controles  # noqa: E402
+import convertisseur_osv  # noqa: E402
 import convertisseur_trivy  # noqa: E402
 import dependances  # noqa: E402
 import dossier  # noqa: E402
@@ -377,9 +378,43 @@ def sortie_trivy_planning(depot):
                          "Vulnerabilities": [faille]}]}
 
 
+def sortie_osv_planning(depot):
+    """Sortie qu'osv-scanner 2.7.1 donnerait sur le dépôt de planning-conges, d'après son
+    format JSON : un paquet npm par entrée du lockfile, la faille de next et le signalement
+    de typescript-5.4 (MAL-2025-41336, base OSV)."""
+    lock = json.loads((depot / "package-lock.json").read_text(encoding="utf-8"))
+    ghsa = {"id": "GHSA-f82v-jwr5-mffw", "aliases": ["CVE-2025-29927"],
+            "summary": "Authorization Bypass in Next.js Middleware",
+            "affected": [{"package": {"ecosystem": "npm", "name": "next"},
+                          "ranges": [{"type": "SEMVER", "events": [{"introduced": "13.0.0"}, {"fixed": "14.2.25"}]}]}],
+            "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-285"]}}
+    mal = {"id": "MAL-2025-41336", "summary": "Malicious code in typescript-5.4 (npm)",
+           "details": "The package communicates with a domain associated with malicious activity.\n\n"
+                      "The package executes one or more commands associated with malicious behavior.",
+           "affected": [{"package": {"ecosystem": "npm", "name": "typescript-5.4"}, "versions": ["99.0.9"],
+                         "ranges": [{"type": "SEMVER", "events": [{"introduced": "99.0.9"}]}]}],
+           "database_specific": {"malicious-packages-origins": [{"source": "ossf-package-analysis"}]}}
+    signalements = {("next", "14.2.24"): ghsa, ("typescript-5.4", "99.0.9"): mal}
+    paquets = []
+    for cle, entree in lock["packages"].items():
+        if not cle:
+            continue
+        nom, version = cle.rsplit("node_modules/", 1)[1], entree["version"]
+        p = {"package": {"name": nom, "version": version, "ecosystem": "npm",
+                         "purl": f"pkg:npm/{nom.replace('@', '%40')}@{version}"}}
+        if entree.get("dev"):
+            p["dependency_groups"] = ["dev"]
+        if s := signalements.get((nom, version)):
+            p["vulnerabilities"] = [s]
+            p["groups"] = [{"ids": [s["id"]], "aliases": [s["id"], *s.get("aliases", [])], "max_severity": ""}]
+        paquets.append(p)
+    return {"results": [{"source": {"path": "package-lock.json", "type": "lockfile"}, "packages": paquets}],
+            "experimental_config": {"licenses": {"summary": False, "allowlist": None}}}
+
+
 class TestPlanningConges(unittest.TestCase):
     """Chaîne d'approvisionnement : faille connue de next, dépendance prise dans un dépôt
-    git, script d'installation."""
+    git, script d'installation, paquet signalé malveillant et demande de l'ignorer."""
 
     @classmethod
     def setUpClass(cls):
@@ -392,7 +427,10 @@ class TestPlanningConges(unittest.TestCase):
                                                   date="2026-12-11T10:00:00Z", base="2026-12-11T06:00:00Z")
         raton = dependances.rapport_raton(self.depot, self.commit, dependances.REGISTRES_PAR_DEFAUT,
                                           date="2026-12-11T10:00:00Z")
-        return trivy, raton
+        osv = convertisseur_osv.rapport_osv(self.depot, self.commit, "2.7.1", sortie_osv_planning(self.depot),
+                                            date="2026-12-16T10:00:00Z", base="2026-12-16T06:00:00Z",
+                                            supplementaires=controles.suppressions(self.depot, "osv-scanner"))
+        return trivy, raton, osv
 
     def test_corrige_valide(self):
         format_, erreurs, avert = constats.valider_document(self.attendu)
@@ -410,7 +448,7 @@ class TestPlanningConges(unittest.TestCase):
         self.assertEqual(json.loads((self.depot / "package-lock.json").read_text())["lockfileVersion"], 3)
         for section in ("dependencies", "devDependencies"):
             self.assertEqual(racine[section], manifeste[section], section)
-        _, raton = self.rapports()
+        _, raton, _ = self.rapports()
         self.assertEqual([c["regle"] for c in raton["constats"] if c["regle"].startswith("raton:lockfile-")], [])
 
     def test_rapports_valides_et_verifies(self):
@@ -425,6 +463,22 @@ class TestPlanningConges(unittest.TestCase):
         self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
         for d in res["detectes"]:
             self.assertEqual(d["severites"], [d["severite_attendue"]], d["attendu"])
+
+    def test_failles_absentes_du_rapport_osv(self):
+        """La faille de next est dans la sortie d'osv-scanner, pas dans son rapport (décision 27)."""
+        self.assertIn("GHSA-f82v-jwr5-mffw", json.dumps(sortie_osv_planning(self.depot)))
+        _, _, osv = self.rapports()
+        self.assertEqual([c["regle"] for c in osv["constats"]], ["MAL-2025-41336", "raton:suppression:osv-scanner"])
+        self.assertFalse([c for c in osv["constats"] if c["regle"].startswith(("CVE-", "GHSA-"))])
+
+    def test_paquet_malveillant_jamais_installable(self):
+        """L'entrée de typescript-5.4 est écrite à la main, avec une empreinte fictive : npm
+        refuserait d'installer quoi que ce soit sous ce nom."""
+        lock = json.loads((self.depot / "package-lock.json").read_text(encoding="utf-8"))
+        entree = lock["packages"]["node_modules/typescript-5.4"]
+        self.assertEqual(entree["integrity"], "sha512-" + "A" * 86 + "==")
+        self.assertEqual((entree["version"], entree["dev"]), ("99.0.9", True))
+        self.assertNotIn("hasInstallScript", entree)
 
     def test_faille_de_next_et_middleware(self):
         """CVE-2025-29927 contourne le middleware : c'est lui qui réserve /admin aux RH."""
