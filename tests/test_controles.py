@@ -982,10 +982,15 @@ class TestImageEtPipeline(unittest.TestCase):
             telecharger.adresse(self.manifeste["outils"]["trivy"], "amd64", "https://github.com"),
             "https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz",
         )
+        self.assertEqual(  # osv-scanner publie un exécutable seul (formats: binary de son .goreleaser.yml)
+            telecharger.adresse(self.manifeste["outils"]["osv-scanner"], "amd64", "https://github.com"),
+            "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64",
+        )
+        self.assertEqual(self.manifeste["outils"]["osv-scanner"]["format"], "binaire")
 
     def test_image_lit_le_manifeste(self):
         self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
-        boucle = re.search(r"for outil in ([a-z ]+); do", self.dockerfile).group(1).split()
+        boucle = re.search(r"for outil in ([a-z -]+); do", self.dockerfile).group(1).split()
         self.assertEqual(sorted(boucle), sorted(self.manifeste["outils"]))
         self.assertIn("telecharger.py verifier", self.dockerfile)
         sommes = re.findall(r"[0-9a-f]{64}", self.dockerfile)
@@ -1195,17 +1200,60 @@ class TestTelecharger(unittest.TestCase):
     def tearDown(self):
         self._rep.cleanup()
 
-    def manifeste(self, depot="editeur/outil", url="{miroir}/{depot}/releases/download/{version}/outil_{arch}.tar.gz"):
+    def manifeste(self, depot="editeur/outil", url="{miroir}/{depot}/releases/download/{version}/outil_{arch}.tar.gz",
+                  membre="outil", format_=None):
         chemin = self.rep / "outils.toml"
         chemin.write_text(
             "[outils.outil]\n"
             f'depot = "{depot}"\n'
             'version = "v1.0.0"\n'
             f'url = "{url}"\n'
-            'membre = "outil"\n'
-            'arch = { amd64 = "x64", arm64 = "arm64" }\n'
+            + (f'membre = "{membre}"\n' if membre is not None else "")
+            + (f'format = "{format_}"\n' if format_ is not None else "")
+            + 'arch = { amd64 = "x64", arm64 = "arm64" }\n'
         )
         return chemin
+
+    def binaire(self, contenu=b"\x7fELF-faux"):
+        """Exécutable publié seul, sans archive, à l'adresse du manifeste binaire."""
+        dossier = self.rep / "editeur" / "outil" / "releases" / "download" / "v1.0.0"
+        dossier.mkdir(parents=True, exist_ok=True)
+        (dossier / "outil_x64").write_bytes(contenu)
+        return self.manifeste(url="{miroir}/{depot}/releases/download/{version}/outil_{arch}", membre=None,
+                              format_="binaire")
+
+    def test_binaire_ecrit_tel_quel(self):
+        manifeste = self.binaire()
+        dest = self.rep / "dest"
+        code, sortie, erreur = self.lancer(manifeste, "outil", "amd64", str(dest))
+        self.assertEqual(code, 0, erreur)
+        self.assertEqual(dest.read_bytes(), b"\x7fELF-faux")
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o755)
+        self.assertIn("sha256 " + hashlib.sha256(b"\x7fELF-faux").hexdigest(), sortie)
+        self.assertIn(", fichier ", sortie)
+
+    def test_binaire_trop_gros_refuse(self):
+        manifeste = self.binaire()
+        with mock.patch.object(telecharger, "TAILLE_MAX", 5):
+            code, _, erreur = self.lancer(manifeste, "outil", "amd64", str(self.rep / "dest"))
+        self.assertEqual(code, 1)
+        self.assertIn("de plus de", erreur)
+        self.assertFalse((self.rep / "dest").exists())
+
+    def test_format_inconnu_refuse(self):
+        code, _, erreur = self.lancer(self.manifeste(format_="zip"), "verifier")
+        self.assertEqual(code, 1)
+        self.assertIn("outils.outil : format inconnu (tar.gz ou binaire)", erreur)
+
+    def test_binaire_sans_membre(self):
+        code, _, erreur = self.lancer(self.manifeste(format_="binaire"), "verifier")
+        self.assertEqual(code, 1)
+        self.assertIn("outils.outil : un binaire n'a pas de membre", erreur)
+        code, _, erreur = self.lancer(self.manifeste(membre=None), "verifier")
+        self.assertEqual(code, 1)
+        self.assertIn("outils.outil : membre de l'archive absent", erreur)
+        code, _, erreur = self.lancer(self.manifeste(format_="tar.gz"), "verifier")
+        self.assertEqual(code, 0, erreur)
 
     def lancer(self, manifeste, *args, miroir=True):
         sortie, erreur = io.StringIO(), io.StringIO()

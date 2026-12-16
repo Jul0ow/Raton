@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Télécharge un outil décrit dans le manifeste et en extrait l'exécutable.
+"""Télécharge un outil décrit dans le manifeste et en tire l'exécutable.
 
   telecharger.py verifier [--manifeste ci/outils.toml]
   telecharger.py OUTIL ARCH DESTINATION --miroir URL [--manifeste ci/outils.toml]
@@ -7,13 +7,14 @@
 « verifier » contrôle le manifeste : dépôt, version, adresse et architectures bien formés.
 L'adresse commence par {miroir}/{depot}/ : l'archive vient du dépôt générique de JFrog,
 et du dossier de l'outil que Renovate suit. Le miroir n'a pas de valeur par défaut.
-Le téléchargement fait d'abord ce contrôle pour l'outil demandé. Seul le membre nommé est
-extrait, et seulement s'il s'agit d'un fichier ordinaire : ni chemin choisi par l'archive,
-ni lien.
+Le téléchargement fait d'abord ce contrôle pour l'outil demandé. D'une archive tar.gz (le
+format par défaut), seul le membre nommé est extrait, et seulement s'il s'agit d'un fichier
+ordinaire : ni chemin choisi par l'archive, ni lien. Un outil publié en exécutable seul
+(« format = "binaire" », sans membre) est écrit tel quel, à la même borne de taille.
 
-Les archives ne sont pas vérifiées par une somme épinglée : l'équipe DevOps fait confiance à
-JFrog, d'où elles viennent (décision 18 de docs/controles.md). La somme de l'archive reçue
-est écrite dans le journal de construction. Les versions sont tenues à jour par Renovate,
+Les fichiers ne sont pas vérifiés par une somme épinglée : l'équipe DevOps fait confiance à
+JFrog, d'où ils viennent (décision 18 de docs/controles.md). La somme du fichier reçu est
+écrite dans le journal de construction. Les versions sont tenues à jour par Renovate,
 après le délai de carence (renovate.json).
 
 Sert à la construction de l'image d'outillage. Bibliothèque standard seulement : il tourne
@@ -40,6 +41,7 @@ VERSION = re.compile(r"v?[0-9][0-9A-Za-z.+-]*")
 NOM_ARCH = re.compile(r"[A-Za-z0-9_.-]+")
 CHAMPS_URL = {"miroir", "depot", "version", "numero", "arch"}
 CHAMP = re.compile(r"\{([^{}]*)\}")
+FORMATS = ("tar.gz", "binaire")
 
 
 class ErreurManifeste(Exception):
@@ -83,7 +85,13 @@ def erreurs(manifeste):
                 res.append(f"outils.{nom} : l'URL ne peut contenir que {{{'}, {'.join(sorted(CHAMPS_URL))}}}")
             elif ".." in url.split("/"):
                 res.append(f"outils.{nom} : l'URL ne peut pas remonter d'un dossier")
-        if not isinstance(e.get("membre"), str) or not e.get("membre"):
+        format_ = e.get("format", "tar.gz")
+        if format_ not in FORMATS:
+            res.append(f"outils.{nom} : format inconnu ({' ou '.join(FORMATS)})")
+        elif format_ == "binaire":
+            if "membre" in e:
+                res.append(f"outils.{nom} : un binaire n'a pas de membre")
+        elif not isinstance(e.get("membre"), str) or not e.get("membre"):
             res.append(f"outils.{nom} : membre de l'archive absent")
     return res
 
@@ -107,7 +115,9 @@ def adresse(outil, arch, miroir):
 
 
 def telecharger(url, membre, destination):
-    """Extrait le membre de l'archive ; renvoie la somme SHA-256 de l'archive reçue."""
+    """Extrait le membre de l'archive, ou écrit tel quel l'exécutable publié seul si membre
+    est None ; renvoie la somme SHA-256 du fichier reçu."""
+    quoi = "archive" if membre is not None else "fichier"
     with tempfile.TemporaryFile() as f:
         somme = hashlib.sha256()
         with urllib.request.urlopen(url, timeout=300) as reponse:
@@ -115,10 +125,15 @@ def telecharger(url, membre, destination):
             while bloc := reponse.read(1 << 20):
                 lus += len(bloc)
                 if lus > TAILLE_MAX:
-                    raise ErreurManifeste(f"{url} : archive de plus de {TAILLE_MAX // 1_000_000} Mo")
+                    raise ErreurManifeste(f"{url} : {quoi} de plus de {TAILLE_MAX // 1_000_000} Mo")
                 somme.update(bloc)
                 f.write(bloc)
         f.seek(0)
+        if membre is None:
+            with open(destination, "wb") as cible:
+                shutil.copyfileobj(f, cible)
+            os.chmod(destination, 0o755)
+            return somme.hexdigest()
         with tarfile.open(fileobj=f, mode="r:gz") as archive:
             try:
                 info = archive.getmember(membre)
@@ -160,8 +175,10 @@ def main(argv=None):
         if propres:
             raise ErreurManifeste(" ; ".join(propres))
         url = adresse(outil, arch, args.miroir)
-        somme = telecharger(url, outil["membre"], destination)
-        print(f"{destination} : {args.commande} {outil['version']} ({arch}), archive {url}, sha256 {somme}")
+        membre = outil.get("membre")
+        somme = telecharger(url, membre, destination)
+        quoi = "archive" if membre is not None else "fichier"
+        print(f"{destination} : {args.commande} {outil['version']} ({arch}), {quoi} {url}, sha256 {somme}")
         return 0
     except (ErreurManifeste, OSError, tarfile.TarError, tomllib.TOMLDecodeError) as e:
         print(f"erreur : {e}", file=sys.stderr)

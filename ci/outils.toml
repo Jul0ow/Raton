@@ -6,13 +6,15 @@
 #     de GitHub (<depot>/releases/download/<version>/), avec leur date d'arrivée ;
 #   - il ne propose une version qu'une fois passé le délai de carence, compté depuis cette
 #     date.
-# Les archives ne sont pas vérifiées par une somme : l'équipe DevOps fait confiance à JFrog
+# Les fichiers téléchargés ne sont pas vérifiés par une somme : l'équipe DevOps fait confiance à JFrog
 # (décision 18 de docs/controles.md).
 #
 # Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
 # intercalée : c'est ce que lit Renovate. « depot » est le dépôt GitHub où l'outil publie
 # ses versions ; « version » est l'étiquette exacte, « v » compris, qui nomme le dossier de
 # la version. Dans l'URL, {numero} est la version sans son « v ».
+# Un outil publié en archive tar.gz nomme dans « membre » l'exécutable à en extraire. Un outil
+# publié en exécutable seul, sans archive, a « format = "binaire" » et pas de « membre ».
 # Les dépendances Python sont dans requirements-image.in.
 
 [outils.betterleaks]
@@ -30,3 +32,11 @@ role = "base de vulnérabilités ; puis CVE, licences, SBOM et configuration du 
 url = "{miroir}/{depot}/releases/download/{version}/trivy_{numero}_Linux-{arch}.tar.gz"
 membre = "trivy"
 arch = { amd64 = "64bit", arm64 = "ARM64" }
+
+[outils.osv-scanner]
+depot = "google/osv-scanner"
+version = "v2.7.1"
+role = "paquets malveillants connus (base OSV) ; ses failles sont écartées, Trivy les donne"
+url = "{miroir}/{depot}/releases/download/{version}/osv-scanner_linux_{arch}"
+format = "binaire"
+arch = { amd64 = "amd64", arm64 = "arm64" }

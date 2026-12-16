@@ -30,7 +30,7 @@ RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     mkdir -p /opt/raton/bin; \
     python3 -I /tmp/raton/telecharger.py verifier --manifeste /tmp/raton/outils.toml; \
-    for outil in betterleaks trivy; do \
+    for outil in betterleaks trivy osv-scanner; do \
       python3 -I /tmp/raton/telecharger.py "$outil" "$arch" "/opt/raton/bin/$outil" \
         --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"; \
     done
