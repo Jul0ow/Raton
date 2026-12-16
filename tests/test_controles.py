@@ -23,6 +23,7 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
 
@@ -960,6 +961,20 @@ class TestManifeste(unittest.TestCase):
 
 
 class TestInventaire(unittest.TestCase):
+    def test_inventaire_date_les_bases_osv(self):
+        with tempfile.TemporaryDirectory() as rep:
+            rep = Path(rep)
+            dossier = rep / "osv" / "osv-scalibr" / "npm"
+            dossier.mkdir(parents=True)
+            with zipfile.ZipFile(dossier / "all.zip", "w") as z:
+                z.writestr("MAL-2025-41336.json", json.dumps({"id": "MAL-2025-41336", "modified": "2025-08-25T07:32:50Z"}))
+            inv = controles.inventaire(rep)
+            self.assertEqual([(e["fichier"], e.get("date")) for e in inv],
+                             [("osv/osv-scalibr/npm/all.zip", "2025-08-25T07:32:50Z")])
+            (dossier / "all.zip").write_bytes(b"tronquee")
+            inv = controles.inventaire(rep)
+            self.assertEqual([(e["fichier"], e.get("date")) for e in inv], [("osv/osv-scalibr/npm/all.zip", None)])
+
     def test_inventaire(self):
         with tempfile.TemporaryDirectory() as rep:
             rep = Path(rep)

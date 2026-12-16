@@ -12,6 +12,7 @@
   controles.py convertir trivy --depot DEPOT --commit SHA --version V      sortie JSON de « trivy fs » → rapport
                         --resultat JSON
   controles.py suppressions DEPOT [--outil OUTIL]                         ce que le dépôt demande aux outils d'ignorer
+  controles.py telecharger-osv --miroir URL --sortie REP                  bases d'OSV (npm, PyPI) depuis JFrog
   controles.py inventorier REP                                            empreintes des bases préparées
   controles.py valider EXECUTION                                          manifeste d'exécution
 
@@ -42,6 +43,7 @@ from pathlib import Path
 
 import yaml
 
+import bases_osv
 import constats
 import convertisseur_trivy
 import dependances
@@ -830,7 +832,7 @@ def _date_metadata(chemin):
 
 def inventaire(rep: Path):
     """Fichiers préparés et leur empreinte. Pour une base Trivy, la date de mise à jour
-    que donne son metadata.json."""
+    que donne son metadata.json ; pour une base d'OSV, celle de sa fiche la plus récente."""
     rep, res = Path(rep), []
     for chemin in sorted(p for p in rep.rglob("*") if p.is_file() and not p.is_symlink()):
         rel = chemin.relative_to(rep).as_posix()
@@ -839,6 +841,11 @@ def inventaire(rep: Path):
         e = {"fichier": rel, "empreinte": _empreinte(chemin)}
         if chemin.name == "metadata.json" and (date := _date_metadata(chemin)):
             e["date"] = date
+        elif chemin.name == "all.zip" and chemin.parent.parent.name == "osv-scalibr":
+            try:
+                e["date"] = bases_osv.date_base(chemin)
+            except bases_osv.ErreurBaseOsv:
+                pass
         res.append(e)
         if len(res) >= BASES_MAX:
             break
@@ -1038,6 +1045,12 @@ def _cmd_suppressions(args):
     return 1 if trouves else 0
 
 
+def _cmd_telecharger_osv(args):
+    for chemin, date in bases_osv.telecharger(args.miroir, Path(args.sortie)):
+        print(f"{chemin} : base OSV du {date}")
+    return 0
+
+
 def _cmd_inventorier(args):
     _dump(inventaire(Path(args.rep)))
     return 0
@@ -1080,6 +1093,11 @@ def main(argv=None):
     p.add_argument("depot")
     p.add_argument("--outil", choices=sorted(FICHIERS_SUPPRESSION.keys() | MARQUEURS_SUPPRESSION.keys()))
     p.set_defaults(func=_cmd_suppressions)
+    p = sous.add_parser("telecharger-osv", help="télécharger et contrôler les bases d'OSV (npm, PyPI)")
+    p.add_argument("--miroir", required=True, help="dépôt générique de JFrog qui reproduit "
+                                                   "https://osv-vulnerabilities.storage.googleapis.com")
+    p.add_argument("--sortie", required=True, help="répertoire passé ensuite à osv-scanner (--local-db-path)")
+    p.set_defaults(func=_cmd_telecharger_osv)
     p = sous.add_parser("inventorier", help="empreintes des bases préparées")
     p.add_argument("rep")
     p.set_defaults(func=_cmd_inventorier)
