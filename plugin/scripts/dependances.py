@@ -574,8 +574,7 @@ def _scripts_dependances(inv: Inventaire):
             f"Le lockfile indique que {nom} {version} ({eco}) exécute du code à son installation : script "
             "d'installation npm, construction pnpm, ou paquet Python sans wheel, construit depuis ses sources. "
             "C'est courant et souvent légitime (compilation d'un module natif, téléchargement d'un binaire). Le "
-            "constat ne compte pas dans la note : il signale à l'analyse dynamique et à la phase registre quoi "
-            "examiner."
+            "constat ne compte pas dans la note : il signale à l'analyse dynamique quoi examiner."
         )
         resultat.append(_constat("raton:script-installation-dependance", "script_installation", "info",
                                  f"{nom} {version} exécute du code à son installation".replace("  ", " "),
@@ -604,8 +603,10 @@ NON_VERIFIE = (
     ("dépendances des autres écosystèmes (Go, Java, Rust…)", "les règles de Raton ne lisent que Python et "
                                                              "JavaScript ; Trivy cherche leurs failles"),
     ("ce que font réellement les scripts d'installation", "rien n'est exécuté : relève de l'analyse dynamique"),
-    ("existence, ancienneté et réputation des paquets, paquets malveillants connus", "phase registre et "
-                                                                                     "osv-scanner (parties 2 et 3)"),
+    ("paquets inexistants, très récents ou au nom trompeur, et scripts d'installation que le lockfile ne montre "
+     "pas", "filtrés par les processus de l'entreprise, hors de Raton (décision 26)"),
+    ("paquets malveillants connus", "couverts par le rapport d'osv-scanner"),
+    ("image de base", "troisième partie de la chaîne d'approvisionnement, à venir"),
     ("licences des dépendances", "écartées pour l'instant (décision 22)"),
 )
 

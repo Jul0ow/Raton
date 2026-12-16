@@ -1198,6 +1198,32 @@ class TestRegles(unittest.TestCase):
 
 
 
+class TestDecision26(unittest.TestCase):
+    """Pas de phase registre dans Raton : le filtrage des paquets est fait par les processus
+    de l'entreprise, et les paquets malveillants connus relèvent d'osv-scanner."""
+
+    regles, de_regle = TestRegles.regles, TestRegles.de_regle
+
+    def test_filtrage_des_paquets_hors_de_raton(self):
+        non_verifie = dict(dependances.NON_VERIFIE)
+        self.assertEqual(non_verifie["paquets inexistants, très récents ou au nom trompeur, et scripts "
+                                     "d'installation que le lockfile ne montre pas"],
+                         "filtrés par les processus de l'entreprise, hors de Raton (décision 26)")
+        self.assertEqual(non_verifie["paquets malveillants connus"], "couverts par le rapport d'osv-scanner")
+        self.assertEqual(non_verifie["image de base"], "troisième partie de la chaîne d'approvisionnement, à venir")
+        self.assertFalse([e for e, m in dependances.NON_VERIFIE if "phase registre" in e + m])
+
+    def test_scripts_des_dependances_sans_phase_registre(self):
+        liste = self.regles({
+            "package.json": '{"dependencies": {"esbuild": "0.21.5"}}\n',
+            "package-lock.json": lock_npm({"esbuild": "0.21.5"}, {"esbuild": {"version": "0.21.5",
+                                                                                "hasInstallScript": True}}),
+        })
+        constat, = self.de_regle(liste, "raton:script-installation-dependance")
+        self.assertNotIn("phase registre", constat["description"])
+        self.assertIn("il signale à l'analyse dynamique quoi examiner", constat["description"])
+
+
 def environnement_virtuel(racine, chemin):
     """Environnement virtuel tel que `python -m venv` le crée : pyvenv.cfg, bin/, lib/…/site-packages/."""
     base = racine / chemin
