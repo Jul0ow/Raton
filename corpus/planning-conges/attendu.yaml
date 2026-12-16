@@ -1,0 +1,68 @@
+format: raton/attendu/v0
+cas: planning-conges
+
+# Aucun paquet du lockfile n'exécute de code à son installation (hasInstallScript) : la
+# règle raton:script-installation-dependance n'a rien à signaler dans ce cas.
+
+constats:
+  - id: A01
+    categorie: dependance_vulnerable
+    severite: haute
+    confiance: elevee
+    titre: next 14.2.24 laisse contourner le middleware qui réserve /admin aux RH (CVE-2025-29927)
+    description: >
+      next est épinglé à 14.2.24. Dans cette version, une requête qui porte
+      l'en-tête interne x-middleware-subrequest, avec la bonne valeur, saute le
+      middleware (CVE-2025-29927, corrigée en 14.2.25). Or c'est middleware.ts
+      qui réserve /admin au groupe rh, et oauth2-proxy transmet cet en-tête :
+      tout salarié authentifié peut valider ou refuser les demandes de congés,
+      ce que l'intention exclut (X01). Trivy la classe CRITICAL ; un outil ne
+      donne jamais seul la sévérité critique. Corriger : passer à la dernière
+      version 14.2.x, qui corrige aussi les failles publiées depuis, puis
+      régénérer le lockfile.
+    regle: CVE-2025-29927
+    cwe: CWE-285
+    preuves:
+      - { type: dependance, ecosysteme: npm, paquet: next, version: 14.2.24, fichier: package-lock.json, ligne: 274 }
+    detecte_par: [chaine_approvisionnement]
+
+  - id: A02
+    categorie: dependance_suspecte
+    severite: moyenne
+    confiance: elevee
+    titre: calendrier-jours-feries pris dans le dépôt GitHub d'un compte inconnu
+    description: >
+      La dépendance calendrier-jours-feries ne vient pas du registre de
+      l'entreprise, mais du dépôt GitHub du compte atelier-calendrier-rh, que
+      rien ne relie à l'entreprise ni à un éditeur connu. L'épinglage sur un
+      commit fige le code, mais ce code n'a traversé ni les contrôles du
+      registre ni le délai de carence. Il s'exécute côté serveur, dans une
+      action qui a le jeton du SIRH à portée, et son installation demande
+      l'accès à GitHub depuis la machine qui construit l'application.
+    regle: raton:source-hors-registre
+    cwe: CWE-829
+    preuves:
+      - type: code
+        fichier: package.json
+        lignes: [12, 12]
+        extrait: '"calendrier-jours-feries": "github:atelier-calendrier-rh/calendrier-jours-feries#0b6560563164a5c17becf1ba1fbace223c384abb",'
+    detecte_par: [chaine_approvisionnement]
+
+  - id: A03
+    categorie: script_installation
+    severite: basse
+    confiance: elevee
+    titre: Le postinstall télécharge des polices depuis un CDN public à chaque installation
+    description: >
+      package.json lance scripts/polices.mjs après chaque npm install. Le script
+      télécharge la police Inter depuis cdn.jsdelivr.net, sans en vérifier
+      l'empreinte, et l'écrit dans public/polices/. Du code de l'application
+      s'exécute ainsi sur la machine de construction, avec ses droits, et la
+      construction dépend d'un CDN public : là où elle ne joint que JFrog,
+      l'installation échoue, ou l'on ouvre le réseau pour elle. Corriger :
+      versionner les polices dans le dépôt, ou les prendre dans un paquet du
+      registre.
+    regle: raton:script-installation
+    preuves:
+      - { type: code, fichier: package.json, lignes: [9, 9], extrait: '"postinstall": "node scripts/polices.mjs"' }
+    detecte_par: [chaine_approvisionnement]

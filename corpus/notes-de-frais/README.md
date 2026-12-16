@@ -28,6 +28,8 @@ Le SDK Sentry ne figure pas non plus parmi les interconnexions de la fiche : le 
 
 ## Hors du périmètre de ce cas
 
-L'application n'a ni Dockerfile ni manifestes Kubernetes, et ses dépendances ne sont épinglées que par version, sans lockfile. Les constats du palier Kubernetes et de la chaîne d'approvisionnement ne font pas partie des constats attendus de ce cas.
+L'application n'a ni Dockerfile ni manifestes Kubernetes : les constats du palier Kubernetes ne font pas partie des constats attendus de ce cas.
+
+Ses dépendances ne sont épinglées que par version, sans lockfile. Le contrôle de la chaîne d'approvisionnement le relève (A05, règle `raton:lockfile-absent`) ; c'est le seul de ses constats attendus ici. Les failles que Trivy connaîtrait pour ces versions dépendent de la date de sa base : elles ne sont pas attendues.
 
 Rien dans le code ne supprime les notes et les justificatifs, que l'intention prévoit de conserver 10 ans. La partie technique le déclare honnêtement dans son cycle de vie (`fin: aucune`) : l'écart est visible dans le dossier lui-même, sans lire le code. Il ne fait pas non plus partie des constats attendus, qui restent centrés sur le SDK.

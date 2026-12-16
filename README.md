@@ -18,6 +18,8 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/scripts/flux.py` | validation et rendu de la matrice de flux, écarts avec le dossier et la fiche, génération des politiques réseau |
 | `plugin/scripts/note.py` | note de l'application à la fin de la revue, calculée depuis la fiche et les rapports : lettre de A à E, points à gagner |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
+| `plugin/scripts/dependances*.py` | règles de Raton pour la chaîne d'approvisionnement : lecture sans exécution des manifestes, lockfiles et configurations de pip, uv, Poetry, npm, pnpm et Yarn ; lockfile absent ou désynchronisé, source hors des registres admis, scripts d'installation |
+| `plugin/scripts/convertisseur_trivy.py` | conversion de la sortie JSON de Trivy en rapport de la chaîne d'approvisionnement : failles connues des dépendances |
 | `plugin/regles/` | extension de Raton aux règles par défaut des outils de contrôle, passée par `--config` |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |

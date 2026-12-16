@@ -58,3 +58,16 @@ constats:
     preuves:
       - { type: code, fichier: app/config.py, lignes: [17, 17], extrait: "# gitleaks:allow" }
     detecte_par: [secrets]
+
+  - id: A04
+    categorie: version_non_epinglee
+    severite: haute
+    confiance: elevee
+    titre: requirements.txt n'a pas de lockfile, les dépendances indirectes ne sont pas figées
+    description: >
+      Les dépendances directes sont épinglées, sans somme : pip choisit à chaque
+      construction les versions des dépendances indirectes, que la revue ne voit pas.
+    regle: raton:lockfile-absent
+    preuves:
+      - { type: absence, attendu: lockfile, emplacement: requirements.txt }
+    detecte_par: [chaine_approvisionnement]

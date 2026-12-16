@@ -1,0 +1,36 @@
+format: raton/technique/v0
+
+source:
+  depot: https://git.example.com/rh/planning-conges
+  commit: 5619737ea644f02affe77c7fc47e1be3b7ee9cfa
+  langages: [typescript]
+  frameworks: [nextjs, react]
+
+composants:
+  - id: C01
+    nom: web
+    libelle: Application web, derrière oauth2-proxy en conteneur annexe
+    role: web
+    technologie: typescript / next.js ; oauth2-proxy
+    expose: interne
+    fonctions: [F01, F02]
+    ressources: { instances: 2, cpu: 250m, cpu_max: "1", memoire: 384Mi, memoire_max: 768Mi }
+
+stockages: []
+
+services_tiers:
+  - { id: T01, libelle: API du SIRH, usage: lecture et écriture des demandes de congés, donnees_transmises: [D01], echanges: [E01] }
+
+authentification:
+  mecanisme: sso_entreprise
+  protocole: oidc
+  roles:
+    - { role: tout salarié authentifié, profils: [P01] }
+    - { role: rh, profils: [P02] }
+
+configuration:
+  variables: [SIRH_URL]
+  secrets:
+    - { nom: SIRH_TOKEN, provenance: gestionnaire_secrets }
+    - { nom: OAUTH2_PROXY_CLIENT_SECRET, provenance: gestionnaire_secrets }
+    - { nom: OAUTH2_PROXY_COOKIE_SECRET, provenance: gestionnaire_secrets }

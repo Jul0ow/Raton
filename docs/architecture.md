@@ -311,9 +311,10 @@ Composants transverses :
 | Script `flux.py` : validation, écarts, génération des politiques réseau | en place |
 | Image d'outillage et composant GitLab CI/CD : deux runners dédiés, préparation puis analyse (Betterleaks, Trivy ; osv-scanner, Opengrep, Checkov à venir) | proposé, en partie validé |
 | Script `controles.py` et format du manifeste d'exécution | proposé |
+| Chaîne d'approvisionnement, analyse sans réseau : convertisseur de Trivy, règles de Raton (`dependances.py`), SBOM | proposé, première partie construite |
 | Ressources, capacités et cycle de vie des données dans la partie technique du DAT | en place |
 | Notation de l'application : règle publique, script `note.py` | en place |
-| Corpus de test | un cas : `notes-de-frais` |
+| Corpus de test | trois cas : `notes-de-frais`, `reservation-salles`, `planning-conges` |
 
 ## Rôles
 

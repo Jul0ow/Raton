@@ -103,7 +103,7 @@ class TestExempleDeLaDoc(unittest.TestCase):
         self.assertEqual([d["attendu"] for d in res["detectes"]], ["A01", "A03"])
         self.assertEqual([m["attendu"] for m in res["manques"]], ["A02"])
         self.assertEqual(len(res["manques"][0]["autre_categorie"]), 2)
-        self.assertEqual(res["hors_perimetre"], ["A04"])
+        self.assertEqual(res["hors_perimetre"], ["A04", "A05"])
         self.assertEqual(res["supplementaires"], ["revue_informee:R03 (exploitabilite, info)"])
 
 
@@ -113,9 +113,14 @@ class TestCorrigeDuCorpus(unittest.TestCase):
         self.assertEqual((erreurs, avert), ([], []))
 
     def test_preuves_presentes_dans_le_depot(self):
-        for id_, statut, details in constats.verifier(attendu(), DEPOT):
+        """Une absence (un lockfile qui manque) ne se vérifie pas dans un fichier : le
+        constat qui n'a que des absences est non vérifiable, jamais réfuté."""
+        doc = attendu()
+        absences = {c["id"] for c in doc["constats"] if all(p["type"] == "absence" for p in c["preuves"])}
+        self.assertEqual(absences, {"A05"})
+        for id_, statut, details in constats.verifier(doc, DEPOT):
             with self.subTest(constat=id_):
-                self.assertEqual(statut, "verifie", details)
+                self.assertEqual(statut, "non_verifiable" if id_ in absences else "verifie", details)
 
     def test_corrige_detecte_par_lui_meme(self):
         doc = attendu()
@@ -376,7 +381,7 @@ class TestLigneDeCommande(unittest.TestCase):
         with tempfile.TemporaryDirectory() as rep:
             code_, sortie = self.lancer("comparer", NOTES / "attendu.yaml", self.ecrire(rep, exemple_doc()), "--json")
         self.assertEqual(code_, 0)
-        self.assertEqual(json.loads(sortie)["hors_perimetre"], ["A04"])
+        self.assertEqual(json.loads(sortie)["hors_perimetre"], ["A04", "A05"])
 
     def test_comparer_refuse_un_rapport_invalide(self):
         with tempfile.TemporaryDirectory() as rep:
