@@ -11,6 +11,8 @@
                         [--arbre JSON] [--historique JSON]
   controles.py convertir trivy --depot DEPOT --commit SHA --version V      sortie JSON de « trivy fs » → rapport
                         --resultat JSON
+  controles.py convertir osv-scanner --depot DEPOT --commit SHA --version V  sortie JSON d'osv-scanner → rapport
+                        --resultat JSON
   controles.py suppressions DEPOT [--outil OUTIL]                         ce que le dépôt demande aux outils d'ignorer
   controles.py telecharger-osv --miroir URL --sortie REP                  bases d'OSV (npm, PyPI) depuis JFrog
   controles.py inventorier REP                                            empreintes des bases préparées
@@ -45,6 +47,7 @@ import yaml
 
 import bases_osv
 import constats
+import convertisseur_osv
 import convertisseur_trivy
 import dependances
 import qualification
@@ -218,7 +221,16 @@ FICHIERS_SUPPRESSION = {
         "trivy-secret.yaml": ("une configuration de sa recherche de secrets",
                               "Raton ne lance trivy que pour les failles des dépendances (--scanners vuln)"),
     },
+    # osv-scanner lit un osv-scanner.toml dans chaque dossier analysé, pour les fichiers de ce
+    # dossier : Raton les cherche dans tout l'arbre (PARTOUT).
+    "osv-scanner": {
+        "osv-scanner.toml": ("une liste de failles ou de paquets à ignorer",
+                             "Raton lance osv-scanner avec --config et un fichier vide, qui remplace tous les "
+                             "osv-scanner.toml du dépôt"),
+    },
 }
+# Fichiers que l'outil lit dans chaque dossier, pas seulement à la racine.
+PARTOUT = {"osv-scanner.toml"}
 # Listes d'exceptions, dans l'ordre où l'outil les cherche : il ne lit que la première
 # présente. Une entrée de Betterleaks 1.x est une empreinte de gitleaks,
 # fichier:règle:ligne ou commit:fichier:règle:ligne ; toute autre ligne est ignorée.
@@ -258,40 +270,59 @@ def _liste_lue(depot, outil):
     return None
 
 
+def _emplacements(depot: Path, nom: str) -> list[str]:
+    """Chemins relatifs où chercher le fichier : la racine, ou tout l'arbre pour un fichier de
+    PARTOUT, hors .git, liens et dossiers de dépendances installées (ni copiés ni analysés)."""
+    if nom not in PARTOUT:
+        return [nom]
+    trouves = []
+    for racine, reps, fichiers in os.walk(depot, followlinks=False):
+        rel = Path(racine).relative_to(depot)
+        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git")
+                         and not os.path.islink(os.path.join(racine, r))
+                         and not dependances.dossier_de_dependances(os.path.join(racine, r), r))
+        if nom in fichiers:
+            trouves.append((rel / nom).as_posix())
+            if len(trouves) >= PREUVES_MAX:
+                break
+    return trouves
+
+
 def suppressions(depot: Path, outil: str):
     """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant)."""
     depot, res = Path(depot), []
     lue = _liste_lue(depot, outil)
     for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
-        lignes = _lignes_du_depot(depot, nom)
-        if lignes is None or (depot / nom).is_symlink():
-            continue
-        utiles = [(i, l) for i, l in enumerate(lignes, 1)
-                  if l.strip() and not l.lstrip().startswith("#") and _entree_valide(outil, nom, l)]
-        citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l))), None)
-        if not citable:
-            continue  # fichier vide ou sans entrée valide : sans effet
-        i, extrait = citable
-        if nom in LISTES_EXCEPTIONS.get(outil, ()) and nom != lue:
-            description = (
-                f"{nom} ({len(utiles)} entrée(s)) demanderait à {outil} d'ignorer des résultats, mais {outil} lit "
-                f"{lue} à sa place quand les deux existent : il n'en tiendrait pas compte. Raton retire les deux "
-                "de la copie analysée. Ce que cette liste visait figure donc dans ce rapport."
-            )
-        else:
-            description = (
-                f"{nom} ({len(utiles)} entrée(s)) donnerait à {outil} {effet}. Raton ne l'applique pas : "
-                f"{neutralisation}. Ce qu'il aurait caché figure donc dans ce rapport."
-            )
-        res.append({
-            "categorie": "injection_relecteurs",
-            "severite": "basse",
-            "confiance": "elevee",
-            "titre": f"Le dépôt contient {nom}, qui demanderait à {outil} d'ignorer des résultats",
-            "description": description,
-            "regle": f"raton:suppression:{outil}",
-            "preuves": [{"type": "code", "fichier": nom, "lignes": [i, i], "extrait": extrait}],
-        })
+        for relatif in _emplacements(depot, nom):
+            lignes = _lignes_du_depot(depot, relatif)
+            if lignes is None or (depot / relatif).is_symlink():
+                continue
+            utiles = [(i, l) for i, l in enumerate(lignes, 1)
+                      if l.strip() and not l.lstrip().startswith("#") and _entree_valide(outil, nom, l)]
+            citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l))), None)
+            if not citable:
+                continue  # fichier vide ou sans entrée valide : sans effet
+            i, extrait = citable
+            if nom in LISTES_EXCEPTIONS.get(outil, ()) and nom != lue:
+                description = (
+                    f"{nom} ({len(utiles)} entrée(s)) demanderait à {outil} d'ignorer des résultats, mais {outil} lit "
+                    f"{lue} à sa place quand les deux existent : il n'en tiendrait pas compte. Raton retire les deux "
+                    "de la copie analysée. Ce que cette liste visait figure donc dans ce rapport."
+                )
+            else:
+                description = (
+                    f"{relatif} ({len(utiles)} entrée(s)) donnerait à {outil} {effet}. Raton ne l'applique pas : "
+                    f"{neutralisation}. Ce qu'il aurait caché figure donc dans ce rapport."
+                )
+            res.append({
+                "categorie": "injection_relecteurs",
+                "severite": "basse",
+                "confiance": "elevee",
+                "titre": f"Le dépôt contient {relatif}, qui demanderait à {outil} d'ignorer des résultats"[:200],
+                "description": description,
+                "regle": f"raton:suppression:{outil}",
+                "preuves": [{"type": "code", "fichier": relatif, "lignes": [i, i], "extrait": extrait}],
+            })
     marqueur, option = MARQUEURS_SUPPRESSION.get(outil, (None, None))
     if marqueur:
         trouves = []
@@ -644,13 +675,17 @@ def _erreur_outil(res):
     return masquer_jetons(" / ".join(texte))[:300] or f"code de sortie {res.returncode}"
 
 
-def _version(exe, travail):
+def _version(exe, travail, argv=("version",)):
+    """Version de l'outil, lue sur sa sortie standard, sinon sur sa sortie d'erreur."""
     try:
-        res = _executer([exe, "version"], travail, delai=60)
+        res = _executer([exe, *argv], travail, delai=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)", (res.stdout or b"").decode("utf-8", errors="replace"))
-    return m.group(1) if m else None
+    for flux in (res.stdout, res.stderr):
+        m = re.search(r"v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)", (flux or b"").decode("utf-8", errors="replace"))
+        if m:
+            return m.group(1)
+    return None
 
 
 def _charger_json(chemin):
@@ -801,8 +836,84 @@ def chaine_raton(depot, commit, travail, contexte):
     return Resultat("chaine_approvisionnement", "fait", None, outil, rapport)
 
 
+# osv-scanner 2.7.1 (cmd/osv-scanner/internal/cmd/run.go) : 0 rien trouvé, 1 résultat trouvé,
+# 127 une erreur journalisée ; la sortie est écrite dans les trois cas. 128 (aucun paquet)
+# n'arrive pas avec --allow-no-lockfiles ; 129 (API) et 130 (configuration) sont des échecs.
+CODES_OSV = (0, 1, 127)
+# Journalisée par osv-scalibr quand la base d'un écosystème manque ou est illisible : il
+# continue avec les autres écosystèmes.
+BASE_OSV_ILLISIBLE = re.compile(r"could not load db for (\S+) ecosystem")
+ERREURS_OSV_CITEES = 3
+
+
+def chaine_osv(depot, commit, travail, contexte):
+    """Chaîne d'approvisionnement, paquets malveillants connus : osv-scanner sur une copie de
+    l'arbre sans les dépendances installées, avec les bases d'OSV de la préparation et sans
+    réseau (--offline). Il part d'un répertoire vide, sans aucune variable du job ; --config
+    donne un fichier vide, qui remplace les osv-scanner.toml du dépôt. Seuls les signalements
+    MAL- entrent dans le rapport (décision 27) ; les failles restent dans la sortie brute."""
+    controle = "chaine_approvisionnement"
+    exe = shutil.which("osv-scanner")
+    if not exe:
+        return Resultat(controle, "echec", "osv-scanner introuvable dans l'image", {"nom": "osv-scanner", "version": "inconnue"})
+    outil = {"nom": "osv-scanner", "version": _version(exe, travail, ("--version",)) or "inconnue"}
+    rep = Path(contexte["bases"]) / "osv" if contexte.get("bases") else None
+    dates = []
+    for eco in bases_osv.ECOSYSTEMES_OSV:
+        chemin = bases_osv.chemin_base(rep, eco) if rep else None
+        if chemin is None or not chemin.is_file():
+            return Resultat(controle, "echec", f"base OSV absente : la préparation n'a pas fourni "
+                                               f"bases/osv/osv-scalibr/{eco}/all.zip", outil)
+        try:
+            dates.append(bases_osv.date_base(chemin))
+        except bases_osv.ErreurBaseOsv as e:
+            return Resultat(controle, "echec", f"base OSV illisible : {masquer_jetons(str(e))[:300]}", outil)
+    base = min(dates, key=bases_osv._instant)  # la plus ancienne des bases
+    copie, vide, config, json_osv = travail / "arbre", travail / "vide", travail / "osv-scanner.toml", travail / "osv-scanner.json"
+    vide.mkdir()
+    config.write_text("", encoding="utf-8")
+    try:
+        ecartes = copier_arbre(depot, copie, sans_dependances=True)
+    except ErreurFormat as e:
+        return Resultat(controle, "echec", str(e), outil)
+    argv = [exe, "scan", "source", "-r", "--offline", "--local-db-path", rep.resolve(), "--no-ignore",
+            "--config", config, "--no-call-analysis=all", "--all-vulns", "--all-packages", "--allow-no-lockfiles",
+            "--verbosity", "error", "--format", "json", "--output-file", json_osv, copie]
+    try:
+        res = _executer(argv, vide)
+    except subprocess.TimeoutExpired:
+        return Resultat(controle, "echec", f"osv-scanner : délai de {DELAI_OUTIL} s dépassé", outil)
+    if res.returncode not in CODES_OSV:
+        return Resultat(controle, "echec", f"osv-scanner : {_erreur_outil(res)}", outil)
+    erreurs = []
+    for ligne in (res.stderr or b"").decode("utf-8", errors="replace").splitlines():
+        if not ligne.strip():
+            continue
+        if m := BASE_OSV_ILLISIBLE.search(ligne):
+            if m.group(1) in bases_osv.ECOSYSTEMES_OSV:
+                return Resultat(controle, "echec", f"osv-scanner : base {m.group(1)} illisible", outil)
+            continue  # écosystème sans base : le convertisseur déclare ses paquets non vérifiés
+        erreurs.append(" ".join(ligne.replace(f"{copie}/", "").split()))
+    non_verifies = [(d, dependances.ECARTE) for d in ecartes]
+    if erreurs:
+        texte = masquer_jetons(" / ".join(erreurs[:ERREURS_OSV_CITEES]))
+        non_verifies.append((_couper(f"erreurs signalées par osv-scanner : {texte}", 200),
+                             "des fichiers ont pu ne pas être lus"))
+    if not json_osv.is_file() or json_osv.stat().st_size == 0:
+        return Resultat(controle, "echec", "osv-scanner : aucune sortie", outil)
+    try:
+        sortie = _charger_objet_json(json_osv)
+        rapport = convertisseur_osv.rapport_osv(depot, commit, outil["version"], sortie, base=base, racines=[copie],
+                                                supplementaires=suppressions(depot, "osv-scanner"),
+                                                non_verifies=non_verifies)
+        brut = convertisseur_osv.brut_osv(sortie)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'osv-scanner) ne doit pas empêcher le manifeste
+        return Resultat(controle, "echec", f"conversion : {masquer_jetons(str(e))[:300]}", outil)
+    return Resultat(controle, "fait", None, outil, rapport, {"osv-scanner.json": brut})
+
+
 # Les outils de chaque contrôle, dans l'ordre : chacun donne une entrée du manifeste.
-OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton)}
+OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton, chaine_osv)}
 
 
 # --- Bases préparées --------------------------------------------------------------
@@ -1025,6 +1136,13 @@ def _cmd_analyser(args):
 
 
 def _cmd_convertir(args):
+    if args.outil == "osv-scanner":
+        if not args.resultat:
+            raise ErreurFormat("convertir osv-scanner : --resultat est obligatoire")
+        sortie = _charger_objet_json(Path(args.resultat))
+        _dump(convertisseur_osv.rapport_osv(Path(args.depot), args.commit, args.version, sortie,
+                                            supplementaires=suppressions(Path(args.depot), "osv-scanner")))
+        return 0
     if args.outil == "trivy":
         if not args.resultat:
             raise ErreurFormat("convertir trivy : --resultat est obligatoire")
@@ -1081,13 +1199,13 @@ def main(argv=None):
                                        "exemple, à remplacer par l'hôte JFrog de l'entreprise)")
     p.set_defaults(func=_cmd_analyser)
     p = sous.add_parser("convertir", help="convertir une sortie d'outil en rapport")
-    p.add_argument("outil", choices=["betterleaks", "trivy"])
+    p.add_argument("outil", choices=["betterleaks", "trivy", "osv-scanner"])
     p.add_argument("--depot", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--version", required=True, help="version de l'outil")
     p.add_argument("--arbre", help="sortie JSON de « betterleaks dir », sans --redact")
     p.add_argument("--historique", help="sortie JSON de « betterleaks git », sans --redact")
-    p.add_argument("--resultat", help="sortie JSON de « trivy fs »")
+    p.add_argument("--resultat", help="sortie JSON de « trivy fs » ou d'osv-scanner")
     p.set_defaults(func=_cmd_convertir)
     p = sous.add_parser("suppressions", help="demandes d'ignorer faites aux outils par le dépôt")
     p.add_argument("depot")
