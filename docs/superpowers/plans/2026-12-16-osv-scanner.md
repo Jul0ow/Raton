@@ -40,7 +40,7 @@
 
 ---
 
-### Tâche 1 : décision 26 dans le rapport des règles de Raton
+### Task 1: décision 26 dans le rapport des règles de Raton
 
 **Fichiers :**
 - Modifier : `plugin/scripts/dependances.py` (`NON_VERIFIE`, description de `raton:script-installation-dependance`)
@@ -95,7 +95,7 @@ git commit -m "Règles de Raton : le filtrage des paquets est hors de Raton (dé
 
 ---
 
-### Tâche 2 : osv-scanner dans l'image, exécutable publié sans archive
+### Task 2: osv-scanner dans l'image, exécutable publié sans archive
 
 **Fichiers :**
 - Modifier : `ci/telecharger.py`, `ci/outils.toml`, `ci/Dockerfile`
@@ -159,7 +159,7 @@ git commit -m "Image : osv-scanner 2.7.1, publié en exécutable sans archive"
 
 ---
 
-### Tâche 3 : bases d'OSV, téléchargement, contrôle et date
+### Task 3: bases d'OSV, téléchargement, contrôle et date
 
 **Fichiers :**
 - Créer : `plugin/scripts/bases_osv.py`
@@ -230,7 +230,7 @@ git commit -m "Bases d'OSV : téléchargement par JFrog, contrôle et date"
 
 ---
 
-### Tâche 4 : convertisseur d'osv-scanner
+### Task 4: convertisseur d'osv-scanner
 
 **Fichiers :**
 - Créer : `plugin/scripts/convertisseur_osv.py`
@@ -313,7 +313,7 @@ git commit -m "Convertisseur d'osv-scanner : paquets malveillants seulement (dé
 
 ---
 
-### Tâche 5 : osv-scanner dans l'analyse
+### Task 5: osv-scanner dans l'analyse
 
 **Fichiers :**
 - Modifier : `plugin/scripts/controles.py` (`FICHIERS_SUPPRESSION`, `suppressions`, `_version`, `chaine_osv`, `OUTILS`, `convertir`)
@@ -402,7 +402,7 @@ git commit -m "Analyse : osv-scanner, troisième outil de la chaîne d'approvisi
 
 ---
 
-### Tâche 6 : composant GitLab, entrée `base_osv`
+### Task 6: composant GitLab, entrée `base_osv`
 
 **Fichiers :**
 - Modifier : `templates/controles.yml`
@@ -447,7 +447,7 @@ git commit -m "Composant : entrée base_osv, téléchargement des bases d'OSV à
 
 ---
 
-### Tâche 7 : cas du corpus `planning-conges`
+### Task 7: cas du corpus `planning-conges`
 
 **Fichiers :**
 - Modifier : `corpus/planning-conges/depot/package.json`, `corpus/planning-conges/depot/package-lock.json`, `corpus/planning-conges/attendu.yaml`, `corpus/planning-conges/README.md`
@@ -514,7 +514,7 @@ git commit -m "Corpus planning-conges : paquet malveillant typescript-5.4 et dem
 
 ---
 
-### Tâche 8 : documentation, osv-scanner construit
+### Task 8: documentation, osv-scanner construit
 
 **Fichiers :**
 - Modifier : `docs/controles.md`, `docs/architecture.md`, `docs/feuille-de-route.md`
