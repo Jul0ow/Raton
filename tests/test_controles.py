@@ -1200,6 +1200,14 @@ class TestManifeste(unittest.TestCase):
         self.assertEqual(entree["constats"], len(rapport["constats"]))
         self.assertEqual(entree["verification"], {"verifies": statuts.count("verifie"), "refutes": statuts.count("refute"),
                                                   "non_verifiables": statuts.count("non_verifiable")})
+        # osv-scanner : aucun paquet signalé dans notes-de-frais, ni aucun osv-scanner.toml.
+        osv = next(c for c in exemple["controles"] if c.get("outil", {}).get("nom") == "osv-scanner")
+        self.assertEqual((osv["controle"], osv["statut"], osv["rapport"], osv["brut"], osv["constats"]),
+                         ("chaine_approvisionnement", "fait", "rapports/chaine_approvisionnement-osv-scanner.yaml",
+                          ["brut/osv-scanner.json"], 0))
+        self.assertEqual(controles.suppressions(depot, "osv-scanner"), [])
+        self.assertEqual({b["fichier"] for b in exemple["bases"]} >= {"osv/osv-scalibr/npm/all.zip",
+                                                                      "osv/osv-scalibr/PyPI/all.zip"}, True)
 
 
 class TestInventaire(unittest.TestCase):
@@ -1308,6 +1316,8 @@ class TestImageEtPipeline(unittest.TestCase):
         self.assertIn(osv, preparation)
         self.assertLess(preparation.index(osv), preparation.index("controles.py inventorier bases > bases/inventaire.yaml"))
         self.assertIn("base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities", texte)  # exemple d'inclusion
+        self.assertIn("      base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities\n",
+                      DOC.read_text(encoding="utf-8"))  # celui de la documentation aussi
 
     def test_entrees_du_script_contraintes(self):
         """Une entrée insérée dans une ligne de commande a une expression qui n'y laisse

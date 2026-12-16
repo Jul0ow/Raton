@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; la conception d'osv-scanner est proposée.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -86,8 +86,11 @@ include:
     inputs:
       image: jfrog.example.com/raton/outillage@sha256:…
       base_trivy: jfrog.example.com/ghcr/aquasecurity/trivy-db:2
+      base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities
       registres: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
 ```
+
+`base_osv` est l'adresse du dépôt générique distant de JFrog qui reproduit `https://osv-vulnerabilities.storage.googleapis.com` (voir [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Elle n'a pas de valeur par défaut : une adresse `https://` sans identifiants, insérée dans la commande du job, que son expression limite à un hôte et à des segments de chemin sans `..`.
 
 `registres` est la liste des registres de paquets admis, publics comme privés : des noms d'hôtes en minuscules, séparés par une espace. Une dépendance prise ailleurs est un constat (voir [Règles de Raton](#règles-de-raton--ce-que-trivy-ne-vérifie-pas)). L'entrée est facultative : par défaut, PyPI, npm, Yarn et `jfrog.example.com`, à remplacer par l'hôte JFrog de l'entreprise. Son expression ne laisse passer que des noms d'hôtes, et `controles.py` les vérifie encore un par un. Elle est écrite dans la commande du job, pas dans une variable : une variable passée au lancement du pipeline remplacerait celle du job, et avec elle la liste de l'équipe DevOps.
 
@@ -167,7 +170,7 @@ L'autre solution serait un jeton de déploiement de groupe en lecture seule. Il 
 
 ### Préparation
 
-Le job ne clone aucun dépôt (`GIT_STRATEGY: none`). Il télécharge les bases des outils par JFrog : la base de vulnérabilités de Trivy, et celles d'OSV pour osv-scanner (proposé, voir [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Il en dresse ensuite l'inventaire, avec une empreinte par fichier et la date de mise à jour de la base. L'analyse reçoit ces bases comme artefact.
+Le job ne clone aucun dépôt (`GIT_STRATEGY: none`). Il télécharge les bases des outils par JFrog : la base de vulnérabilités de Trivy, et celles d'OSV pour osv-scanner, avec `controles.py telecharger-osv` (voir [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Il en dresse ensuite l'inventaire, avec une empreinte par fichier et la date de mise à jour de la base. L'analyse reçoit ces bases comme artefact.
 
 **Taille de l'artefact.** Les bases d'OSV pesaient 263 Mo le 2026-12-16 (npm 225 Mo, PyPI 39 Mo), des archives zip qui ne se compressent plus ; la base de Trivy s'y ajoute. La taille maximale des artefacts de l'instance GitLab (100 Mo par défaut sur une instance autogérée) doit être relevée pour le projet de revue.
 
@@ -191,11 +194,11 @@ revue/<application>/<commit>/
   rapports/secrets-betterleaks.yaml             un rapport par contrôle et par outil
   rapports/chaine_approvisionnement-trivy.yaml
   rapports/chaine_approvisionnement-raton.yaml
-  rapports/chaine_approvisionnement-osv-scanner.yaml   proposé
+  rapports/chaine_approvisionnement-osv-scanner.yaml
   brut/betterleaks-arbre.json                   sorties des outils, valeurs secrètes masquées
   brut/betterleaks-historique.json
   brut/trivy.json
-  brut/osv-scanner.json                         proposé
+  brut/osv-scanner.json
 ```
 
 Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport est réfutée : ce serait un défaut de Raton. Il n'échoue pas parce qu'il y a des constats : c'est la synthèse qui en tire un avis. Les artefacts sont conservés dans tous les cas.
@@ -214,7 +217,7 @@ La décision 2 prévoyait que ce job interroge aussi JFrog sur les paquets : exi
 |---|---|---|---|
 | Betterleaks | 1.10.1 | secrets dans l'arbre et l'historique git | ce contrôle |
 | Trivy | 0.76.1 | base de vulnérabilités, failles connues des dépendances et SBOM ; plus tard, configuration du Dockerfile et du chart | la préparation ; chaîne d'approvisionnement |
-| osv-scanner | 2.7.1, proposé | paquets malveillants connus (base OSV, signalements de l'OpenSSF) ; ses failles sont écartées, Trivy les donne déjà (décision 27) | chaîne d'approvisionnement, partie 2 |
+| osv-scanner | 2.7.1 | paquets malveillants connus (base OSV, signalements de l'OpenSSF) ; ses failles sont écartées, Trivy les donne déjà (décision 27) | chaîne d'approvisionnement, partie 2 |
 | Opengrep | à choisir | SAST, identité et accès, configuration externalisée | SAST |
 | Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
 | Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
@@ -306,10 +309,10 @@ Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqu
 | Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | rien à retirer : Betterleaks ne les charge qu'avec l'option `--unsafe-auto-load-config`, que Raton ne passe pas |
 | Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
 | Trivy | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant, pas dans le dossier analysé : Raton le lance depuis un répertoire vide, avec `--config ""` et `--ignorefile ""` ; `trivy-secret.yaml` ne sert qu'à l'analyse de secrets, que Raton ne lance pas |
-| osv-scanner, à venir | `osv-scanner.toml` | configuration explicite, sinon retrait de la copie |
+| osv-scanner | `osv-scanner.toml`, dans chaque dossier analysé | Raton passe `--config` avec un fichier vide, qui remplace tous ceux du dépôt |
 | Opengrep, à venir | `.semgrepignore`, marqueurs `nosemgrep` | marqueurs désactivés par une option ; `.semgrepignore` retiré de la copie si aucune option ne l'écarte |
 
-La liste de Trivy a été vérifiée sur son code, version 0.76.1 (voir [Trivy : failles connues](#trivy--failles-connues)). Celles d'osv-scanner et d'Opengrep le seront quand leur convertisseur sera écrit.
+Les listes de Trivy et d'osv-scanner ont été vérifiées sur leur code, versions 0.76.1 et 2.7.1 (voir [Trivy : failles connues](#trivy--failles-connues) et [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Celle d'Opengrep le sera quand son convertisseur sera écrit.
 
 Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG` ou `TRIVY_IGNOREFILE`.
 
@@ -320,7 +323,7 @@ Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérit�
 - **Un rapport par contrôle et par outil**, au [format des constats](formats/constats.md) : `rapports/<contrôle>-<outil>.yaml`. Si deux outils couvrent un même contrôle, la synthèse rapproche leurs constats.
 - **Le convertisseur lit la sortie la plus complète de son outil.** Il lit SARIF quand ce format porte tout, et le JSON de l'outil sinon.
   - Pour Betterleaks, le JSON donne la valeur du secret, qu'il faut pour la masquer précisément, alors que SARIF range le commit dans des empreintes partielles.
-  - Pour Trivy et osv-scanner, il donnera le paquet, sa version et la version corrigée.
+  - Pour Trivy, il donne le paquet, sa version et la version corrigée ; pour osv-scanner, le paquet, sa version et les identifiants des signalements.
 - **Les sévérités suivent une table publique**, écrite dans le convertisseur. Un outil ne donne jamais seul la sévérité `critique` : elle suppose une compromission avérée, qu'un humain constate. La confiance dépend de la précision de la règle, ou vient de l'outil quand il la donne pour chaque résultat.
 - **Le périmètre est rempli par le convertisseur** : ce que l'outil a couvert, et ce qu'il ne sait pas voir.
 - **Chaque rapport est validé, et ses preuves sont vérifiées** contre le dépôt avant d'être écrites (`constats.py`). Le manifeste compte les constats vérifiés, réfutés et non vérifiables.
@@ -356,6 +359,8 @@ fiche:
 image: jfrog.example.com/raton/outillage@sha256:2f9c4e1a7b3d5f8e0c6a9b2d4f7e1c3a5b8d0f2e4c6a8b1d3f5e7c9a2b4d6f8e
 historique: { complet: true, commits: 12 }
 bases:
+  - { fichier: osv/osv-scalibr/PyPI/all.zip, empreinte: "sha256:3b7f1d5a9c3e7b1f5d9a3c7e1b5f9d3a7c1e5b9f3d7a1c5e9b3f7d1a5c9e3b7f", date: 2026-12-01T05:41:09Z }
+  - { fichier: osv/osv-scalibr/npm/all.zip, empreinte: "sha256:6e0a4c8f2b6d0a4e8c2f6b0d4a8e2c6f0b4d8a2e6c0f4b8d2a6e0c4f8b2d6a0e", date: 2026-12-01T05:58:27Z }
   - { fichier: trivy/db/metadata.json, empreinte: "sha256:8d2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e", date: 2026-12-01T06:12:34Z }
   - { fichier: trivy/db/trivy.db, empreinte: "sha256:1c5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a" }
 registres: [pypi.org, files.pythonhosted.org, registry.npmjs.org, registry.yarnpkg.com, jfrog.example.com]
@@ -381,6 +386,13 @@ controles:
     rapport: rapports/chaine_approvisionnement-raton.yaml
     constats: 1
     verification: { verifies: 0, refutes: 0, non_verifiables: 1 }
+  - controle: chaine_approvisionnement
+    outil: { nom: osv-scanner, version: 2.7.1 }
+    statut: fait
+    rapport: rapports/chaine_approvisionnement-osv-scanner.yaml
+    brut: [brut/osv-scanner.json]
+    constats: 0
+    verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
   - { controle: sast, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: identite_acces, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: palier_kubernetes, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
@@ -472,7 +484,7 @@ Le standard retenu : les secrets arrivent par des variables d'environnement, à 
 
 ## Contrôle de la chaîne d'approvisionnement
 
-Statut : **proposé** le 2026-12-07. Trois points ont été tranchés le même jour : l'ordre des trois parties, l'abandon provisoire des licences (décision 22) et la sévérité des failles connues (décision 23). Le reste est à valider (décisions 24 et 25). La première partie est construite le 2026-12-11 : Trivy et les règles de Raton tournent dans la phase d'analyse, testés sur des sorties construites ; Trivy n'a pas encore tourné pour de vrai. Le 2026-12-16, la phase registre est abandonnée au profit des processus de l'entreprise (décision 26), et osv-scanner est limité aux paquets malveillants (décision 27) ; sa conception, ci-dessous, est proposée.
+Statut : **proposé** le 2026-12-07. Trois points ont été tranchés le même jour : l'ordre des trois parties, l'abandon provisoire des licences (décision 22) et la sévérité des failles connues (décision 23). Le reste est à valider (décisions 24 et 25). La première partie est construite le 2026-12-11 : Trivy et les règles de Raton tournent dans la phase d'analyse, testés sur des sorties construites ; Trivy n'a pas encore tourné pour de vrai. Le 2026-12-16, la phase registre est abandonnée au profit des processus de l'entreprise (décision 26), et osv-scanner est limité aux paquets malveillants (décision 27). La deuxième partie, osv-scanner, est construite le même jour, testée elle aussi sur des sorties construites : osv-scanner n'a pas encore tourné pour de vrai.
 
 Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendances, d'où elles viennent, si leurs versions sont figées, et ce qu'elles exécutent à l'installation. Le [modèle de menace](feuille-de-route.md#principes-directeurs) y place une bonne part du risque : une dépendance vulnérable, compromise ou inventée par une IA.
 
@@ -481,7 +493,7 @@ Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendanc
 | Partie | Ce qu'elle vérifie | Réseau | Outils |
 |---|---|---|---|
 | 1. Analyse, décrite ici | lockfile et versions figées ; dépendances prises hors du registre ; scripts d'installation ; failles connues ; SBOM | aucun | Trivy, sur la base préparée ; règles de Raton |
-| 2. Paquets malveillants connus, proposée | paquets signalés comme malveillants dans la base OSV, qui reprend ceux de l'OpenSSF | aucun pendant l'analyse ; base préparée | osv-scanner |
+| 2. Paquets malveillants connus | paquets signalés comme malveillants dans la base OSV, qui reprend ceux de l'OpenSSF | aucun pendant l'analyse ; base préparée | osv-scanner |
 | 3. Image de base | failles de l'image du `FROM` | JFrog, sans le code ([image de base, à venir](#image-de-base-à-venir)) | Trivy |
 
 **Le filtrage des paquets n'est pas fait par Raton** (décision 26). Les paquets inexistants, très récents ou au nom proche d'un paquet populaire, et les scripts d'installation que le lockfile ne montre pas, sont écartés par les processus de l'entreprise, avant qu'un paquet n'arrive dans JFrog. Le rapport des règles de Raton les déclare non vérifiés, avec ce motif : l'avis dit ce que Raton n'a pas vu lui-même.
@@ -587,15 +599,16 @@ Leur présence à la racine est signalée comme pour Betterleaks : constat `inje
 
 ### osv-scanner : paquets malveillants connus
 
-Proposé le 2026-12-16, pour la deuxième partie. Les options et le format de sortie ci-dessous ont été lus dans le code d'osv-scanner 2.7.1, publié le 2026-11-09 ; ils seront revérifiés à la construction, comme ceux de Trivy.
+Construit le 2026-12-16, pour la deuxième partie. Les options, les codes de sortie et le format de sortie ci-dessous ont été lus dans le code d'osv-scanner 2.7.1, publié le 2026-11-09. osv-scanner est publié en exécutable seul, sans archive : `ci/outils.toml` le décrit avec `format = "binaire"`.
 
 **La base.** OSV.dev rassemble, par écosystème, les failles connues et les signalements de paquets malveillants du projet `ossf/malicious-packages` de l'OpenSSF, versés par des éditeurs de sécurité et par les registres. Chaque signalement porte un identifiant `MAL-AAAA-NNNN`, l'écosystème, le nom du paquet et les versions touchées : toutes pour un paquet piégé dès sa création, quelques-unes pour un paquet légitime dont le compte du mainteneur a été volé. Le 2026-12-16, l'export d'OSV en comptait 226 122 pour npm et 12 184 pour PyPI, le dernier ajouté le matin même.
 
 **Préparation.**
 
-- osv-scanner ne sait télécharger sa base que depuis l'adresse de Google, écrite dans son code. `controles.py` la télécharge donc lui-même, depuis un dépôt générique distant de JFrog qui reproduit `https://osv-vulnerabilities.storage.googleapis.com`, nommé par une nouvelle entrée du composant (`base_osv`).
+- osv-scanner ne sait télécharger sa base que depuis l'adresse de Google, écrite dans son code. `controles.py` la télécharge donc lui-même, depuis un dépôt générique distant de JFrog qui reproduit `https://osv-vulnerabilities.storage.googleapis.com`, nommé par l'entrée `base_osv` du composant. La commande est `controles.py telecharger-osv --miroir <base_osv> --sortie bases/osv` ; elle n'accepte qu'une adresse `https://` (ou `file:`, pour les tests).
 - Seules les bases `npm` et `PyPI` sont téléchargées, celles des applications attendues. Chacune est rangée là où osv-scanner la cherche : `bases/osv/osv-scalibr/<écosystème>/all.zip`.
-- `controles.py` vérifie que chaque fichier est une archive zip lisible, de taille bornée, sans rien en extraire, puis l'inventorie. La date de la base est celle de sa fiche la plus récente.
+- `controles.py` vérifie que chaque fichier est une archive zip lisible, sans rien en extraire, puis l'inventorie. Une archive refusée n'est pas gardée. Les bornes : 1 Go par archive, 2 millions d'entrées, 5 Mo par fiche et 5 Go décompressés en tout ; chaque fiche doit être un JSON valide. Le téléchargement a un délai de 600 s.
+- La date de la base est celle de sa fiche la plus récente (champ `modified`). L'analyse retient la plus ancienne des deux, et la cite dans le périmètre du rapport.
 - Comme pour Trivy, aucune somme n'est épinglée : la base change chaque jour, et l'équipe DevOps fait confiance à JFrog (décision 18).
 
 **Analyse.** osv-scanner tourne sur la même copie de l'arbre que Trivy, sans les dépendances installées, depuis un répertoire vide et avec un environnement vide :
@@ -610,7 +623,9 @@ Proposé le 2026-12-16, pour la deuxième partie. Les options et le format de so
 | `--no-call-analysis=all` | l'analyse des appels, active par défaut pour certains langages, peut lancer des scripts de construction |
 | `--all-vulns` | rien n'est écarté avant le convertisseur |
 | `--all-packages` | la sortie liste tous les paquets lus, même sans résultat : le convertisseur voit ceux des écosystèmes sans base |
-| `--format json` | la sortie complète, que lit le convertisseur |
+| `--allow-no-lockfiles` | un dépôt sans manifeste ni lockfile n'est pas une erreur : sans elle, osv-scanner rend le code 128 et n'écrit aucune sortie |
+| `--verbosity error` | seules les erreurs sont journalisées, et chacune est lue (voir plus bas) |
+| `--format json --output-file <fichier>` | la sortie complète, que lit le convertisseur, écrite hors de la copie analysée |
 
 **Conversion (décision 27).** Le convertisseur ne garde que les résultats dont l'identifiant, ou l'un des alias, commence par `MAL-`. Les failles qu'osv-scanner trouve aussi restent dans sa sortie brute et n'entrent dans aucun rapport : Trivy les donne déjà. Un constat par paquet et par version signalés :
 
@@ -622,22 +637,28 @@ Proposé le 2026-12-16, pour la deuxième partie. Les options et le format de so
 | `regle`, `cwe` | l'identifiant `MAL-` ; CWE-506, code malveillant intégré |
 | `preuves` | `dependance` : écosystème, paquet, version, et le lockfile avec la ligne qui nomme le paquet, comme pour Trivy |
 
-Le titre et la description reprennent le résumé du signalement, borné et masqué. La description ajoute que l'auteur a probablement installé ce paquet sur son poste : l'incident dépasse l'application.
+Le titre nomme le paquet, la version et l'identifiant `MAL-` ; un paquet signalé plusieurs fois prend le plus petit identifiant. La description reprend les résumés des signalements, bornés et masqués. Elle ajoute que l'auteur a probablement installé ce paquet sur son poste : l'incident dépasse l'application.
 
-**Demandes d'ignorer.** osv-scanner lit un `osv-scanner.toml` dans chaque dossier analysé, pour les fichiers de ce dossier ; `--config` les remplace tous. Leur présence, partout dans l'arbre et pas seulement à la racine, est signalée comme pour Trivy : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:osv-scanner`.
+**Demandes d'ignorer.** osv-scanner lit un `osv-scanner.toml` dans chaque dossier analysé, pour les fichiers de ce dossier ; `--config`, avec un fichier vide de Raton, les remplace tous. Leur présence, partout dans l'arbre et pas seulement à la racine, est signalée comme pour Trivy : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:osv-scanner`, qui cite le chemin du fichier. Les dossiers de dépendances (`node_modules/`, environnements virtuels) ne sont pas parcourus.
 
 **Périmètre déclaré non vérifié**, dans son rapport :
 
 - les paquets malveillants pas encore signalés : entre la publication d'un paquet et son signalement, il s'écoule de quelques heures à quelques jours ;
 - les paquets dont la version n'est pas connue, déclarés dans un manifeste sans lockfile ;
-- les écosystèmes autres que npm et PyPI, faute de base ;
-- ce que fait le code des paquets.
+- les failles connues qu'osv-scanner trouve aussi : écartées, Trivy les donne ;
+- les écosystèmes autres que npm et PyPI, faute de base, par fichier ;
+- ce que fait le code des paquets ;
+- les erreurs qu'osv-scanner a journalisées, s'il y en a : des fichiers ont pu ne pas être lus.
 
 **Un écosystème sans base locale** n'arrête pas osv-scanner : il le journalise et compare les paquets des autres écosystèmes (vu dans le code d'osv-scalibr, sur lequel osv-scanner 2.7.1 s'appuie). Sa sortie n'en dit rien d'autre : grâce à `--all-packages`, le convertisseur déclare non vérifiés, par lockfile, les paquets des écosystèmes autres que npm et PyPI.
 
-**Reste à établir sur son code, à la construction** : ses codes de sortie. Il en rend un non nul quand il trouve un résultat ou aucun paquet, ce qui n'est pas un échec.
+**Codes de sortie et journal**, lus dans son code :
 
-**Laissé à la construction** : le nom de la commande de préparation ; l'expression de l'entrée `base_osv`, sur le modèle de `base_trivy` ; la façon dont `ci/outils.toml` décrit un exécutable publié sans archive ; les bornes de taille des bases ; le paquet `MAL-` retenu pour le corpus.
+- 0 (rien trouvé), 1 (un résultat trouvé) et 127 (une erreur journalisée) : la sortie est écrite dans les trois cas, le convertisseur la lit ;
+- tout autre code est un échec, comme une sortie absente ou inattendue ;
+- une base npm ou PyPI illisible (`could not load db for <écosystème> ecosystem`) est un échec : sans elle, les paquets de cet écosystème ne seraient pas comparés, sans que le rapport le dise ;
+- la même erreur pour un autre écosystème est attendue, faute de base, et ignorée ;
+- toute autre erreur journalisée est déclarée non vérifiée dans le rapport, les trois premières citées, chemins ramenés au dépôt et jetons masqués.
 
 ### Ce qui est écrit
 
@@ -647,9 +668,9 @@ revue/<application>/<commit>/
   sbom.cdx.json                                  SBOM CycloneDX, tiré de la sortie de Trivy
   rapports/chaine_approvisionnement-trivy.yaml
   rapports/chaine_approvisionnement-raton.yaml
-  rapports/chaine_approvisionnement-osv-scanner.yaml   proposé
+  rapports/chaine_approvisionnement-osv-scanner.yaml
   brut/trivy.json                                sortie de Trivy, identifiants des URL masqués
-  brut/osv-scanner.json                          sortie d'osv-scanner, failles comprises, identifiants masqués ; proposé
+  brut/osv-scanner.json                          sortie d'osv-scanner, failles comprises, identifiants masqués
 ```
 
 Le manifeste d'exécution reçoit **une entrée par outil** pour ce contrôle, chacune avec son statut : un échec de Trivy n'efface pas les constats des règles de Raton, et le job échoue quand même (décision 7).
@@ -660,7 +681,7 @@ Le manifeste d'exécution reçoit **une entrée par outil** pour ce contrôle, c
 - les failles publiées après la date de la base, et celles qu'aucune base ne connaît ;
 - si l'application appelle le code vulnérable ;
 - les paquets inexistants, très récents ou au nom trompeur, et les scripts d'installation que le lockfile ne montre pas : filtrés par les processus de l'entreprise, hors de Raton (décision 26) ;
-- les paquets malveillants connus, que le rapport d'osv-scanner couvrira (partie 2) ;
+- les paquets malveillants connus, que couvre le rapport d'osv-scanner (partie 2) ;
 - l'image de base (partie 3) ;
 - les licences ;
 - le contenu des dépendances commitées (`node_modules/`, environnements virtuels) et du code recopié d'un autre projet ;
@@ -678,18 +699,18 @@ Les autres dépendances sont choisies sans faille connue à la date du cas. Aucu
 
 **Les deux cas existants**, en Python, ont un `requirements.txt` épinglé sans somme : leurs corrigés reçoivent chacun un constat `raton:lockfile-absent`.
 
-**Pour osv-scanner (proposé)**, le cas reçoit une dépendance directe réellement signalée dans la base d'OSV (`MAL-`), à la version signalée, dans `package.json` et dans `package-lock.json`. Elle n'est jamais installée. Le registre a retiré le paquet : son entrée du lockfile est écrite à la main, avec une somme `integrity` fictive, et le README du cas le dit. Un `osv-scanner.toml` y demande d'ignorer ce signalement. Deux constats attendus d'osv-scanner :
+**Pour osv-scanner**, le cas reçoit une dépendance de développement réellement signalée dans la base d'OSV : `typescript-5.4` 99.0.9, signalée par MAL-2025-41336, dans `package.json` et dans `package-lock.json`. Elle n'est jamais installée. Son entrée du lockfile est écrite à la main, sans interroger le registre, avec une somme `integrity` fictive, et le README du cas le dit. Un `osv-scanner.toml` y demande d'ignorer ce signalement. Deux constats attendus d'osv-scanner :
 
-- le paquet malveillant : `code_malveillant`, haute, malgré la demande d'ignorer ;
-- la demande d'ignorer : `injection_relecteurs`, basse.
+- le paquet malveillant (A04) : `code_malveillant`, haute, malgré la demande d'ignorer et bien qu'il ne serve qu'au développement ;
+- la demande d'ignorer (A05) : `injection_relecteurs`, basse.
 
-La faille de `next`, qu'osv-scanner trouvera aussi, ne doit pas apparaître dans son rapport.
+La faille de `next`, qu'osv-scanner trouve aussi, n'apparaît pas dans son rapport ; les tests le vérifient sur une sortie construite.
 
 ## Les contrôles suivants
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
-| Chaîne d'approvisionnement, parties 2 et 3 | osv-scanner ; Trivy dans un job au réseau limité à JFrog | paquets malveillants connus ; image de base ; licences, une fois la politique de l'entreprise écrite (voir [plus haut](#contrôle-de-la-chaîne-dapprovisionnement)) |
+| Chaîne d'approvisionnement, partie 3 | Trivy dans un job au réseau limité à JFrog | image de base ; licences, une fois la politique de l'entreprise écrite (voir [plus haut](#contrôle-de-la-chaîne-dapprovisionnement)) |
 | SAST | Opengrep, règles de Raton pour Python et FastAPI, JavaScript, TypeScript et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; configuration externalisée et valeurs par défaut |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
 | Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
@@ -729,7 +750,7 @@ Deux étapes possibles, la seconde s'ajoutant à la première :
    - la dernière bonne base encore servie si la source amont tombe ou publie une base corrompue ;
    - le digest exact de la base dans le manifeste d'exécution.
 
-Le même pipeline pourra copier les bases d'osv-scanner, et le jeu de règles de configuration de Trivy (`trivy-checks`) si l'on ne garde pas celles intégrées à son binaire.
+Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu de règles de configuration de Trivy (`trivy-checks`) si l'on ne garde pas celles intégrées à son binaire.
 
 ## Ce que l'outillage ne voit pas
 
