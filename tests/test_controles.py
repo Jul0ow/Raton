@@ -1302,6 +1302,12 @@ class TestImageEtPipeline(unittest.TestCase):
         self.assertEqual(analyse["artifacts"]["when"], "always")
         utilisees = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", texte))
         self.assertEqual(utilisees, set(entrees))
+        self.assertNotIn("default", entrees["base_osv"])
+        preparation = prep["script"]
+        osv = 'controles.py telecharger-osv --miroir "$[[ inputs.base_osv ]]" --sortie bases/osv'
+        self.assertIn(osv, preparation)
+        self.assertLess(preparation.index(osv), preparation.index("controles.py inventorier bases > bases/inventaire.yaml"))
+        self.assertIn("base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities", texte)  # exemple d'inclusion
 
     def test_entrees_du_script_contraintes(self):
         """Une entrée insérée dans une ligne de commande a une expression qui n'y laisse
@@ -1311,16 +1317,26 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy", "registres"})  # registres : test_registres_du_composant
-        for nom in ("base_trivy",):
+        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres"})  # registres : test_registres_du_composant
+        valeurs = {
+            "base_trivy": (("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
+                            "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64),
+                           ('x" ; curl https://ailleurs ; "', "jfrog.example.com/$(id)", "jfrog.example.com/`id`",
+                            "jfrog.example.com/a b", "jfrog.example.com", "jfrog.example.com/db\n")),
+            "base_osv": (("https://jfrog.example.com/artifactory/osv-vulnerabilities", "https://jfrog.example.com:8443/osv"),
+                         ('https://x" ; curl https://ailleurs ; "', "https://jfrog.example.com/$(id)",
+                          "https://jfrog.example.com/`id`", "http://jfrog.example.com/osv", "https://jfrog.example.com/a b",
+                          "https://jfrog.example.com", "https://jfrog.example.com/../x", "https://jfrog.example.com/osv\n",
+                          "https://u:p@jfrog.example.com/osv")),
+        }
+        for nom, (admises, refusees) in valeurs.items():
             # GitLab évalue l'expression avec RE2, où $ est la fin du texte : \Z en Python.
             regex = re.sub(r"\$$", r"\\Z", entrees[nom]["regex"])
-            for valeur in ("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
-                           "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64):
+            for valeur in admises:
                 self.assertRegex(valeur, regex)
-            for valeur in ('x" ; curl https://ailleurs ; "', "jfrog.example.com/$(id)", "jfrog.example.com/`id`",
-                           "jfrog.example.com/a b", "jfrog.example.com", "jfrog.example.com/db\n"):
-                self.assertNotRegex(valeur, regex)
+            for valeur in refusees:
+                with self.subTest(entree=nom, valeur=valeur):
+                    self.assertNotRegex(valeur, regex)
 
     def test_registres_du_composant(self):
         """La liste des registres admis est une entrée que l'équipe DevOps modifie. Elle passe

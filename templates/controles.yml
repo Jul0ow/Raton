@@ -10,6 +10,7 @@
 #       inputs:
 #         image: jfrog.example.com/raton/outillage@sha256:…
 #         base_trivy: jfrog.example.com/ghcr/aquasecurity/trivy-db:2
+#         base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities
 #         registres: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
 #
 # Variables du lancement (pipeline manuel, ou déclenché par l'API) :
@@ -30,6 +31,10 @@ spec:
       description: Dépôt OCI de la base de vulnérabilités de Trivy, dans JFrog (hôte/chemin[:étiquette])
       # Insérée dans une ligne de commande : rien d'autre qu'une référence OCI.
       regex: ^[a-z0-9.-]+(:[0-9]{1,5})?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]{1,128})?(@sha256:[0-9a-f]{64})?$
+    base_osv:
+      description: Dépôt générique distant de JFrog qui reproduit https://osv-vulnerabilities.storage.googleapis.com (https://hôte/chemin)
+      # Insérée dans une ligne de commande : rien d'autre qu'une adresse https, sans identifiants ni « .. ».
+      regex: ^https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$
     registres:
       description: "Registres de paquets admis, publics comme privés : noms d'hôtes séparés par une espace"
       default: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
@@ -67,6 +72,7 @@ raton:preparation:
   script:
     - mkdir -p bases/trivy
     - trivy image --download-db-only --db-repository "$[[ inputs.base_trivy ]]" --cache-dir bases/trivy --no-progress
+    - controles.py telecharger-osv --miroir "$[[ inputs.base_osv ]]" --sortie bases/osv
     - controles.py inventorier bases > bases/inventaire.yaml
   artifacts:
     paths: [bases/]
