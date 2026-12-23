@@ -1,6 +1,6 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour. Décision 28 (âge maximal de la base d'OSV) proposée le 2026-12-23, à valider.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
@@ -92,7 +92,11 @@ include:
 
 `base_osv` est l'adresse du dépôt générique distant de JFrog qui reproduit `https://osv-vulnerabilities.storage.googleapis.com` (voir [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Elle n'a pas de valeur par défaut : une adresse `https://` sans identifiants, insérée dans la commande du job, que son expression limite à un hôte et à des segments de chemin sans `..`.
 
+`age_base_osv` est l'âge, en jours, au-delà duquel la recherche de paquets malveillants échoue : 7 par défaut, de 1 à 365 (voir [Fraîcheur de la base](#osv-scanner--paquets-malveillants-connus)).
+
 `registres` est la liste des registres de paquets admis, publics comme privés : des noms d'hôtes en minuscules, séparés par une espace. Une dépendance prise ailleurs est un constat (voir [Règles de Raton](#règles-de-raton--ce-que-trivy-ne-vérifie-pas)). L'entrée est facultative : par défaut, PyPI, npm, Yarn et `jfrog.example.com`, à remplacer par l'hôte JFrog de l'entreprise. Son expression ne laisse passer que des noms d'hôtes, et `controles.py` les vérifie encore un par un. Elle est écrite dans la commande du job, pas dans une variable : une variable passée au lancement du pipeline remplacerait celle du job, et avec elle la liste de l'équipe DevOps.
+
+Si le dépôt `base_osv` n'est pas lisible anonymement, l'équipe DevOps range un jeton de JFrog, en lecture seule sur ce dépôt, dans la variable **masquée et protégée** `RATON_JETON_JFROG` du projet de revue. Seul `controles.py telecharger-osv` la lit ; les outils de l'analyse ne reçoivent aucune variable du job.
 
 On lance ensuite une revue avec quatre variables : le code de l'application, le chemin de son dépôt dans GitLab, le commit soumis et le chemin de la fiche validée.
 
@@ -234,7 +238,7 @@ Il ne donne pas de somme : l'équipe DevOps fait confiance à JFrog, d'où vienn
 
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
-- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. Un outil publié en exécutable seul, sans archive (osv-scanner), est écrit tel quel, à la même taille maximale. La somme du fichier reçu est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`).
+- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. Un outil publié en exécutable seul, sans archive (osv-scanner), est écrit tel quel, à la même taille maximale, s'il commence bien comme un exécutable Linux (en-tête ELF) : une page de connexion servie à sa place est refusée. Un téléchargement plus court que la taille annoncée (`Content-Length`) l'est aussi. La somme du fichier reçu est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`).
 - Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
 - Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
 - Les scripts, les schémas et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
@@ -316,7 +320,7 @@ Les listes de Trivy et d'osv-scanner ont été vérifiées sur leur code, versio
 
 Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG` ou `TRIVY_IGNOREFILE`.
 
-Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même.
+Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport ; pour osv-scanner, seulement les paquets malveillants : une faille que son fichier demande d'ignorer se cherche dans le rapport de Trivy (décision 27). Un fichier vide ou réduit à des commentaires n'est pas un constat. Au-delà de vingt fichiers du même nom, le dernier constat dit combien d'autres contiennent des entrées. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même.
 
 ## Des sorties d'outils aux rapports
 
@@ -508,15 +512,15 @@ Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendanc
 
 | Rôle | Python | JavaScript, TypeScript |
 |---|---|---|
-| Manifeste : ce que l'auteur déclare | `requirements*.txt`, `requirements*.in`, `pyproject.toml`, `setup.py`, `setup.cfg` | `package.json` |
-| Lockfile : ce qui sera installé, dépendances indirectes comprises | `uv.lock`, `poetry.lock`, `pylock.toml` ; un `requirements*.txt` dont chaque paquet est épinglé (`==`) avec sa somme (`--hash`) | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` |
+| Manifeste : ce que l'auteur déclare | fichiers `.txt` et `.in` dont le nom contient `requirements`, ou rangés dans un dossier `requirements/` ; `pyproject.toml`, `setup.py`, `setup.cfg` | `package.json` |
+| Lockfile : ce qui sera installé, dépendances indirectes comprises | `uv.lock`, `poetry.lock`, `pylock.toml` ; un fichier `requirements` dont chaque paquet est épinglé (`==`) avec sa somme (`--hash`) | `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` |
 | Configuration du gestionnaire : d'où viennent les paquets | `pip.conf`, `uv.toml`, `poetry.toml`, sections `[tool.uv]` et `[tool.poetry]` de `pyproject.toml`, options `--index-url`, `--extra-index-url` et `--find-links` d'un `requirements` | `.npmrc`, `.yarnrc`, `.yarnrc.yml` |
 
 - **Un lockfile couvre les manifestes du même écosystème dans son dossier.** Dans un espace de travail (workspaces npm, pnpm ou Yarn ; workspace uv), le lockfile de la racine couvre les membres.
 - Un `requirements.txt` épinglé avec ses sommes est un lockfile : pip refuse alors d'installer un paquet, même indirect, qui n'y figure pas avec sa somme. Épinglé sans somme, il ne fige que les dépendances directes : c'est un manifeste.
 - Les dépendances d'un `setup.py` ne sont lues que si elles y sont écrites en toutes lettres (`install_requires=[...]`), sans rien exécuter ; sinon, le rapport les déclare non vérifiées.
 - **Les options d'un `requirements` sont lues comme pip les lit** (optparse) : une option abrégée sans ambiguïté (`--extra-index`) ou une valeur collée (`-ihttps://…`) comptent. Une option inconnue ou ambiguë, que pip refuserait, laisse sa ligne non vérifiée.
-- **Les fichiers inclus par `-r` et `-c` sont lus**, quel que soit leur nom (`requirements/base.txt`), relativement au fichier qui les inclut et de proche en proche. Un fichier inclus hors du dépôt, par un lien symbolique ou absent est déclaré non vérifié ; un fichier distant (`-r https://…`) est cité comme un registre.
+- **Les fichiers inclus par `-r` et `-c` sont lus**, quel que soit leur nom (`contraintes.txt`), relativement au fichier qui les inclut et de proche en proche. Un fichier inclus hors du dépôt, par un lien symbolique ou absent est déclaré non vérifié ; un fichier distant (`-r https://…`) est cité comme un registre.
 - **Sont ignorés** `.git/`, `node_modules/` et les environnements virtuels commités : un dossier qui contient un `pyvenv.cfg`, un `site-packages`, et rien d'autre que ce que venv ou virtualenv créent. Un `pyvenv.cfg` seul ne suffit pas : l'auteur cacherait ce qu'il veut. Le contenu des dossiers ignorés n'est pas vérifié, et les deux rapports, celui de Trivy et celui de Raton, les nomment.
 - **Un fichier illisible** (syntaxe invalide, encodage, taille) compte comme absent, et le rapport le nomme dans ce qui n'a pas été vérifié. Un fichier de plus de 20 Mo n'est pas lu : c'est aussi la limite de la vérification des preuves, qui sinon réfuterait un constat vrai.
 - **Une valeur du dépôt hors du format des rapports** (un paquet sans nom, un chemin qui contient `..\`) est retirée de la preuve qui la cite, ou la preuve est écartée ; un constat sans preuve restante est nommé dans ce qui n'a pas été vérifié. Une seule valeur piégée ne fait pas tomber le rapport.
@@ -609,7 +613,15 @@ Construit le 2026-12-16, pour la deuxième partie. Les options, les codes de sor
 - Seules les bases `npm` et `PyPI` sont téléchargées, celles des applications attendues. Chacune est rangée là où osv-scanner la cherche : `bases/osv/osv-scalibr/<écosystème>/all.zip`.
 - `controles.py` vérifie que chaque fichier est une archive zip lisible, sans rien en extraire, puis l'inventorie. Une archive refusée n'est pas gardée. Les bornes : 1 Go par archive, 2 millions d'entrées, 5 Mo par fiche et 5 Go décompressés en tout ; chaque fiche doit être un JSON valide. Le téléchargement a un délai de 600 s.
 - La date de la base est celle de sa fiche la plus récente (champ `modified`). L'analyse retient la plus ancienne des deux, et la cite dans le périmètre du rapport.
+- Si le dépôt de JFrog n'est pas lisible anonymement, le jeton de la variable `RATON_JETON_JFROG` est envoyé en en-tête `Authorization: Bearer`, à l'hôte de `base_osv` seulement : il ne suit pas une redirection vers le stockage de JFrog. Il n'est ni passé en ligne de commande, ni affiché. Sans jeton valable, le job échoue avec le code HTTP et le nom de la variable.
 - Comme pour Trivy, aucune somme n'est épinglée : la base change chaque jour, et l'équipe DevOps fait confiance à JFrog (décision 18).
+
+**Fraîcheur de la base (décision 28).** `all.zip` change chaque jour à la même adresse. Or un dépôt générique distant de JFrog suppose ses fichiers immuables : une fois `all.zip` en cache, il ne le retélécharge pas ([article de JFrog](https://jfrog.com/help/r/artifactory-why-isn-t-the-generic-remote-repository-cache-automatically-updated)). Les paquets signalés ensuite ne seraient jamais trouvés. Deux façons de l'éviter, d'après sa documentation, pas encore essayées sur votre instance :
+
+- **décocher « Store Artifacts Locally »** dans les réglages avancés de ce dépôt, qui ne sert qu'à cela : JFrog transmet alors le fichier sans le garder ([documentation](https://docs.jfrog.com/artifactory/docs/remote-repositories)). C'est le plus simple ; chaque revue retélécharge les deux bases chez Google ;
+- **garder le cache et le vider chaque jour** par un pipeline planifié, qui supprime `<dépôt>-cache/npm/all.zip` et `<dépôt>-cache/PyPI/all.zip` avec un jeton qui a le droit de suppression.
+
+Dans les deux cas, l'analyse vérifie le résultat : si la plus ancienne des deux bases a plus de sept jours, le contrôle est en échec et le dit, au lieu de rendre un rapport sans constat. L'entrée `age_base_osv` règle ce délai (`--age-base-osv` en ligne de commande).
 
 **Analyse.** osv-scanner tourne sur la même copie de l'arbre que Trivy, sans les dépendances installées, depuis un répertoire vide et avec un environnement vide :
 
@@ -627,17 +639,25 @@ Construit le 2026-12-16, pour la deuxième partie. Les options, les codes de sor
 | `--verbosity error` | seules les erreurs sont journalisées, et chacune est lue (voir plus bas) |
 | `--format json --output-file <fichier>` | la sortie complète, que lit le convertisseur, écrite hors de la copie analysée |
 
+- **`npm-shrinkwrap.json` vide.** osv-scanner ignore un `package-lock.json`, sans le dire, dès qu'un `npm-shrinkwrap.json` existe à côté. npm, lui, ne tient pas compte d'un `npm-shrinkwrap.json` vide et installe `package-lock.json` (vérifié avec npm 10.9.9) : un auteur pourrait ainsi soustraire son lockfile à la comparaison. Raton retire donc ce fichier vide de la copie. Un dossier du même nom a le même effet : le rapport déclare alors le `package-lock.json` non comparé.
+- **Taille de la sortie.** osv-scanner recopie la fiche complète de chaque faille, pour chaque lockfile où elle se trouve : sa sortie est lue jusqu'à 200 Mo, contre 50 Mo pour les autres outils. Mesure faite sur une sortie construite avec les fiches réelles de tensorflow, environ 8 Mo par lockfile : une sortie de 300 Mo demande 1,7 Go de mémoire et dix secondes, pour 8 Go accordés au job. La taille d'une vraie sortie sur un grand dépôt reste à mesurer.
+
 **Conversion (décision 27).** Le convertisseur ne garde que les résultats dont l'identifiant, ou l'un des alias, commence par `MAL-`. Les failles qu'osv-scanner trouve aussi restent dans sa sortie brute et n'entrent dans aucun rapport : Trivy les donne déjà. Un constat par paquet et par version signalés :
 
 | Champ | Valeur |
 |---|---|
 | `categorie` | `code_malveillant` |
 | `severite` | `haute`, la plus haute qu'un outil donne seul (décision 6). Pas un cran plus bas pour une dépendance de développement : elle s'exécute aussi à l'installation, sur le poste de l'auteur et sur la machine de construction |
-| `confiance` | `elevee` |
+| `confiance` | `elevee` si la version est fixée, ou si le signalement vise toutes les versions du paquet ; `faible` sinon (voir plus bas) |
 | `regle`, `cwe` | l'identifiant `MAL-` ; CWE-506, code malveillant intégré |
 | `preuves` | `dependance` : écosystème, paquet, version, et le lockfile avec la ligne qui nomme le paquet, comme pour Trivy |
 
-Le titre nomme le paquet, la version et l'identifiant `MAL-` ; un paquet signalé plusieurs fois prend le plus petit identifiant. La description reprend les résumés des signalements, bornés et masqués. Elle ajoute que l'auteur a probablement installé ce paquet sur son poste : l'incident dépasse l'application.
+Le titre nomme le paquet, la version et l'identifiant `MAL-` ; un paquet signalé plusieurs fois prend le plus petit identifiant. La description reprend le résumé de chaque signalement et un extrait de ses détails, bornés et masqués.
+
+- **Ce qu'elle conclut sur le poste de l'auteur dépend du signalement.** Elle ne demande de le traiter comme compromis que si le signalement considère la machine comme compromise (« should be considered fully compromised »). Sinon, elle renvoie à la fiche sur osv.dev : le 2026-12-23, plus de 60 % des signalements npm citaient la campagne de spam tea.xyz sans parler de compromission.
+- **Version non fixée.** osv-scanner lit `malin>=1.0` dans un `requirements.txt` comme la version 1.0, et compare un paquet sans version à toutes les versions signalées. Raton relit donc la déclaration, y compris dans un fichier dont une autre ligne est illisible. Si aucun lockfile ni `requirements` ne fixe la version, et que le signalement n'en vise que certaines, le constat reste haut, mais de confiance faible : il dit que la version installée n'est pas connue, et ne conclut rien sur le poste de l'auteur.
+- **Homonymes.** osv-scanner compare aussi l'application elle-même et ses paquets internes, s'ils portent le nom et la version d'un paquet signalé. Un paquet que le gestionnaire installe depuis un dossier du dépôt (`editable`, `directory` ou `virtual` dans `uv.lock`, type `directory` dans `poetry.lock` et `pnpm-lock.yaml`, `directory` dans `pylock.toml`) n'est pas un constat : il est nommé dans ce qui n'a pas été vérifié, et son code est relu avec le dépôt. Il reste un constat dès qu'une autre entrée du lockfile le prend ailleurs, ou si la source en désigne deux : l'auteur ne doit pas pouvoir faire passer un paquet du registre pour un paquet local. Une archive commitée ou un dossier hors du dépôt restent aussi des constats. Si le paquet vient d'un registre privé, de JFrog ou d'un dépôt git, le constat dit de vérifier que ce n'est pas un paquet interne du même nom.
+- **Le fichier n'est jamais une raison d'écarter un signalement.** Un chemin que le format des rapports refuse (dossier nommé `c:` ou `..\x`) est cité dans la description plutôt que dans la preuve.
 
 **Demandes d'ignorer.** osv-scanner lit un `osv-scanner.toml` dans chaque dossier analysé, pour les fichiers de ce dossier ; `--config`, avec un fichier vide de Raton, les remplace tous. Leur présence, partout dans l'arbre et pas seulement à la racine, est signalée comme pour Trivy : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:osv-scanner`, qui cite le chemin du fichier. Les dossiers de dépendances (`node_modules/`, environnements virtuels) ne sont pas parcourus.
 
@@ -645,20 +665,24 @@ Le titre nomme le paquet, la version et l'identifiant `MAL-` ; un paquet signal�
 
 - les paquets malveillants pas encore signalés : entre la publication d'un paquet et son signalement, il s'écoule de quelques heures à quelques jours ;
 - les paquets dont la version n'est pas connue, déclarés dans un manifeste sans lockfile ;
+- **les fichiers qu'osv-scanner ne lit pas**, nommés un par un. Il ne lit que les lockfiles et les fichiers `.txt` dont le nom contient `requirements`, et n'y suit que `-r`. Raton compare sa sortie à son propre inventaire : une dépendance épinglée dans `requirements/base.txt`, dans un fichier de contraintes (`-c`), ou dans un `package.json` ou un `pyproject.toml` sans lockfile est déclarée non comparée, comme un lockfile absent de la sortie ;
+- les fichiers qu'il n'a pas réussi à lire, nommés avec son message, et le `package-lock.json` qu'un dossier `npm-shrinkwrap.json` lui fait ignorer ;
+- les paquets locaux homonymes d'un paquet signalé ;
 - les failles connues qu'osv-scanner trouve aussi : écartées, Trivy les donne ;
 - les écosystèmes autres que npm et PyPI, faute de base, par fichier ;
 - ce que fait le code des paquets ;
-- les erreurs qu'osv-scanner a journalisées, s'il y en a : des fichiers ont pu ne pas être lus.
+- les autres erreurs qu'osv-scanner a journalisées, s'il y en a.
 
 **Un écosystème sans base locale** n'arrête pas osv-scanner : il le journalise et compare les paquets des autres écosystèmes (vu dans le code d'osv-scalibr, sur lequel osv-scanner 2.7.1 s'appuie). Sa sortie n'en dit rien d'autre : grâce à `--all-packages`, le convertisseur déclare non vérifiés, par lockfile, les paquets des écosystèmes autres que npm et PyPI.
 
 **Codes de sortie et journal**, lus dans son code :
 
 - 0 (rien trouvé), 1 (un résultat trouvé) et 127 (une erreur journalisée) : la sortie est écrite dans les trois cas, le convertisseur la lit ;
-- tout autre code est un échec, comme une sortie absente ou inattendue ;
+- tout autre code est un échec, comme une sortie absente ou inattendue, ou un exécutable qui ne démarre pas. Seul ce contrôle échoue : les autres outils donnent leur rapport, et le manifeste est écrit. Il en va de même pour Betterleaks et Trivy ;
 - une base npm ou PyPI illisible (`could not load db for <écosystème> ecosystem`) est un échec : sans elle, les paquets de cet écosystème ne seraient pas comparés, sans que le rapport le dise ;
-- la même erreur pour un autre écosystème est attendue, faute de base, et ignorée ;
-- toute autre erreur journalisée est déclarée non vérifiée dans le rapport, les trois premières citées, chemins ramenés au dépôt et jetons masqués.
+- la même erreur pour un autre écosystème est attendue, faute de base, et ignorée. Elle n'est reconnue qu'au début d'une ligne : plus loin, le texte peut venir d'un nom de dossier choisi par l'auteur ;
+- une erreur de lecture d'un fichier de la copie est déclarée non vérifiée dans le rapport, avec le chemin du fichier dans le dépôt ;
+- toute autre erreur l'est aussi, les trois premières citées, jetons masqués.
 
 ### Ce qui est écrit
 
@@ -846,6 +870,10 @@ Tranchées le 2026-12-16 :
 
 - (26) **Pas de phase registre dans Raton.** Les paquets inexistants, très récents ou au nom proche d'un paquet populaire, et les scripts d'installation que le lockfile ne montre pas, sont filtrés par les processus de l'entreprise, avant d'arriver dans JFrog. Le rapport des règles de Raton les déclare non vérifiés, avec ce motif. Raton garde osv-scanner, pour les paquets malveillants connus (deuxième partie), et l'analyse de l'image de base (troisième partie), dans un job au réseau limité à JFrog. Revoit les décisions 2 et 22.
 - (27) **osv-scanner ne rapporte que les paquets malveillants connus.** Son convertisseur ne garde que les signalements `MAL-` ; les failles connues restent celles de Trivy, sans doublon (décision 19). La base d'OSV n'est pas modifiée : son empreinte reste celle du fichier publié. Un paquet signalé est un constat `code_malveillant` de sévérité haute, même en dépendance de développement.
+
+Proposée le 2026-12-23, après la revue de code de la deuxième partie :
+
+- (28) **Une base d'OSV de plus de sept jours met la recherche de paquets malveillants en échec.** JFrog peut servir sans fin la même copie d'`all.zip` : un rapport sans constat ferait croire à une comparaison à jour. Le délai est une entrée du composant (`age_base_osv`).
 
 ## Reporté
 

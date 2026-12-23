@@ -6,6 +6,9 @@ qui reproduit https://osv-vulnerabilities.storage.googleapis.com (entrée base_o
 composant), et les range là où osv-scanner les cherche avec --local-db-path :
 <rep>/osv-scalibr/<écosystème>/all.zip. Seules les bases npm et PyPI sont téléchargées.
 
+Si ce dépôt n'est pas lisible anonymement, un jeton de lecture de JFrog est pris dans la
+variable masquée RATON_JETON_JFROG du job.
+
 Une base est une donnée non fiable : elle est lue avec zipfile, jamais extraite sur disque, à
 des bornes de taille. Sa date est celle de sa fiche la plus récente (champ « modified ») : les
 entrées de l'archive sont toutes datées de 1980. Aucune somme n'est épinglée : la base change
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -30,6 +34,8 @@ FICHE_MAX = 5_000_000
 TOTAL_DECOMPRESSE_MAX = 5_000_000_000
 FICHES_MAX = 2_000_000
 DELAI = 600
+SCHEMAS = ("https://", "file:")
+VARIABLE_JETON = "RATON_JETON_JFROG"
 # Recopiée de controles.DATE_HEURE : controles importe ce module.
 DATE_HEURE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}:[0-9]{2})?)?")
 
@@ -95,21 +101,34 @@ def date_base(chemin: Path) -> str:
     return date
 
 
-def telecharger(miroir: str, rep: Path, ecosystemes=ECOSYSTEMES_OSV) -> list[tuple[Path, str]]:
+def _requete(url: str, jeton: str | None) -> urllib.request.Request:
+    """Requête, avec le jeton s'il y en a un. L'en-tête n'est pas suivi dans une redirection :
+    JFrog peut renvoyer vers un stockage qui n'a pas à recevoir le jeton."""
+    requete = urllib.request.Request(url)
+    if jeton:
+        if not re.fullmatch(r"[\x21-\x7e]+", jeton):  # http.client citerait la valeur dans son erreur
+            raise ErreurBaseOsv(f"{VARIABLE_JETON} : caractères inattendus dans le jeton")
+        requete.add_unredirected_header("Authorization", f"Bearer {jeton}")
+    return requete
+
+
+def telecharger(miroir: str, rep: Path, ecosystemes=ECOSYSTEMES_OSV, jeton: str | None = None) -> list[tuple[Path, str]]:
     """Télécharge la base de chaque écosystème depuis le miroir, la contrôle, puis la range à
     son chemin ; renvoie (chemin, date) de chaque base. Une base refusée n'est jamais laissée
-    à son chemin."""
-    if not isinstance(miroir, str) or not miroir.startswith(("https://", "file:")):
+    à son chemin. `jeton` : jeton de lecture de JFrog, envoyé au seul hôte du miroir."""
+    if not isinstance(miroir, str) or not miroir.startswith(SCHEMAS):
         raise ErreurBaseOsv("miroir : l'adresse https du dépôt générique de JFrog qui reproduit la base OSV est attendue")
+    jeton = (jeton or "").strip() or None
     res = []
     for eco in ecosystemes:
         url = f"{miroir.rstrip('/')}/{eco}/all.zip"
+        requete = _requete(url, jeton)
         destination = chemin_base(rep, eco)
         destination.parent.mkdir(parents=True, exist_ok=True)
         descripteur, partiel = tempfile.mkstemp(dir=destination.parent, prefix=".all.zip.", suffix=".partiel")
         partiel = Path(partiel)
         try:
-            with os.fdopen(descripteur, "wb") as f, urllib.request.urlopen(url, timeout=DELAI) as reponse:
+            with os.fdopen(descripteur, "wb") as f, urllib.request.urlopen(requete, timeout=DELAI) as reponse:
                 lus = 0
                 while bloc := reponse.read(1 << 20):
                     lus += len(bloc)
@@ -121,6 +140,11 @@ def telecharger(miroir: str, rep: Path, ecosystemes=ECOSYSTEMES_OSV) -> list[tup
             except ErreurBaseOsv as e:
                 raise ErreurBaseOsv(f"{url} : {str(e).removeprefix(f'{partiel} : ')}") from None
             os.replace(partiel, destination)
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403):
+                raise
+            raise ErreurBaseOsv(f"{url} : HTTP {e.code}, lecture refusée. Rendre ce dépôt de JFrog lisible anonymement, ou "
+                                f"donner un jeton de lecture dans la variable masquée {VARIABLE_JETON}") from None
         finally:
             partiel.unlink(missing_ok=True)
         res.append((destination, date))

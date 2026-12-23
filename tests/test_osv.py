@@ -10,10 +10,13 @@ sur son code (pkg/models/results.go), et les bases selon l'export d'OSV
 """
 
 import contextlib
+import http.server
 import io
 import json
+import os
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -142,6 +145,78 @@ class TestBasesOsv(RepTemporaire):
         for miroir in ("http://jfrog.example.com/osv", "jfrog.example.com/osv", ""):
             with self.subTest(miroir=miroir), self.assertRaises(bases_osv.ErreurBaseOsv):
                 bases_osv.telecharger(miroir, self.rep / "osv")
+
+    @contextlib.contextmanager
+    def jfrog(self, jeton="jeton-de-lecture"):
+        """Faux JFrog local : demande un jeton, puis renvoie vers un stockage sur un autre hôte,
+        comme JFrog en SaaS. Donne l'adresse du dépôt et le journal (chemin, Authorization)."""
+        journal, contenu = [], archive(self.rep / "stockage", {"MAL-2025-41336.json": FICHE_MAL}).read_bytes()
+
+        class Jfrog(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                recu = self.headers.get("Authorization")
+                journal.append((self.path, recu))
+                if self.path.startswith("/osv/") and recu != f"Bearer {jeton}":
+                    self.send_response(401)
+                elif self.path.startswith("/osv/"):
+                    self.send_response(302)
+                    self.send_header("Location", f"http://localhost:{self.server.server_port}/stockage")
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(contenu)
+                    return
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Jfrog)
+        fil = threading.Thread(target=s.serve_forever, daemon=True)
+        fil.start()
+        try:
+            with mock.patch.object(bases_osv, "SCHEMAS", ("http://",)):  # https en production seulement
+                yield f"http://127.0.0.1:{s.server_port}/osv", journal
+        finally:
+            s.shutdown()
+            s.server_close()
+            fil.join()
+
+    def telecharger_osv(self, miroir, **env):
+        sortie = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(sortie), contextlib.redirect_stderr(sortie):
+            code = controles.main(["telecharger-osv", "--miroir", miroir, "--sortie", str(self.rep / "osv")])
+        return code, sortie.getvalue()
+
+    def test_jeton_de_jfrog(self):
+        """Le jeton vient d'une variable du job ; il ne part qu'à l'hôte du miroir, pas à celui
+        vers lequel JFrog redirige, et n'est jamais affiché."""
+        with self.jfrog() as (miroir, journal):
+            code, texte = self.telecharger_osv(miroir, RATON_JETON_JFROG="jeton-de-lecture\n")
+        self.assertEqual(code, 0, texte)
+        self.assertEqual(journal, [("/osv/npm/all.zip", "Bearer jeton-de-lecture"), ("/stockage", None),
+                                   ("/osv/PyPI/all.zip", "Bearer jeton-de-lecture"), ("/stockage", None)])
+        self.assertNotIn("jeton-de-lecture", texte)
+
+    def test_jeton_absent_ou_refuse(self):
+        with self.jfrog() as (miroir, _):
+            for env in ({}, {"RATON_JETON_JFROG": ""}, {"RATON_JETON_JFROG": "mauvais-jeton"}):
+                with self.subTest(env=env):
+                    code, texte = self.telecharger_osv(miroir, **env)
+                    self.assertEqual(code, 2)
+                    self.assertIn("HTTP 401", texte)
+                    self.assertIn("RATON_JETON_JFROG", texte)
+                    self.assertNotIn("mauvais-jeton", texte)
+                    self.assertNotIn("Traceback", texte)
+
+    def test_jeton_mal_forme_jamais_affiche(self):
+        with self.jfrog() as (miroir, journal):
+            for jeton in ("jeton\nX-Autre: 1", "jeton avec espace", "jeton-é"):
+                with self.subTest(jeton=jeton):
+                    code, texte = self.telecharger_osv(miroir, RATON_JETON_JFROG=jeton)
+                    self.assertEqual(code, 2)
+                    self.assertNotIn("jeton avec", texte)
+                    self.assertNotIn("X-Autre", texte)
+        self.assertEqual(journal, [])
 
     def test_cli_telecharger_osv(self):
         sortie, erreur = io.StringIO(), io.StringIO()
@@ -294,7 +369,7 @@ class TestConversionOsv(RepTemporaire):
         c, = convertir(sortie, depot)["constats"]
         self.assertEqual([(p["fichier"], p["ligne"]) for p in c["preuves"]],
                          [("package-lock.json", 7), ("web/package-lock.json", 3)])
-        self.assertEqual(c["description"].count("MAL-2025-41336"), 1)
+        self.assertEqual(c["description"].count("- MAL-2025-41336 : "), 1)
 
     def test_deux_paquets_et_supplementaires(self):
         depot = self.depot({"zeta": "1.0.0", "alpha": "2.0.0"})
@@ -302,21 +377,61 @@ class TestConversionOsv(RepTemporaire):
                                          paquet_osv("zeta", "1.0.0", signalements=[signalement("MAL-2025-2", "zeta")]),
                                          paquet_osv("alpha", "2.0.0", signalements=[signalement("MAL-2025-3", "alpha")])))
         supplementaire = {"categorie": "injection_relecteurs", "severite": "basse", "confiance": "elevee",
-                          "titre": "Le dépôt contient osv-scanner.toml", "regle": "raton:suppression:osv-scanner",
+                          "titre": "Le dépôt contient osv-scanner.toml", "description": "x",
+                          "regle": "raton:suppression:osv-scanner",
                           "preuves": [{"type": "absence", "attendu": "x", "emplacement": "y"}]}
         r = convertir(sortie, depot, supplementaires=[supplementaire])
         self.assertEqual([(c["id"], c["regle"]) for c in r["constats"]],
                          [("O01", "MAL-2025-3"), ("O02", "MAL-2025-2"), ("O03", "raton:suppression:osv-scanner")])
 
-    def test_chemin_hors_du_depot_ignore(self):
+    def test_chemin_hors_du_depot(self):
         depot = self.depot()
         sortie = sortie_osv(resultat_osv("/etc/passwd", paquet_osv("typescript-5.4", "99.0.9", signalements=[MAL_TS])),
                             resultat_osv("../x/package-lock.json",
                                          paquet_osv("typescript-5.4", "99.0.9", signalements=[MAL_TS])))
+        sortie["results"].append(resultat_osv("/etc/autre", paquet_osv("typescript", "5.7.3")))
         r = convertir(sortie, depot)
-        self.assertEqual(r["constats"], [])
-        self.assertIn({"element": "2 résultat(s) d'osv-scanner", "motif": "chemin hors du dépôt : ignoré(s)"},
+        c, = r["constats"]  # osv-scanner ne lit que la copie : un signalement n'est jamais écarté pour son chemin
+        self.assertEqual(c["preuves"], [{"type": "dependance", "ecosysteme": "npm", "paquet": "typescript-5.4",
+                                         "version": "99.0.9"}])
+        self.assertIn({"element": "3 résultat(s) d'osv-scanner",
+                       "motif": "chemin hors du dépôt : seuls les paquets malveillants en sont repris"},
                       r["perimetre"]["non_verifie"])
+
+    def test_dossier_au_nom_inhabituel(self):
+        """`c:` ou `..\\x` sont des noms de dossier valides sous Linux : le paquet malveillant est
+        signalé, avec son fichier quand le format des rapports admet ce chemin."""
+        for dossier, cite in (("c:", False), ("..\\x", False), ("x\\..\\y", False), ("a\\b", True), ("web", True)):
+            with self.subTest(dossier=dossier):
+                (self.rep / dossier).mkdir()
+                (self.rep / dossier / "package-lock.json").write_text(lock_npm({"typescript-5.4": "99.0.9"}))
+                r = convertir(self.un_malveillant(chemin=f"/tmp/raton-x/arbre/{dossier}/package-lock.json"), self.rep,
+                              racines=["/tmp/raton-x/arbre"])
+                c, = r["constats"]
+                self.assertEqual(c["preuves"][0].get("fichier"), f"{dossier}/package-lock.json" if cite else None)
+                self.assertEqual(f"Lu par osv-scanner dans : {dossier}/package-lock.json." in c["description"], not cite)
+                self.assertFalse([e for e in r["perimetre"]["non_verifie"] if "résultat(s)" in e["element"]])
+                self.assertEqual(constats.valider_document(r)[1], [])
+
+    def test_chemin_qui_sort_de_la_racine(self):
+        r = convertir(self.un_malveillant(chemin="/tmp/raton-x/arbre/../../etc/x"), self.depot(),
+                      racines=["/tmp/raton-x/arbre"])
+        self.assertNotIn("fichier", r["constats"][0]["preuves"][0])
+
+    def test_constat_supplementaire_hors_format(self):
+        """Un constat bâti sur un chemin que le format refuse est écarté et déclaré : il
+        n'invalide pas le rapport, ni les constats sur les paquets malveillants."""
+        def demande(fichier):
+            return {"categorie": "injection_relecteurs", "severite": "basse", "confiance": "elevee",
+                    "titre": "Le dépôt contient osv-scanner.toml", "description": "x",
+                    "regle": "raton:suppression:osv-scanner",
+                    "preuves": [{"type": "code", "fichier": fichier, "lignes": [1, 1], "extrait": "[[IgnoredVulns]]"}]}
+        longs = [demande("x" * 501), demande("..\\x/osv-scanner.toml")]
+        r = convertir(self.un_malveillant(), self.depot(), supplementaires=[*longs, demande("osv-scanner.toml")])
+        self.assertEqual([c["regle"] for c in r["constats"]], ["MAL-2025-41336", "raton:suppression:osv-scanner"])
+        self.assertIn({"element": "2 constats écartés : raton:suppression:osv-scanner",
+                       "motif": "valeur venue du dépôt hors du format des rapports"}, r["perimetre"]["non_verifie"])
+        self.assertEqual(constats.valider_document(r)[1], [])
 
     def test_resume_borne_et_masque(self):
         depot = self.depot()
@@ -337,7 +452,8 @@ class TestConversionOsv(RepTemporaire):
                                                                          signalements=liste)))
         c, = convertir(sortie, depot)["constats"]
         self.assertLessEqual(len(c["description"]), 2000)
-        self.assertTrue(c["description"].endswith("traiter le poste de l'auteur comme compromis."))
+        self.assertIn("autre(s) signalement(s)", c["description"])
+        self.assertTrue(c["description"].endswith("une partie de la base vise du simple spam."))
         self.assertEqual(c["regle"], "MAL-2025-00000")
 
     def test_nom_tres_long_borne(self):
@@ -382,12 +498,287 @@ class TestConversionOsv(RepTemporaire):
             r = convertir(self.un_malveillant(), depot)
         self.assertEqual(r["constats"][0]["preuves"][0]["fichier"], "package-lock.json")
         self.assertNotIn("ligne", r["constats"][0]["preuves"][0])
+        self.assertEqual(r["constats"][0]["confiance"], "elevee")  # un lockfile donne toujours la version installée
+        self.assertIn({"element": "fichiers de dépendances qu'osv-scanner n'aurait pas lus",
+                       "motif": "inventaire de Raton impossible : non recherchés"}, r["perimetre"]["non_verifie"])
 
     def test_fichier_qui_ne_nomme_pas_le_paquet(self):
         depot = self.depot({"autre": "1.0.0"})
         r = convertir(self.un_malveillant(), depot)
         self.assertEqual(r["constats"][0]["preuves"], [{"type": "dependance", "ecosysteme": "npm",
                                                         "paquet": "typescript-5.4", "version": "99.0.9"}])
+
+    # --- Version installée inconnue -------------------------------------------------
+
+    def malin(self, chemin, version="1.0", eco="PyPI", nom="malin", **champs):
+        s = {**signalement("MAL-2025-7", nom), "affected": [{
+            "package": {"ecosystem": eco, "name": nom}, "versions": ["1.0"]}], **champs}
+        return sortie_osv(resultat_osv(chemin, paquet_osv(nom, version, eco=eco, signalements=[s])))
+
+    TOUTES = [{"package": {"ecosystem": "PyPI", "name": "malin"},
+               "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}], "versions": ["1.0"]}]
+
+    def test_borne_d_un_requirements(self):
+        """osv-scanner lit `malin>=1.0` comme la version 1.0, et `malin` comme n'importe quelle
+        version : la version installée est inconnue, rien ne dit que le poste est compromis."""
+        for spec, version in ((">=1.0", "1.0"), ("~=1.0", "1.0"), ("<=1.0", "1.0"), ("", ""), (">=1.0,<3", "")):
+            with self.subTest(spec=spec):
+                depot = self.depot(requirements__txt=f"flask==3.0.0\nmalin{spec}\n")
+                r = convertir(self.malin("requirements.txt", version, details="should be considered fully compromised"), depot)
+                c, = r["constats"]
+                self.assertEqual((c["severite"], c["confiance"], c["regle"]), ("haute", "faible", "MAL-2025-7"))
+                self.assertEqual(c["titre"], "malin : version non fixée, et au moins une version signalée malveillante (MAL-2025-7)")
+                self.assertEqual(c["preuves"], [{"type": "dependance", "ecosysteme": "pypi", "paquet": "malin",
+                                                 "fichier": "requirements.txt", "ligne": 2}])
+                self.assertIn("la version installée n'est pas connue", c["description"])
+                self.assertIn("Versions signalées : 1.0.", c["description"])
+                self.assertNotIn("comme compromis", c["description"])
+                self.assertEqual(constats.valider_document(r)[1], [])
+                self.assertEqual([s for _, s, _ in constats.verifier(r, depot)], ["verifie"])
+
+    def test_borne_et_toutes_versions_signalees(self):
+        """Quand le signalement vise toutes les versions, la contrainte ne change rien."""
+        depot = self.depot(requirements__txt="malin>=1.0\n")
+        c, = convertir(self.malin("requirements.txt", affected=self.TOUTES), depot)["constats"]
+        self.assertEqual((c["confiance"], c["titre"]), ("elevee", "malin : paquet signalé malveillant (MAL-2025-7)"))
+        self.assertIn("malin (pypi) figure dans la base OSV des paquets malveillants, pour toutes ses versions.",
+                      c["description"])
+        self.assertNotIn("version", c["preuves"][0])
+        for evenements in ([{"introduced": "0"}, {"fixed": "1.1"}], [{"introduced": "0"}, {"last_affected": "1.0"}],
+                           [{"introduced": "1.0"}], []):
+            with self.subTest(evenements=evenements):
+                borne = [{**self.TOUTES[0], "ranges": [{"type": "ECOSYSTEM", "events": evenements}]}]
+                c, = convertir(self.malin("requirements.txt", affected=borne), depot)["constats"]
+                self.assertEqual(c["confiance"], "faible")
+
+    def test_version_epinglee_reste_affirmee(self):
+        for spec in ("==1.0", "===1.0", " == 1.0 ; python_version > '3.8'", "[extra]==1.0"):
+            with self.subTest(spec=spec):
+                depot = self.depot(requirements__txt=f"malin{spec}\n")
+                c, = convertir(self.malin("requirements.txt"), depot)["constats"]
+                self.assertEqual((c["confiance"], c["titre"]),
+                                 ("elevee", "malin 1.0 : paquet signalé malveillant (MAL-2025-7)"))
+                self.assertIn("malin 1.0 (pypi) figure dans la base OSV", c["description"])
+
+    def test_epinglee_dans_un_fichier_inclus(self):
+        """osv-scanner attribue au fichier qui inclut les paquets du fichier inclus par `-r` : la
+        preuve cite celui qui nomme le paquet."""
+        depot = self.depot(requirements__txt="-r deps/base.txt\n", )
+        (depot / "deps").mkdir()
+        (depot / "deps" / "base.txt").write_text("-r suite.txt\n")
+        for ligne, confiance in (("malin==1.0", "elevee"), ("malin>=1.0", "faible")):
+            with self.subTest(ligne=ligne):
+                (depot / "deps" / "suite.txt").write_text(f"flask==3.0.0\n{ligne}\n")
+                c, = convertir(self.malin("requirements.txt"), depot)["constats"]
+                self.assertEqual(c["confiance"], confiance)
+                self.assertEqual((c["preuves"][0]["fichier"], c["preuves"][0]["ligne"]), ("deps/suite.txt", 2))
+
+    def test_une_version_exacte_suffit(self):
+        """Le même paquet, borné dans un requirements et fixé dans un lockfile : c'est la version
+        du lockfile qui est installée."""
+        depot = self.depot(requirements__txt="malin>=1.0\n", uv__lock='version = 1\n[[package]]\nname = "malin"\n'
+                           'version = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n')
+        sortie = self.malin("requirements.txt")
+        sortie["results"] += self.malin("uv.lock")["results"]
+        c, = convertir(sortie, depot)["constats"]
+        self.assertEqual(c["confiance"], "elevee")
+
+    # --- Origine du paquet ----------------------------------------------------------
+
+    def uv(self, source, nom="graphnode", version="1.0.0"):
+        return self.depot(uv__lock=f'version = 1\n\n[[package]]\nname = "{nom}"\nversion = "{version}"\nsource = {source}\n')
+
+    def test_paquet_local_homonyme(self):
+        """L'application, ou un membre de son espace de travail, n'est pas le paquet du registre
+        qui porte son nom."""
+        for source in ('{ editable = "." }', '{ editable = "libs/graphnode" }', '{ directory = "libs/graphnode" }',
+                       '{ virtual = "libs/graphnode" }'):
+            with self.subTest(source=source):
+                r = convertir(self.malin("uv.lock", "1.0.0", nom="graphnode"), self.uv(source))
+                self.assertEqual(r["constats"], [])
+                self.assertIn({"element": "graphnode 1.0.0 (uv.lock)", "motif": "paquet local du dépôt, du même nom et de la "
+                               "même version qu'un paquet signalé malveillant (MAL-2025-7) : écarté"},
+                              r["perimetre"]["non_verifie"])
+
+    def test_paquet_local_autres_lockfiles(self):
+        cas = {
+            "poetry.lock": '[[package]]\nname = "graphnode"\nversion = "1.0.0"\n[package.source]\ntype = "directory"\n'
+                           'url = "libs/graphnode"\n',
+            "pylock.toml": 'lock-version = "1.0"\n[[packages]]\nname = "graphnode"\nversion = "1.0.0"\n'
+                           'directory = { path = "libs/graphnode" }\n',
+            "pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages:\n  graphnode@file:libs/graphnode:\n    version: 1.0.0\n"
+                              "    resolution: {directory: libs/graphnode, type: directory}\n",
+        }
+        for nom, texte in cas.items():
+            with self.subTest(nom=nom):
+                (self.rep / nom).write_text(texte)
+                sortie = self.malin(nom, "1.0.0", nom="graphnode", eco="npm" if nom.startswith("pnpm") else "PyPI")
+                self.assertEqual(convertir(sortie, self.rep)["constats"], [])
+        texte = cas["pylock.toml"] + 'index = "https://pypi.org/simple"\nwheels = [{ url = "https://files.pythonhosted.org/g.whl" }]\n'
+        (self.rep / "pylock.toml").write_text(texte)
+        self.assertEqual(len(convertir(self.malin("pylock.toml", "1.0.0", nom="graphnode"), self.rep)["constats"]), 1)
+
+    def test_paquet_local_dans_plusieurs_lockfiles(self):
+        depot, sortie = self.uv('{ editable = "." }'), sortie_osv()
+        for i in range(6):
+            (depot / f"m{i}").mkdir()
+            (depot / f"m{i}" / "uv.lock").write_text((depot / "uv.lock").read_text())
+            sortie["results"] += self.malin(f"m{i}/uv.lock", "1.0.0", nom="graphnode")["results"]
+        elements = [e["element"] for e in convertir(sortie, depot)["perimetre"]["non_verifie"] if "paquet local" in e["motif"]]
+        self.assertEqual(elements, ["graphnode 1.0.0 (m0/uv.lock, m1/uv.lock, m2/uv.lock et 3 autre(s) fichier(s))"])
+
+    def test_faux_paquet_local(self):
+        """Seule une source de uv.lock que uv installe depuis un dossier fait un paquet local. Un
+        lockfile écrit pour tromper Raton n'efface pas le signalement."""
+        paquet = '[[package]]\nname = "malin"\nversion = "1.0"\n'
+        cas = {
+            # uv installe depuis le registre : la clé en trop est ignorée, ou l'autre entrée sert.
+            "uv.lock": (f'version = 1\n{paquet}source = {{ registry = "vendor", editable = "vendor" }}\n',
+                        f'version = 1\n{paquet}source = {{ registry = "vendor" }}\n',
+                        f'version = 1\n{paquet}source = {{ editable = "vendor" }}\n\n{paquet}'
+                        'source = { registry = "https://pypi.org/simple" }\n'),
+            # Poetry choisit le dépôt par sa référence, npm lit `resolved` comme une version.
+            "poetry.lock": (f'{paquet}[package.source]\ntype = "legacy"\nurl = "vendor"\nreference = "PyPI"\n',),
+            "package-lock.json": ('{"packages": {\n"node_modules/malin": {\n"version": "1.0", "resolved": "1.0"}}}\n',),
+        }
+        for dossier in ("vendor", "1.0"):
+            (self.rep / dossier).mkdir()
+        for nom, textes in cas.items():
+            for texte in textes:
+                with self.subTest(nom=nom, texte=texte):
+                    (self.rep / nom).write_text(texte)
+                    eco = "npm" if nom == "package-lock.json" else "PyPI"
+                    c, = convertir(self.malin(nom, eco=eco), self.rep)["constats"]
+                    self.assertEqual((c["regle"], c["confiance"]), ("MAL-2025-7", "elevee"))
+
+    def test_epinglee_dans_un_requirements_que_raton_ne_lit_pas(self):
+        """Une ligne illisible fait écarter tout le fichier de l'inventaire : la version épinglée
+        reste affirmée, une borne ne l'est pas."""
+        for ligne, confiance in (("Malin [x] == 1.0 ; python_version > '3'", "elevee"), ("malin==1.0", "elevee"),
+                                 ("malin==1.0 --hash=sha256:00", "elevee"), ("malin>=1.0", "faible"),
+                                 ("malin==1.0.1", "faible"), ("autre-malin==1.0", "faible"), ("# malin==1.0", "faible")):
+            with self.subTest(ligne=ligne):
+                depot = self.depot(requirements__txt=f"ceci n'est pas une exigence\n{ligne}\n")
+                c, = convertir(self.malin("requirements.txt"), depot)["constats"]
+                self.assertEqual(c["confiance"], confiance)
+
+    def test_archive_ou_chemin_exterieur_garde(self):
+        """Une archive commitée peut être le paquet malveillant lui-même ; un dossier hors du dépôt
+        n'est pas relu."""
+        for source in ('{ path = "vendor/graphnode-1.0.0-py3-none-any.whl" }', '{ path = "vendor/graphnode-1.0.0.tar.gz" }',
+                       '{ directory = "../graphnode" }', '{ editable = "/opt/graphnode" }'):
+            with self.subTest(source=source):
+                c, = convertir(self.malin("uv.lock", "1.0.0", nom="graphnode"), self.uv(source))["constats"]
+                self.assertIn("un paquet interne du même nom", c["description"])
+
+    def test_registre_prive_homonymie_dite(self):
+        for source, lieu in (('{ registry = "https://jfrog.example.com/api/pypi/pypi/simple" }', "jfrog.example.com"),
+                             ('{ git = "https://git.example.com/x/graphnode?rev=v1#abc" }', "un dépôt git")):
+            with self.subTest(source=source):
+                c, = convertir(self.malin("uv.lock", "1.0.0", nom="graphnode"), self.uv(source))["constats"]
+                self.assertEqual(c["confiance"], "elevee")
+                self.assertIn(f"Origine dans ce dépôt : {lieu}, ", c["description"])
+                self.assertIn("un paquet interne du même nom", c["description"])
+        for source in ('{ registry = "https://pypi.org/simple" }',):
+            c, = convertir(self.malin("uv.lock", "1.0.0", nom="graphnode"), self.uv(source))["constats"]
+            self.assertNotIn("paquet interne", c["description"])
+
+    def test_paquet_local_et_paquet_du_registre(self):
+        """Un paquet local dans un lockfile n'efface pas le même, tiré du registre, dans un autre."""
+        depot = self.uv('{ editable = "." }')
+        (depot / "web").mkdir()
+        (depot / "web" / "uv.lock").write_text((depot / "uv.lock").read_text().replace(
+            '{ editable = "." }', '{ registry = "https://pypi.org/simple" }'))
+        sortie = self.malin("uv.lock", "1.0.0", nom="graphnode")
+        sortie["results"] += self.malin("web/uv.lock", "1.0.0", nom="graphnode")["results"]
+        c, = convertir(sortie, depot)["constats"]
+        self.assertEqual([p["fichier"] for p in c["preuves"]], ["web/uv.lock"])
+
+    # --- Ce que dit le signalement --------------------------------------------------
+
+    def test_compromission_seulement_si_le_signalement_la_dit(self):
+        depot = self.depot(requirements__txt="malin==1.0\n")
+        spam = "\n---\n_-= Per source details. Do not edit below this line.=-_\n\n## Source: amazon-inspector (0abc)\n" \
+               "This package was automatically generated as part of the tea.xyz token farming campaign.\n"
+        c, = convertir(self.malin("requirements.txt", details=spam), depot)["constats"]
+        self.assertIn("« This package was automatically generated as part of the tea.xyz token farming campaign. »",
+                      c["description"])
+        self.assertIn("peut s'exécuter à l'installation ou à l'import", c["description"])
+        self.assertIn("https://osv.dev/vulnerability/MAL-2025-7", c["description"])
+        self.assertNotIn("comme compromis", c["description"])
+        for bruit in ("Per source details", "## Source", "0abc", "---"):
+            self.assertNotIn(bruit, c["description"])
+        for texte in ("Any computer that has this package installed or running should be considered fully compromised.",
+                      "The machine should be considered\ncompromised."):
+            c, = convertir(self.malin("requirements.txt", details=texte), depot)["constats"]
+            self.assertIn("traiter le poste de l'auteur comme compromis", c["description"])
+
+    def test_details_bornes_et_masques(self):
+        depot = self.depot(requirements__txt="malin==1.0\n")
+        for details in ("voir https://u:motdepasse@h.example/x " + "b" * 5000, None, 3, ""):
+            with self.subTest(details=str(details)[:10]):
+                c, = convertir(self.malin("requirements.txt", details=details), depot)["constats"]
+                self.assertLessEqual(len(c["description"]), 2000)
+                self.assertNotIn("motdepasse", json.dumps(c))
+                self.assertNotIn("b" * 400, c["description"])
+                self.assertNotIn("« »", c["description"])
+
+    # --- Fichiers qu'osv-scanner ne lit pas -----------------------------------------
+
+    def non_compares(self, r):
+        return {e["element"]: e["motif"] for e in r["perimetre"]["non_verifie"] if "non comparé" in e["motif"]}
+
+    ABSENTES = "absentes de la sortie d'osv-scanner, qui ne lit que les lockfiles et les requirements : non comparées"
+
+    def test_requirements_base_non_compare(self):
+        depot = self.depot()
+        (depot / "package-lock.json").unlink()
+        (depot / "requirements").mkdir()
+        (depot / "requirements" / "base.txt").write_text("malin==1.0.0\nflask==3.0.0\ndjango>=4\n")
+        self.assertEqual(self.non_compares(convertir(sortie_osv(), depot)),
+                         {"2 dépendance(s) à version exacte de requirements/base.txt": self.ABSENTES})
+        # Inclus par un requirements.txt qu'osv-scanner a lu : comparé.
+        (depot / "requirements.txt").write_text("-r requirements/base.txt\n")
+        lus = sortie_osv(resultat_osv("requirements.txt", paquet_osv("malin", "1.0.0", eco="PyPI"),
+                                      paquet_osv("Flask", "3.0.0", eco="PyPI")))
+        self.assertEqual(self.non_compares(convertir(lus, depot)), {})
+
+    def test_contraintes_non_comparees(self):
+        depot = self.depot(requirements__txt="malin\n-c contraintes.txt\n", contraintes__txt="malin==1.0.0\n")
+        lus = sortie_osv(resultat_osv("requirements.txt", paquet_osv("malin", "", eco="PyPI")),
+                         resultat_osv("package-lock.json", paquet_osv("typescript", "5.7.3")))
+        self.assertEqual(self.non_compares(convertir(lus, depot)),
+                         {"1 dépendance(s) à version exacte de contraintes.txt": self.ABSENTES})
+
+    def test_manifestes_sans_lockfile_non_compares(self):
+        depot = self.depot(package__json='{"dependencies": {"typescript-5.4": "99.0.9", "next": "^14.0.0", '
+                                         '"local": "file:./x"}}',
+                           pyproject__toml='[project]\nname = "a"\nversion = "1"\ndependencies = ["malin==1.0", "x>=2"]\n')
+        (depot / "package-lock.json").unlink()
+        self.assertEqual(self.non_compares(convertir(sortie_osv(), depot)),
+                         {"1 dépendance(s) à version exacte de package.json": self.ABSENTES,
+                          "1 dépendance(s) à version exacte de pyproject.toml": self.ABSENTES})
+
+    def test_manifeste_couvert_par_un_lockfile_lu(self):
+        """Avec un lockfile lu, tout est comparé, alias npm compris."""
+        depot = self.depot({"ts": "5.4.5"}, package__json='{"dependencies": {"ts": "npm:typescript@5.4.5"}}')
+        lus = sortie_osv(resultat_osv("package-lock.json", paquet_osv("typescript", "5.4.5")))
+        self.assertEqual(self.non_compares(convertir(lus, depot)), {})
+
+    def test_lockfile_absent_de_la_sortie(self):
+        depot = self.depot()  # package-lock.json, deux paquets
+        self.assertEqual(self.non_compares(convertir(sortie_osv(), depot)),
+                         {"2 paquet(s) de package-lock.json": "fichier absent de la sortie d'osv-scanner : non comparés"})
+
+    def test_fichiers_non_compares_plafonnes(self):
+        depot = self.depot()
+        (depot / "package-lock.json").unlink()
+        for i in range(25):
+            (depot / f"m{i:02d}").mkdir()
+            (depot / f"m{i:02d}" / "package.json").write_text('{"dependencies": {"a": "1.0.0"}}')
+        trouves = self.non_compares(convertir(sortie_osv(), depot))
+        self.assertEqual(len(trouves), 21)
+        self.assertIn("5 autre(s) fichier(s) de dépendances", trouves)
 
     def test_sortie_inattendue(self):
         for sortie in ([], {"results": {}}, {}, {"results": [{"source": "x"}]},
@@ -402,12 +793,15 @@ class TestConversionOsv(RepTemporaire):
     def test_perimetre(self):
         r = convertir(sortie_osv(), base="2026-12-16T08:30:02Z", non_verifies=[("node_modules", "écarté")])
         perimetre = r["perimetre"]
-        self.assertEqual(perimetre["verifie"], ["paquets signalés malveillants (MAL-) parmi les paquets à version "
-                                                "exacte, npm et PyPI, base OSV du 2026-12-16T08:30:02Z"])
+        self.assertEqual(perimetre["verifie"], ["paquets signalés malveillants (MAL-), npm et PyPI, parmi ceux des "
+                                                "lockfiles et des requirements lus par osv-scanner, base OSV du "
+                                                "2026-12-16T08:30:02Z"])
         for element, motif in (
             ("paquets malveillants pas encore signalés", "la base ne connaît que les signalements publiés avant sa date"),
             ("paquets sans version exacte (manifeste sans lockfile)",
-             "osv-scanner compare des versions exactes, sans résolution en ligne"),
+             "la version qui sera installée n'est pas connue : aucune résolution en ligne"),
+            ("dépendances de package.json, pyproject.toml, setup.py et setup.cfg sans lockfile, même épinglées",
+             "osv-scanner ne lit que les lockfiles et les fichiers requirements"),
             ("failles connues trouvées par osv-scanner",
              "écartées : Trivy les donne (décision 27) ; elles restent dans la sortie brute"),
             ("ce que fait le code des paquets", "rien n'est téléchargé ni exécuté"),

@@ -72,8 +72,8 @@ _RACCOURCI_GITHUB = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
 # --- Parcours et lecture --------------------------------------------------------------
 
 
-def _lecteur(nom):
-    return next((lecteur for lecteur in LECTEURS if lecteur.reconnait(nom)), None)
+def _lecteur(chemin):
+    return next((lecteur for lecteur in LECTEURS if lecteur.reconnait(chemin)), None)
 
 
 def _dossier_reel(chemin):
@@ -131,9 +131,9 @@ def _parcourir(depot: Path):
             gardes.append(rep)
         reps[:] = gardes
         for nom in sorted(noms):
-            if _lecteur(nom) is None:
-                continue
             relatif = posixpath.join(rel, nom)
+            if _lecteur(relatif) is None:
+                continue
             try:
                 mode = os.lstat(os.path.join(racine, nom)).st_mode
             except OSError:
@@ -211,6 +211,13 @@ def _obstacle(depot: Path, relatif: str) -> str | None:
     return None if stat.S_ISREG(mode) else "pas un fichier ordinaire : non lu"
 
 
+def fichier_inclus(inclusion) -> str:
+    """Chemin, relatif au dépôt, du fichier qu'un `-r` ou un `-c` désigne."""
+    cite = inclusion.chemin
+    chemin = cite[5:] if cite.lower().startswith("file:") else cite
+    return posixpath.normpath(posixpath.join(dossier_de(inclusion.ligne.fichier) or ".", chemin))
+
+
 def _lire_inclusions(depot: Path, inv: Inventaire, lus: set, total: int) -> None:
     """Fichiers inclus par `-r` ou `-c`, quel que soit leur nom, lus au format pip, de proche
     en proche ; chacun une fois. Un fichier hors du dépôt, lié ou absent est non vérifié."""
@@ -223,8 +230,7 @@ def _lire_inclusions(depot: Path, inv: Inventaire, lus: set, total: int) -> None
         if hors_du_depot(dossier_de(source), cite):
             inv.non_verifies.append((masquer_identifiants_url(cite)[:200], f"{motif} : hors du dépôt, non lu"))
             continue
-        chemin = cite[5:] if cite.lower().startswith("file:") else cite
-        relatif = posixpath.normpath(posixpath.join(dossier_de(source) or ".", chemin))
+        relatif = fichier_inclus(inclusion)
         if relatif in lus or relatif in (".", ""):
             continue
         lus.add(relatif)
@@ -246,7 +252,7 @@ def inventorier(depot: Path) -> Inventaire:
     total = 0
     for relatif in fichiers:
         total = _lire(depot, relatif, inv, total,
-                      lambda texte, r=relatif: _lecteur(posixpath.basename(r)).lire(r, texte, inv))
+                      lambda texte, r=relatif: _lecteur(r).lire(r, texte, inv))
     _lire_inclusions(depot, inv, set(fichiers), total)
     return inv
 

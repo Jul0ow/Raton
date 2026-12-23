@@ -76,6 +76,7 @@ class Paquet:
     ligne: Ligne  # dans le lockfile : la ligne de la clé du paquet
     source: str | None  # URL résolue, dépôt git ou chemin ; None si le lockfile n'en dit rien
     script_installation: bool
+    local: bool = False  # le gestionnaire l'installe depuis un dossier, jamais depuis un registre
 
 
 @dataclass

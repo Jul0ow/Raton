@@ -51,8 +51,8 @@ _SOURCE = re.compile(r"(?i)^(?:git\+|git:|ssh:|https?:|file:|link:|portal:|githu
 _RACCOURCI_GITHUB = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
 
 
-def reconnait(nom: str) -> bool:
-    return nom in NOMS
+def reconnait(chemin: str) -> bool:
+    return posixpath.basename(chemin) in NOMS
 
 
 def lire(fichier: str, texte: str, inv: Inventaire) -> None:
@@ -324,6 +324,7 @@ def _pnpm_lock(fichier, lignes, doc, ajout):
             version = _texte(entree.get("version"))
         version = masquer_identifiants_url(version)
         resolution = _table(entree.get("resolution"), f"packages.{cle}.resolution")
+        local = False
         if isinstance(resolution.get("tarball"), str):
             source = masquer_identifiants_url(resolution["tarball"])
         elif resolution.get("type") == "git" and isinstance(resolution.get("repo"), str):
@@ -332,11 +333,11 @@ def _pnpm_lock(fichier, lignes, doc, ajout):
                 source += "#" + resolution["commit"]
             source = masquer_identifiants_url(source)
         elif resolution.get("type") == "directory" and isinstance(resolution.get("directory"), str):
-            source = resolution["directory"]
+            source, local = resolution["directory"], True
         else:
             source = None
         paquets.append(Paquet(nom, version, citer(fichier, lignes, index.get(str(cle), 1)), source,
-                              entree.get("requiresBuild") is True))
+                              entree.get("requiresBuild") is True, local))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie))
 
 

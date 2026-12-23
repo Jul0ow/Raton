@@ -34,6 +34,7 @@ import urllib.request
 from pathlib import Path
 
 MANIFESTE = Path(__file__).resolve().parent / "outils.toml"
+ELF = b"\x7fELF"  # premiers octets d'un exécutable Linux
 TAILLE_MAX = 500_000_000
 ARCHITECTURES = ("amd64", "arm64")
 DEPOT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -128,8 +129,17 @@ def telecharger(url, membre, destination):
                     raise ErreurManifeste(f"{url} : {quoi} de plus de {TAILLE_MAX // 1_000_000} Mo")
                 somme.update(bloc)
                 f.write(bloc)
+            # http.client ne signale pas une connexion fermée trop tôt quand on lit par blocs.
+            annonces = reponse.headers.get("Content-Length")
+        if annonces is not None and annonces.isdecimal() and int(annonces) != lus:
+            raise ErreurManifeste(f"{url} : téléchargement coupé, {lus} octets reçus sur {annonces}")
         f.seek(0)
         if membre is None:
+            # Une archive tronquée ou une page de connexion fait échouer l'extraction ; ici, rien
+            # d'autre ne la distinguerait d'un exécutable.
+            if f.read(len(ELF)) != ELF:
+                raise ErreurManifeste(f"{url} : le fichier reçu n'est pas un exécutable Linux (ELF)")
+            f.seek(0)
             with open(destination, "wb") as cible:
                 shutil.copyfileobj(f, cible)
             os.chmod(destination, 0o755)

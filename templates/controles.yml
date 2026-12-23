@@ -19,6 +19,10 @@
 #   RATON_COMMIT       SHA complet du commit soumis
 #   RATON_FICHE        chemin de la fiche validée, dans ce dépôt
 #
+# Variable masquée et protégée du projet, facultative :
+#   RATON_JETON_JFROG  jeton de JFrog, en lecture seule sur le dépôt de base_osv, si ce dépôt
+#                      n'est pas lisible anonymement ; seule la préparation s'en sert
+#
 # Deux runners dédiés dans Kubernetes (voir ci/runners/) :
 #   raton-preparation  réseau limité à JFrog, et à GitLab pour l'artefact ; ne clone aucun dépôt
 #   raton-analyse      réseau limité à GitLab ; voit le dépôt, sans rien en exécuter
@@ -35,6 +39,11 @@ spec:
       description: Dépôt générique distant de JFrog qui reproduit https://osv-vulnerabilities.storage.googleapis.com (https://hôte/chemin)
       # Insérée dans une ligne de commande : rien d'autre qu'une adresse https, sans identifiants ni « .. ».
       regex: ^https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$
+    age_base_osv:
+      description: Âge en jours de la base d'OSV au-delà duquel la recherche de paquets malveillants échoue (1 à 365)
+      default: "7"
+      # Insérée dans une ligne de commande : rien d'autre qu'un nombre de 1 à 365, comme controles.py.
+      regex: ^([1-9][0-9]?|[12][0-9]{2}|3[0-5][0-9]|36[0-5])$
     registres:
       description: "Registres de paquets admis, publics comme privés : noms d'hôtes séparés par une espace"
       default: pypi.org files.pythonhosted.org registry.npmjs.org registry.yarnpkg.com jfrog.example.com
@@ -95,7 +104,8 @@ raton:analyse:
     - git -C depot remote set-url origin "${CI_SERVER_URL}/${RATON_PROJET}.git"
     - git -C depot -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach "$RATON_COMMIT"
     - controles.py analyser depot --commit "$RATON_COMMIT" --fiche "$RATON_FICHE" --application "$RATON_APPLICATION"
-        --bases bases --image "$CI_JOB_IMAGE" --registres "$[[ inputs.registres ]]" --sortie "revue/$RATON_APPLICATION/$RATON_COMMIT"
+        --bases bases --image "$CI_JOB_IMAGE" --registres "$[[ inputs.registres ]]" --age-base-osv "$[[ inputs.age_base_osv ]]"
+        --sortie "revue/$RATON_APPLICATION/$RATON_COMMIT"
   artifacts:
     when: always  # un contrôle en échec garde son manifeste : il ne doit pas passer pour un contrôle sans constat
     paths: [revue/]

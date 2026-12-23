@@ -10,6 +10,7 @@ gitleaks), et l'orchestration avec un faux Betterleaks qui note ce qu'il reçoit
 import base64
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import threading
 import tomllib
 import unittest
 import zipfile
@@ -319,6 +321,37 @@ class TestSuppressions(DepotTemporaire):
             self.assertEqual((c["categorie"], c["severite"], c["regle"]),
                              ("injection_relecteurs", "basse", "raton:suppression:osv-scanner"))
         self.assertIn("web/osv-scanner.toml", trouves[1]["titre"])
+
+    def test_fichiers_vides_ne_cachent_pas_une_demande(self):
+        """Des osv-scanner.toml sans effet ne comptent pas dans la limite : la demande qui les suit
+        est signalée."""
+        for i in range(25):
+            (self.depot / f"a{i:02d}").mkdir()
+            (self.depot / f"a{i:02d}" / "osv-scanner.toml").write_text("" if i % 2 else "# rien\n")
+        (self.depot / "z").mkdir()
+        (self.depot / "z" / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "MAL-2025-7"\n')
+        c, = controles.suppressions(self.depot, "osv-scanner")
+        self.assertEqual(c["preuves"][0]["fichier"], "z/osv-scanner.toml")
+
+    def test_rapport_ou_chercher_ce_qui_etait_cache(self):
+        """Le rapport d'osv-scanner n'a que les paquets malveillants : une faille ignorée se cherche
+        dans celui de Trivy."""
+        (self.depot / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "GHSA-f82v-jwr5-mffw"\n')
+        c, = controles.suppressions(self.depot, "osv-scanner")
+        self.assertTrue(c["description"].endswith("Les paquets malveillants qu'il aurait cachés figurent donc dans ce "
+                                                  "rapport ; les failles connues, dans celui de Trivy."), c["description"])
+        (self.depot / ".trivyignore").write_text("CVE-2025-29927\n")
+        c, = controles.suppressions(self.depot, "trivy")
+        self.assertTrue(c["description"].endswith("Ce qu'il aurait caché figure donc dans ce rapport."))
+
+    def test_demandes_au_dela_de_la_limite_comptees(self):
+        for i in range(23):
+            (self.depot / f"a{i:02d}").mkdir()
+            (self.depot / f"a{i:02d}" / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "MAL-2025-7"\n')
+        trouves = controles.suppressions(self.depot, "osv-scanner")
+        self.assertEqual(len(trouves), 20)
+        self.assertIn("3 autre(s) osv-scanner.toml", trouves[-1]["description"])
+        self.assertNotIn("autre(s) osv-scanner.toml", trouves[0]["description"])
         self.assertIn("--config", trouves[0]["description"])
 
     def test_fichier_et_marqueur(self):
@@ -572,6 +605,8 @@ cible = args[-1]
 appel = {"args": args, "cwd": os.getcwd(), "cwd_vide": not os.listdir(os.getcwd()), "env": sorted(os.environ),
          "cible": cible, "racine": sorted(os.listdir(cible)),
          "dossiers": sorted({d for _, reps, _ in os.walk(cible) for d in reps}),
+         "fichiers": {os.path.relpath(os.path.join(r, f), cible): open(os.path.join(r, f), errors="replace").read()
+                      for r, _, fichiers in os.walk(cible) for f in fichiers},
          "config": open(args[args.index("--config") + 1]).read()}
 with open(CONFIG["journal"], "a") as f:
     f.write(json.dumps(appel) + "\n")
@@ -582,7 +617,8 @@ if not CONFIG["sans_sortie"]:
             r["source"]["path"] = cible.rstrip("/") + "/" + r["source"]["path"]
     with open(args[args.index("--output-file") + 1], "w") as f:
         json.dump(sortie, f)
-sys.stderr.write(CONFIG["stderr"])
+# osv-scanner écrit les chemins de ses erreurs depuis la racine du système, sans la barre initiale.
+sys.stderr.write(CONFIG["stderr"].replace("@COPIE@", cible.strip("/")))
 sys.exit(CONFIG["code"])
 '''
 
@@ -601,6 +637,9 @@ def sortie_osv_malin():
         {"package": {"name": "jinja2", "version": "3.1.2", "ecosystem": "PyPI"}, "vulnerabilities": [GHSA_JINJA]},
         {"package": {"name": "malin", "version": "1.0", "ecosystem": "PyPI"}, "vulnerabilities": [MAL_MALIN]},
     ]}]}
+
+
+MAINTENANT = "2026-12-16T10:00:00Z"
 
 
 def base_osv(rep, eco, date):
@@ -629,6 +668,9 @@ class AnalyseTemporaire(DepotTemporaire):
         self.journal_osv = self.rep / "journal-osv.jsonl"
         base_osv(self.bases, "npm", "2026-12-16T06:00:00Z")
         base_osv(self.bases, "PyPI", "2026-12-15T22:10:00Z")
+        horloge = mock.patch.object(controles, "maintenant", return_value=MAINTENANT)  # les bases ont une date fixe
+        horloge.start()
+        self.addCleanup(horloge.stop)
         self._env = dict(os.environ)
         os.environ["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
         os.environ["CI_JOB_TOKEN"] = "jeton-du-job-a-ne-pas-transmettre"
@@ -1113,6 +1155,193 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         self.assertEqual(entree["verification"]["verifies"], 1)
         self.assertNotIn("osv-scanner.toml", self.appels_osv()[0]["racine"])  # rien à la racine du dépôt
 
+    def test_base_osv_trop_ancienne(self):
+        """Une base figée dans le cache de JFrog ne connaît pas les paquets signalés depuis : le
+        contrôle échoue au lieu de conclure. La plus ancienne des bases compte."""
+        for date, age, statut in (("2026-12-09T10:00:00Z", None, "fait"), ("2026-12-09T09:59:59Z", None, "echec"),
+                                  ("2026-12-14T09:00:00Z", 2, "echec"), ("2026-10-01T00:00:00Z", 90, "fait")):
+            with self.subTest(date=date, age=age):
+                base_osv(self.bases, "npm", date)
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.installer_faux()
+                m = self.analyser(**({} if age is None else {"age_base_osv": age}))
+                entree = self.entree(m, "chaine_approvisionnement", "osv-scanner")
+                self.assertEqual(entree["statut"], statut)
+                if statut == "echec":
+                    self.assertEqual(entree["motif"], f"base OSV du {date}, vieille de plus de {age or 7} jour(s) : renouveler "
+                                                      "la copie de JFrog, voir docs/controles.md")
+
+    def test_age_de_la_base_en_ligne_de_commande(self):
+        base_osv(self.bases, "npm", "2026-12-01T00:00:00Z")
+        self.installer_faux()
+        args = ["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE), "--sortie", str(self.sortie),
+                "--bases", str(self.bases)]
+        for valeur, code in (("30", 0), ("7", 1), ("0", 2), ("-1", 2), ("1000", 2)):
+            with self.subTest(valeur=valeur), contextlib.redirect_stdout(io.StringIO()) as sortie, \
+                    contextlib.redirect_stderr(io.StringIO()) as erreur:
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.assertEqual(controles.main([*args, f"--age-base-osv={valeur}"]), code, sortie.getvalue() + erreur.getvalue())
+
+    def test_outil_qui_ne_demarre_pas(self):
+        """Un exécutable corrompu met son contrôle en échec ; les autres outils donnent leur
+        rapport, et le manifeste est écrit."""
+        for outil, controle in (("osv-scanner", "chaine_approvisionnement"), ("trivy", "chaine_approvisionnement"),
+                                ("betterleaks", "secrets")):
+            with self.subTest(outil=outil):
+                shutil.rmtree(self.sortie, ignore_errors=True)
+                self.installer_faux()
+                (self.bin / outil).write_text("<html>Sign in</html>")
+                m = self.analyser()
+                entree = self.entree(m, controle, outil)
+                self.assertEqual(entree["statut"], "echec")
+                self.assertRegex(entree["motif"], rf"^{outil}.* : ne démarre pas \(.+\)$")
+                self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait"},
+                                 {"betterleaks", "trivy", "raton", "osv-scanner"} - {outil})
+                self.assertTrue((self.sortie / "execution.yaml").exists())
+
+    def test_copie_de_l_historique_trop_longue(self):
+        self.installer_faux()
+        vrai = controles._executer
+
+        def lent(argv, travail, delai=controles.DELAI_OUTIL):
+            if "clone" in argv:
+                raise subprocess.TimeoutExpired(argv, delai)
+            return vrai(argv, travail, delai)
+        with mock.patch.object(controles, "_executer", lent):
+            m = self.analyser()
+        self.assertEqual(self.entree(m, "secrets", "betterleaks")["motif"],
+                         "copie de l'historique : délai de 600 s dépassé")
+
+    def test_sortie_osv_plus_grosse_que_celle_des_autres_outils(self):
+        """La sortie d'osv-scanner recopie la fiche de chaque faille pour chaque lockfile : sa
+        limite est plus haute que celle des autres outils."""
+        self.assertGreaterEqual(controles.TAILLE_SORTIE_OSV_MAX, 4 * controles.TAILLE_SORTIE_MAX)
+        gros = {**SORTIE_OSV_VIDE, "remplissage": "x" * 5000}
+        with mock.patch.object(controles, "TAILLE_SORTIE_MAX", 2000):
+            _, entree = self.osv(sortie_osv=gros)
+            self.assertEqual(entree["statut"], "fait", entree.get("motif"))
+        with mock.patch.object(controles, "TAILLE_SORTIE_OSV_MAX", 2000):
+            _, entree = self.osv(sortie_osv=gros)
+            self.assertEqual(entree["statut"], "echec")
+            self.assertIn("sortie de plus de", entree["motif"])
+
+    def test_chemin_trop_long_ne_perd_pas_l_analyse(self):
+        """Un osv-scanner.toml au chemin de plus de 500 caractères est écarté et déclaré ; le paquet
+        malveillant reste signalé, et le manifeste est écrit."""
+        (self.depot / "requirements.txt").write_text("fastapi==0.110.0\njinja2==3.1.2\nmalin==1.0\n")
+        profond = self.depot.joinpath(*("d" * 100 for _ in range(6)))
+        profond.mkdir(parents=True)
+        (profond / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "MAL-2025-7"\n')
+        m, entree = self.osv(sortie_osv=sortie_osv_malin(), code_osv=1)
+        self.assertEqual(entree["statut"], "fait", entree.get("motif"))
+        rapport = raton_formats.charger(self.sortie / entree["rapport"])
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["MAL-2025-7"])
+        self.assertTrue([e for e in rapport["perimetre"]["non_verifie"]
+                         if e["element"] == "constat écarté : raton:suppression:osv-scanner"])
+        self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml"), m)
+
+    def test_motif_borne_dans_le_manifeste(self):
+        """Un rapport invalide met son contrôle en échec, sans empêcher le manifeste."""
+        self.installer_faux()
+        rapport = {"format": "raton/rapport/v0", "controle": "chaine_approvisionnement", "commit": "x" * 3000,
+                   "producteur": {"type": "outil", "nom": "osv-scanner", "version": "2.7.1"}, "date": "2026-12-16",
+                   "perimetre": {"verifie": ["x"], "non_verifie": []}, "constats": []}
+        faux = controles.Resultat("chaine_approvisionnement", "fait", None, {"nom": "osv-scanner", "version": "2.7.1"}, rapport)
+        with mock.patch.dict(controles.OUTILS, {"chaine_approvisionnement": (lambda *a: faux,)}):
+            m = self.analyser()
+        entree = self.entree(m, "chaine_approvisionnement", "osv-scanner")
+        self.assertEqual(entree["statut"], "echec")
+        self.assertTrue(entree["motif"].startswith("rapport invalide : "))
+        self.assertLessEqual(len(entree["motif"]), 500)
+
+    def rapport_osv_analyse(self, **faux):
+        shutil.rmtree(self.sortie, ignore_errors=True)
+        _, entree = self.osv(**faux)
+        self.assertEqual(entree["statut"], "fait", entree.get("motif"))
+        return raton_formats.charger(self.sortie / entree["rapport"])
+
+    def test_npm_shrinkwrap_vide_retire_de_la_copie(self):
+        """npm ne tient pas compte d'un npm-shrinkwrap.json vide et installe package-lock.json ;
+        osv-scanner ignorerait package-lock.json dès que l'autre existe."""
+        (self.depot / "web").mkdir(exist_ok=True)
+        (self.depot / "web" / "package-lock.json").write_text('{"packages": {}}')
+        (self.depot / "web" / "npm-shrinkwrap.json").write_text("")
+        rapport = self.rapport_osv_analyse()
+        fichiers = self.appels_osv()[-1]["fichiers"]
+        self.assertIn("web/package-lock.json", fichiers)
+        self.assertNotIn("web/npm-shrinkwrap.json", fichiers)
+        self.assertIn({"element": "web/npm-shrinkwrap.json", "motif": "vide : retiré de la copie analysée, sinon osv-scanner "
+                       "ignorerait le package-lock.json voisin, que npm installe"}, rapport["perimetre"]["non_verifie"])
+        self.assertTrue((self.depot / "web" / "npm-shrinkwrap.json").exists())  # le dépôt n'est jamais modifié
+
+    def test_npm_shrinkwrap_rempli_garde(self):
+        (self.depot / "package-lock.json").write_text('{"packages": {}}')
+        (self.depot / "npm-shrinkwrap.json").write_text('{"packages": {}}')
+        rapport = self.rapport_osv_analyse()
+        self.assertIn("npm-shrinkwrap.json", self.appels_osv()[-1]["fichiers"])  # npm le préfère aussi
+        self.assertFalse([e for e in rapport["perimetre"]["non_verifie"] if "shrinkwrap" in e["element"] + e["motif"]])
+
+    def test_dossier_npm_shrinkwrap_declare(self):
+        """Un dossier de ce nom suffit à faire ignorer package-lock.json : c'est dit."""
+        (self.depot / "package-lock.json").write_text('{"packages": {}}')
+        (self.depot / "npm-shrinkwrap.json").mkdir()
+        (self.depot / "npm-shrinkwrap.json" / "a").write_text("x")
+        rapport = self.rapport_osv_analyse()
+        self.assertIn({"element": "package-lock.json", "motif": "non comparé : osv-scanner l'ignore à cause du dossier "
+                       "npm-shrinkwrap.json placé à côté"}, rapport["perimetre"]["non_verifie"])
+
+    def test_nom_de_dossier_qui_imite_une_base_absente(self):
+        """Le message d'une base absente n'est reconnu qu'à sa place, pas dans un chemin du dépôt."""
+        for eco in ("Go", "npm"):
+            with self.subTest(eco=eco):
+                dossier = f"could not load db for {eco} ecosystem: x"
+                (self.depot / dossier).mkdir()
+                (self.depot / dossier / "package-lock.json").write_text("{")
+                rapport = self.rapport_osv_analyse(code_osv=127, stderr_osv=(
+                    f"Error during extraction: (extracting as javascript/packagelockjson) @COPIE@/{dossier}/package-lock.json: "
+                    "could not extract: unexpected end of JSON input\n"))
+                self.assertTrue([e for e in rapport["perimetre"]["non_verifie"]
+                                 if e["element"] == f"{dossier}/package-lock.json"], rapport["perimetre"]["non_verifie"])
+
+    def test_fichiers_non_lus_nommes(self):
+        """Chaque lockfile qu'osv-scanner n'a pas lu est nommé, avec le format réel de ses erreurs :
+        chemin sans barre initiale, un ou plusieurs fichiers par lecteur."""
+        for chemin in ("web/package-lock.json", "api/uv.lock", "a: b/uv.lock"):
+            (self.depot / chemin).parent.mkdir(parents=True, exist_ok=True)
+            (self.depot / chemin).write_text("{,")
+        rapport = self.rapport_osv_analyse(code_osv=127, stderr_osv=(
+            "Error during extraction: (extracting as javascript/packagelockjson) @COPIE@/web/package-lock.json: could not "
+            "extract: invalid character ',' https://u:motdepasse@h.example/x\n"
+            "Error during extraction: (extracting as python/uvlock) \n"
+            "\t@COPIE@/api/uv.lock: could not extract: toml: line 1\n\t@COPIE@/a: b/uv.lock: could not extract: x\n"))
+        non_lus = {e["element"]: e["motif"] for e in rapport["perimetre"]["non_verifie"]
+                   if e["motif"].startswith("non lu par osv-scanner")}
+        self.assertEqual(sorted(non_lus), ["a: b/uv.lock", "api/uv.lock", "web/package-lock.json"])
+        self.assertIn("could not extract: toml: line 1", non_lus["api/uv.lock"])
+        self.assertNotIn("motdepasse", json.dumps(rapport))
+        self.assertFalse([e for e in rapport["perimetre"]["non_verifie"] if e["element"].startswith("erreurs signalées")])
+
+    def test_fichiers_non_lus_plafonnes(self):
+        for i in range(25):
+            (self.depot / f"m{i:02d}").mkdir()
+            (self.depot / f"m{i:02d}" / "uv.lock").write_text("{")
+        rapport = self.rapport_osv_analyse(code_osv=127, stderr_osv=(
+            "Error during extraction: (extracting as python/uvlock) \n"
+            + "".join(f"\t@COPIE@/m{i:02d}/uv.lock: could not extract: x\n" for i in range(25))))
+        elements = [e["element"] for e in rapport["perimetre"]["non_verifie"] if "non lu" in e["motif"]
+                    and "osv-scanner" in e["motif"]]
+        self.assertEqual(len(elements), 21)
+        self.assertIn("5 autre(s) fichier(s)", elements)
+
+    def test_base_absente_dans_le_bilan_de_l_extraction(self):
+        """osv-scanner répète l'erreur dans son bilan : même traitement."""
+        bilan = "Error during extraction: (extracting as vulnmatch/osvlocal) could not load db for {} ecosystem: absente\n"
+        rapport = self.rapport_osv_analyse(code_osv=127, stderr_osv=bilan.format("Go"))
+        self.assertFalse([e for e in rapport["perimetre"]["non_verifie"] if "osvlocal" in e["element"] + e["motif"]
+                          or e["element"].startswith("erreurs signalées")])
+        _, entree = self.osv(code_osv=127, stderr_osv=bilan.format("npm"))
+        self.assertEqual((entree["statut"], entree["motif"]), ("echec", "osv-scanner : base npm illisible"))
+
     def test_cli_convertir_osv(self):
         (self.depot / "requirements.txt").write_text("fastapi==0.110.0\njinja2==3.1.2\nmalin==1.0\n")
         (self.depot / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "MAL-2025-7"\n')
@@ -1348,6 +1577,11 @@ class TestImageEtPipeline(unittest.TestCase):
         self.assertIn(osv, preparation)
         self.assertLess(preparation.index(osv), preparation.index("controles.py inventorier bases > bases/inventaire.yaml"))
         self.assertIn("base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities", texte)  # exemple d'inclusion
+        self.assertEqual(entrees["age_base_osv"]["default"], str(controles.AGE_BASE_OSV_MAX))
+        self.assertIn('--age-base-osv "$[[ inputs.age_base_osv ]]"', script)
+        # Le jeton de JFrog vient d'une variable masquée : ni entrée du composant, ni ligne de commande.
+        self.assertIn("RATON_JETON_JFROG", texte)
+        self.assertNotIn("RATON_JETON_JFROG", "\n".join([script, *preparation]))
         self.assertIn("      base_osv: https://jfrog.example.com/artifactory/osv-vulnerabilities\n",
                       DOC.read_text(encoding="utf-8"))  # celui de la documentation aussi
 
@@ -1359,7 +1593,7 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres"})  # registres : test_registres_du_composant
+        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres", "age_base_osv"})  # registres : test_registres_du_composant
         valeurs = {
             "base_trivy": (("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
                             "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64),
@@ -1370,6 +1604,7 @@ class TestImageEtPipeline(unittest.TestCase):
                           "https://jfrog.example.com/`id`", "http://jfrog.example.com/osv", "https://jfrog.example.com/a b",
                           "https://jfrog.example.com", "https://jfrog.example.com/../x", "https://jfrog.example.com/osv\n",
                           "https://u:p@jfrog.example.com/osv")),
+            "age_base_osv": (("1", "7", "30", "299", "365"), ("0", "", "-1", "7 ; id", "$(id)", "7\n", "366", "1000", "1.5")),
         }
         for nom, (admises, refusees) in valeurs.items():
             # GitLab évalue l'expression avec RE2, où $ est la fin du texte : \Z en Python.
@@ -1507,6 +1742,20 @@ def archive(rep, membre, contenu=b"#!/bin/sh\necho outil\n", lien=False, arch="x
     return chemin
 
 
+@contextlib.contextmanager
+def serveur(gestionnaire):
+    """Serveur HTTP local, le temps d'un test ; donne son adresse."""
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), gestionnaire)
+    fil = threading.Thread(target=s.serve_forever, daemon=True)
+    fil.start()
+    try:
+        yield f"http://127.0.0.1:{s.server_port}"
+    finally:
+        s.shutdown()
+        s.server_close()
+        fil.join()
+
+
 class TestTelecharger(unittest.TestCase):
     def setUp(self):
         self._rep = tempfile.TemporaryDirectory()
@@ -1546,6 +1795,30 @@ class TestTelecharger(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o755)
         self.assertIn("sha256 " + hashlib.sha256(b"\x7fELF-faux").hexdigest(), sortie)
         self.assertIn(", fichier ", sortie)
+
+    def test_binaire_page_html_refusee(self):
+        """Une page de connexion servie avec le code 200 n'est pas un exécutable."""
+        for contenu in (b"<html>Sign in</html>", b"", b"\x7fEL", b"#!/bin/sh\n"):
+            with self.subTest(contenu=contenu):
+                code, _, erreur = self.lancer(self.binaire(contenu), "outil", "amd64", str(self.rep / "dest"))
+                self.assertEqual(code, 1)
+                self.assertIn("pas un exécutable Linux (ELF)", erreur)
+                self.assertFalse((self.rep / "dest").exists())
+
+    def test_telechargement_coupe_refuse(self):
+        """La connexion se ferme avant la fin annoncée par Content-Length."""
+        class Coupe(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000")
+                self.end_headers()
+                self.wfile.write(b"\x7fELF" + b"x" * 96)
+
+            def log_message(self, *args):
+                pass
+        with serveur(Coupe) as adresse, self.assertRaisesRegex(telecharger.ErreurManifeste, "100 octets reçus sur 1000"):
+            telecharger.telecharger(f"{adresse}/outil", None, self.rep / "dest")
+        self.assertFalse((self.rep / "dest").exists())
 
     def test_binaire_trop_gros_refuse(self):
         manifeste = self.binaire()

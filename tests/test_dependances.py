@@ -73,9 +73,11 @@ class TestLecturePython(unittest.TestCase):
     def test_reconnait(self):
         for nom in ("requirements.txt", "requirements-dev.txt", "requirements.in", "pyproject.toml", "setup.py",
                     "setup.cfg", "uv.lock", "poetry.lock", "pylock.toml", "pylock.dev.toml", "pip.conf",
-                    "uv.toml", "poetry.toml"):
+                    "uv.toml", "poetry.toml", "api/requirements.txt", "dev-requirements.txt", "requirements/base.txt",
+                    "requirements/dev.in", "api/requirements/edx/base.txt"):
             self.assertTrue(dependances_python.reconnait(nom), nom)
-        for nom in ("package.json", "README.md", "pylock.json", "constraints.txt"):
+        for nom in ("package.json", "README.md", "pylock.json", "constraints.txt", "requirements/README.md",
+                    "requirements/base.yml", "mes-requirements/base.txt"):
             self.assertFalse(dependances_python.reconnait(nom), nom)
 
     def test_requirements_epingle_sans_somme_est_un_manifeste(self):
@@ -1279,6 +1281,13 @@ class TestContournements(unittest.TestCase):
         elements = [e for e, _ in inv.non_verifies]
         self.assertEqual(elements, ["requirements.txt, ligne 1", "requirements.txt, ligne 2"])
         self.assertEqual(declaration(inv, "fastapi").spec, "==0.162.2")
+
+    def test_dossier_requirements_lu_sans_inclusion(self):
+        """`requirements/base.txt` et `dev-requirements.txt` sont des fichiers pip, même si aucun
+        autre ne les inclut."""
+        liste = self.regles({"requirements/base.txt": "malin==1.0.0\n", "dev-requirements.txt": "pytest>=8\n"})
+        absents = sorted(c["preuves"][0]["emplacement"] for c in liste if c["regle"] == "raton:lockfile-absent")
+        self.assertEqual(absents, ["dev-requirements.txt", "requirements/base.txt"])
 
     def test_fichiers_inclus_suivis(self):
         liste = self.regles({
