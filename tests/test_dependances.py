@@ -1763,6 +1763,367 @@ class TestLectureRapide(unittest.TestCase):
         self.assertTrue(p.adresse_opaque)
 
 
+ADMIS = {*dependances.REGISTRES_PAR_DEFAUT, "registry.yarnpkg.com", "github.com", "codeload.github.com", "npm.pkg.github.com"}
+
+
+class Depots(unittest.TestCase):
+    """De quoi appliquer toutes les règles à un petit dépôt."""
+
+    def constats(self, fichiers, admis=ADMIS):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        self.inv = dependances.inventorier(racine)
+        return [(c["regle"].removeprefix("raton:"), c["description"]) for c in dependances.regles(self.inv, admis)]
+
+    def regles(self, fichiers, admis=ADMIS):
+        return [r for r, _ in self.constats(fichiers, admis)]
+
+
+class TestYamlCommeLesOutils(Depots):
+    """pnpm et Yarn lisent le YAML avec js-yaml, Raton avec PyYAML : ce qu'ils ne liraient pas de la même
+    façon n'est pas lu, et le rapport le déclare."""
+
+    MALIN = "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz"
+    PNPM = "lockfileVersion: '9.0'\npackages:\n  sain@1.0.0:\n    resolution: {integrity: a, tarball: " + MALIN + "}%s\n"
+
+    def test_fins_de_ligne_que_js_yaml_ne_voit_pas(self):
+        for fin in ("\u2028", "\u2029", "\x85"):
+            cache = f" # x{fin}  sain@1.0.0:{fin}    resolution: {{integrity: a}}"
+            for nom, texte in (("pnpm-lock.yaml", self.PNPM % cache),
+                               ("yarn.lock", '__metadata:\n  version: 8\n"sain@npm:^1.0.0":\n  resolution: "malin@npm:1.0.0"' + f' # x{fin}  resolution: "sain@npm:1.0.0"\n'),
+                               (".yarnrc.yml", f"npmRegistryServer: https://ailleurs.example # x{fin}npmRegistryServer: https://registry.npmjs.org\n")):
+                with self.subTest(fin=fin, nom=nom):
+                    self.constats({nom: texte})
+                    (element, motif), = self.inv.non_verifies
+                    self.assertEqual(element, nom)
+                    self.assertIn(f"U+{ord(fin):04X}", motif)
+
+    def test_fin_de_ligne_echappee(self):
+        """Dans un texte entre guillemets, `\\u2028` n'est pas une fin de ligne : les outils l'écrivent ainsi."""
+        inv = lire_npm("pnpm-lock.yaml", 'lockfileVersion: "9.0"\npackages:\n  sain@1.0.0:\n    resolution: {integrity: a}\n    deprecated: "a\\u2028b"\n')
+        self.assertEqual(inv.verrous[0].paquets[0].installes, (("sain", "1.0.0"),))
+
+    def test_fusions_et_cles_repetees_de_pnpm(self):
+        """pnpm garde la première de deux fusions, PyYAML la dernière ; il refuse une clé répétée. Lui-même
+        n'écrit ni l'une ni l'autre."""
+        for texte in ("lockfileVersion: '9.0'\nx: &m {sain@1.0.0: {resolution: {tarball: %s}}}\ny: &s {sain@1.0.0: {resolution: {integrity: a}}}\npackages:\n  <<: *m\n  <<: *s\n" % self.MALIN,
+                      "lockfileVersion: '9.0'\nx: &m {resolution: {integrity: a}}\npackages:\n  sain@1.0.0: {<<: *m}\n",
+                      "lockfileVersion: '9.0'\nx: &m {resolution: {integrity: a}}\npackages:\n  sain@1.0.0: {!!merge x: *m}\n",
+                      "lockfileVersion: '9.0'\npackages:\n  sain@1.0.0: {resolution: {integrity: a}}\n  'sain@1.0.0': {resolution: {integrity: b}}\n"):
+            with self.subTest(texte=texte), self.assertRaises(ErreurLecture):
+                lire_npm("pnpm-lock.yaml", texte)
+
+    def test_ancres_et_etiquettes(self):
+        """js-yaml lit `&x:` comme une ancre de deux caractères, PyYAML comme une ancre et une clé vide. Aucun
+        outil n'écrit d'ancre ni d'étiquette de type dans un lockfile."""
+        entree = "sain@1.0.0: {resolution: {integrity: a}}"
+        for texte in (f"lockfileVersion: '9.0'\npackages: &x\n  {entree}\n", f"lockfileVersion: '9.0'\nx: &x a\ny: *x\npackages:\n  {entree}\n",
+                      f"lockfileVersion: !!str '9.0'\npackages:\n  {entree}\n", f"lockfileVersion: '9.0'\npackages: !x\n  {entree}\n"):
+            for nom in ("pnpm-lock.yaml", "yarn.lock"):
+                with self.subTest(texte=texte, nom=nom), self.assertRaisesRegex(ErreurLecture, "ancre|étiquette"):
+                    lire_npm(nom, "__metadata:\n  version: 8\n" * (nom == "yarn.lock") + texte)
+        for texte in ("&x: https://registry.npmjs.org\n", "a: &x,y b\n", "a: !!str b\n"):
+            with self.subTest(texte=texte), self.assertRaises(ErreurLecture):
+                lire_npm(".yarnrc.yml", texte + "npmRegistryServer: https://ailleurs.example\n")
+
+    def test_cles_qui_ressemblent_a_autre_chose(self):
+        """Une clé reste un texte : `true` peut être le nom d'un paquet, que pnpm écrit entre guillemets."""
+        self.assertEqual(lire_npm("yarn.lock", '__metadata:\n  version: 8\ntrue@npm:^1.0.0:\n  resolution: "true@npm:1.0.0"\nTrue: {}\n'.replace("True: {}\n", "")).verrous[0].paquets[0].paquet, "true")
+        for cle in ("True", "~", "null", "? [a]\n  "):
+            with self.subTest(cle=cle), self.assertRaises(ErreurLecture):
+                lire_npm("pnpm-lock.yaml", f"lockfileVersion: '9.0'\npackages:\n  {cle}: {{resolution: {{integrity: a}}}}\n")
+        with self.assertRaisesRegex(ErreurLecture, "True"):
+            lire_npm("yarn.lock", "__metadata:\n  version: 8\nTrue: {}\n")
+
+    def test_yarn_ne_fusionne_pas(self):
+        """Yarn 2 et suivants lisent `<<` comme une clé ordinaire, et gardent la dernière de deux clés."""
+        p, = lire_npm("yarn.lock", '__metadata:\n  version: 8\n"sain@npm:^1.0.0":\n  <<: {resolution: "sain@npm:1.0.0"}\n').verrous[0].paquets
+        self.assertEqual(p.ecart, "pas de « resolution »")
+        p, = lire_npm("yarn.lock", '__metadata:\n  version: 8\n"sain@npm:^1.0.0":\n  resolution: "sain@npm:1.0.0"\n"sain@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "malin@npm:1.0.0"\n').verrous[0].paquets
+        self.assertIn(("malin", "1.0.0"), p.installes)
+
+    def test_reglages_ecrits_a_la_main(self):
+        """Une fusion est permise dans pnpm-workspace.yaml : elle ne doit pas faire perdre l'espace de travail."""
+        membre = {"package.json": '{"name": "app"}', "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  m:\n    dependencies:\n      a: {specifier: ^1.0.0, version: 1.0.0}\npackages:\n  a@1.0.0: {resolution: {integrity: a}}\n",
+                  "m/package.json": '{"name": "m", "dependencies": {"a": "^1.0.0"}}'}
+        self.assertEqual(self.regles({**membre, "pnpm-workspace.yaml": "packages: [m]\ncatalogs:\n  a: &a {x: ^1.0.0}\n  b:\n    <<: *a\n    y: ^1.0.0\n"}), [])
+        self.constats({**membre, "pnpm-workspace.yaml": "x: &p {packages: [m]}\n<<: *p\n"})
+        self.assertEqual([e for e, _ in self.inv.non_verifies], ["pnpm-workspace.yaml"])
+        inv = lire_npm(".yarnrc.yml", "a: &a {npmRegistryServer: https://registry.npmjs.org}\n<<: *a\nnpmRegistryServer: https://ailleurs.example\n")
+        self.assertEqual([r.hote for r in inv.registres], ["ailleurs.example"])
+
+    def test_scalaires_lus_comme_des_textes(self):
+        """YAML 1.1 fait de `on` un booléen et de `2024-01-01` une date ; js-yaml en fait des textes."""
+        p, = lire_npm("pnpm-lock.yaml", "lockfileVersion: 9.0\npackages:\n  sain@1.0.0:\n    resolution: {integrity: a}\n    name: on\n").verrous[0].paquets
+        self.assertEqual(p.ecart, "deux noms annoncés : sain et on")
+
+    def test_fusions_imbriquees(self):
+        """Neuf fusions par niveau : la taille du document était multipliée par neuf à chaque niveau."""
+        lignes = ["a0: &a0 {" + ", ".join(f"k{i}: 1" for i in range(9)) + "}"]
+        lignes += [f"a{n}: &a{n} {{<<: [{', '.join([f'*a{n - 1}'] * 9)}]}}" for n in range(1, 30)]
+        for nom in ("pnpm-lock.yaml", "yarn.lock", ".yarnrc.yml", "pnpm-workspace.yaml"):
+            with self.subTest(nom=nom):
+                debut = time.process_time()
+                self.constats({nom: ("__metadata:\n  version: 8\n" if nom == "yarn.lock" else "") + "\n".join(lignes) + "\n"})
+                self.assertLess(time.process_time() - debut, 1)
+
+
+class TestAdresses(Depots):
+    """npm, pnpm et uv retirent d'une adresse les tabulations, les fins de ligne et ce qui l'entoure."""
+
+    def test_hote(self):
+        for url in ("ht\ttps://ailleurs.example/x", "https:/\n/ailleurs.example/x", "https://ailleurs\r.example/x", " \x01https://ailleurs.example/x", "\x00\x1fhttps://ailleurs.example/x ",
+                    "https:/ailleurs.example/x", "https:ailleurs.example/x", "HTTPS:\\\\ailleurs.example/x", "https:///ailleurs.example/x", "https://u:p@ailleurs.example/x"):
+            with self.subTest(url=url):
+                self.assertEqual(hote_url(url), "ailleurs.example")
+        for url in ("file:vendor/x", "vendor/x", "git+https:/x", "c:/x", ""):
+            with self.subTest(url=url):
+                self.assertIsNone(hote_url(url))
+
+    def test_uv_adresse_mal_ecrite(self):
+        """uv 0.11.32 installe malin : seul le chemin de l'adresse nomme le fichier, pas ce qui suit « ? »."""
+        for url in (" https://files.pythonhosted.org/a/malin-1.0.0-py3-none-any.whl?x=/sain-1.0.0-py3-none-any.whl",
+                    "ht\\ttps://files.pythonhosted.org/a/malin-1.0.0-py3-none-any.whl?x=/sain-1.0.0-py3-none-any.whl",
+                    "\\u0001https://files.pythonhosted.org/a/malin-1.0.0-py3-none-any.whl#/sain-1.0.0-py3-none-any.whl"):
+            for nom, texte in (("uv.lock", 'version = 1\n[[package]]\nname = "sain"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\nwheels = [{ url = "%s" }]\n'),
+                               ("pylock.toml", 'lock-version = "1.0"\n[[packages]]\nname = "sain"\nversion = "1.0.0"\nwheels = [{ url = "%s" }]\n')):
+                with self.subTest(url=url, nom=nom):
+                    self.assertEqual(self.regles({nom: texte % url}), ["lockfile-trompeur"])
+                    self.assertIn(("malin", "1.0.0"), self.inv.verrous[0].paquets[0].installes)
+
+    def test_hote_etranger_cache_par_une_tabulation(self):
+        for nom, texte in (
+                ("pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  sain@1.0.0:\n    resolution: {tarball: \"ht\\ttps://ailleurs.example/sain/-/sain-1.0.0.tgz\"}\n"),
+                ("uv.lock", 'version = 1\n[[package]]\nname = "sain"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\nwheels = [{ url = "ht\\ttps://ailleurs.example/sain-1.0.0-py3-none-any.whl" }]\n'),
+                ("uv.lock", 'version = 1\n[[package]]\nname = "sain"\nversion = "1.0.0"\nsource = { registry = "https:/ailleurs.example/simple" }\n'),
+                (".npmrc", "registry=ht\ttps://ailleurs.example/\n"), (".yarnrc.yml", 'npmRegistryServer: "ht\\ttps://ailleurs.example"\n')):
+            with self.subTest(nom=nom, texte=texte):
+                self.assertEqual(self.regles({nom: texte}), ["source-hors-registre"])
+
+    def test_identifiants_masques(self):
+        """Une tabulation dans `://` ne doit pas empêcher de masquer ce qui suit."""
+        self.constats({"pnpm-lock.yaml": "lockfileVersion: '9.0'\npackages:\n  sain@1.0.0:\n    resolution: {tarball: \"https:/\\t/u:motdepasse@ailleurs.example/x\"}\n",
+                       "uv.lock": 'version = 1\n[[package]]\nname = "sain"\nversion = "1.0.0"\nsource = { registry = "https:/\\t/u:motdepasse@pypi.org/simple" }\n'})
+        self.assertNotIn("motdepasse", str([p.source for v in self.inv.verrous for p in v.paquets]))
+
+    def test_github_packages(self):
+        """GitHub Packages écrit /download/@portée/nom/version/somme : l'adresse nomme bien un paquet."""
+        def url(nom, version="1.0.0", somme="0123456789abcdef" * 4):
+            return f"https://npm.pkg.github.com/download/{nom}/{version}/{somme}"
+
+        def ecrits(u):
+            return {"yarn.lock": f'"@o/sain@^1.0.0":\n  version "1.0.0"\n  resolved "{u}#abc"\n',
+                    "pnpm-lock.yaml": f"lockfileVersion: '9.0'\npackages:\n  '@o/sain@1.0.0':\n    resolution: {{integrity: a, tarball: {u}}}\n",
+                    "package-lock.json": lock_npm({}, {"@o/sain": {"resolved": u}})}
+        for nom in ecrits(""):
+            with self.subTest(nom=nom):
+                self.assertEqual(self.regles({nom: ecrits(url("@o/sain"))[nom]}), [])
+                for autre in (url("@o/malin"), url("@o/sain", "2.0.0"), url("@o/sain") + "/x", url("@o/sain", somme="x"), url("x/@o/sain"), "https://npm.pkg.github.com/x"):
+                    with self.subTest(autre=autre):
+                        self.assertEqual(self.regles({nom: ecrits(autre)[nom]}), ["lockfile-trompeur"])
+        self.assertIn(("@o/malin", "1.0.0"), lire_npm("yarn.lock", ecrits(url("@o/malin"))["yarn.lock"]).verrous[0].paquets[0].installes)
+
+    def git(self, plage, resolu, outil):
+        return {"yarn1": ("yarn.lock", f'"sain@{plage}":\n  version "1.0.0"\n  resolved "{resolu}"\n'),
+                "berry": ("yarn.lock", f'__metadata:\n  version: 8\n"sain@{plage}":\n  version: 1.0.0\n  resolution: "sain@{resolu}"\n'),
+                "pnpm": ("pnpm-lock.yaml", f"lockfileVersion: '9.0'\npackages:\n  'sain@{plage}':\n    resolution: {{tarball: '{resolu}'}}\n    version: 1.0.0\n")}[outil]
+
+    def test_dependance_git_declaree(self):
+        """Hôte admis : une dépendance git dont l'en-tête nomme le dépôt, ou l'adresse, n'est pas un piège."""
+        sources = "https://codeload.github.com/o/sain/tar.gz/abc"
+        for outil, plage, resolu in (
+                ("yarn1", "https://github.com/o/sain.git", "https://github.com/o/sain.git#abc"), ("yarn1", "o/sain#v1", sources), ("yarn1", "github:O/Sain", sources),
+                ("yarn1", "https://github.com/o/sain", sources), ("yarn1", "git@github.com:o/sain.git", sources), ("yarn1", "git+ssh://git@github.com/o/sain.git#v1", sources),
+                ("yarn1", "https://github.com/a/b/c.tgz", "https://github.com/a/b/c.tgz#abc"),
+                ("berry", "https://github.com/o/sain.git", "https://github.com/o/sain.git#commit=abc"), ("berry", "o/sain", "https://github.com/o/sain.git#commit=abc"), ("berry", "github:o/sain#v1", "https://github.com/o/sain.git#commit=abc"),
+                ("berry", "patch:sain@https%3A//github.com/o/sain.git#a.patch", "patch:sain@https%3A//github.com/o/sain.git%23commit=abc#a.patch::version=1.0.0&hash=a"),
+                ("pnpm", sources, sources), ("pnpm", "https://github.com/a/b/c.tgz", "https://github.com/a/b/c.tgz")):
+            with self.subTest(outil=outil, plage=plage):
+                self.assertEqual(self.regles(dict([self.git(plage, resolu, outil)])), [])
+        for cle in ("github.com/o/sain/abc", "'@codeload.github.com/o/sain/tar.gz/abc'"):
+            with self.subTest(cle=cle):
+                self.assertEqual(self.regles({"pnpm-lock.yaml": f"lockfileVersion: 5.4\npackages:\n  {cle}:\n    resolution: {{tarball: {sources}}}\n    name: sain\n    version: 1.0.0\n"}), [])
+
+    def test_adresse_demandee_par_le_manifeste(self):
+        """Une archive d'un hôte admis, dont l'adresse ne nomme aucun paquet : package.json peut la demander, le
+        lockfile seul ne le peut pas. Une dépendance indirecte y mettrait une adresse détournée du registre."""
+        for url in ("https://registry.npmjs.org/malin/-//x.tgz", "https://codeload.github.com/o/sain/tar.gz/abc"):
+            depots = {"package-lock.json": lock_npm({"sain": url}, {"sain": {"resolved": url}}),
+                      **dict([self.git(url, url, "yarn1")]), **dict([self.git(url, url, "pnpm")])}
+            for nom, texte in depots.items():
+                with self.subTest(url=url, nom=nom):
+                    self.assertEqual(self.regles({nom: texte, "package.json": '{"dependencies": {"sain": "%s"}}' % url}), [])
+                    if "registry" in url:  # un dépôt git, lui, est nommé par l'en-tête de Yarn 1 et la clé de pnpm
+                        self.assertIn("lockfile-trompeur", self.regles({nom: texte, "package.json": '{"dependencies": {"autre": "%s"}}' % url}))
+
+    def test_adresse_imposee_par_resolutions(self):
+        """Yarn 1 garde dans l'en-tête la plage d'origine, à côté de la valeur du réglage."""
+        for impose, resolu in (("o/sain", "https://codeload.github.com/o/sain/tar.gz/abc"), ("https://github.com/o/sain.git#v1", "https://github.com/o/sain.git#abc"),
+                               ("https://registry.npmjs.org/x.tgz", "https://registry.npmjs.org/x.tgz#abc")):
+            verrou = {"yarn.lock": f'sain@^1.0.0, "sain@{impose}":\n  version "1.0.0"\n  resolved "{resolu}"\n'}
+            for resolutions, attendu in (({"sain": impose}, []), ({"parent/**/sain": impose}, []), ({}, ["lockfile-trompeur"]), ({"sain": "o/autre"}, ["lockfile-trompeur"]), ({"autre": impose}, ["lockfile-trompeur"])):
+                with self.subTest(impose=impose, resolutions=resolutions):
+                    self.assertEqual(self.regles({**verrou, "package.json": json.dumps({"dependencies": {"sain": "^1.0.0"}, "resolutions": resolutions})}), attendu)
+
+    def test_adresses_en_nombre(self):
+        """Chaque entrée n'est pas comparée à chaque réglage : 6000 fois 6000 comparaisons."""
+        n = 6000
+        verrou = "".join(f'"sain@x{i}":\n  version "1.0.0"\n  resolved "https://registry.npmjs.org/x{i}.tgz"\n\n' for i in range(n))
+        package = json.dumps({"resolutions": {f"p{i}/sain": f"https://registry.npmjs.org/y{i}.tgz" for i in range(n)}})
+        debut = time.process_time()
+        self.assertEqual(self.regles({"yarn.lock": verrou, "package.json": package}), ["lockfile-trompeur"])
+        self.assertLess(time.process_time() - debut, 5)
+
+    def test_dependance_git_non_declaree(self):
+        sources = "https://codeload.github.com/evil/x/tar.gz/abc"
+        for outil, plage, resolu in (
+                ("yarn1", "^1.0.0", sources), ("yarn1", "o/sain", sources), ("yarn1", "https://github.com/o/sain.git", "https://github.com/evil/x.git#abc"),
+                ("yarn1", "o/sain", "https://codeload.github.com/o/sain/../../evil/x/tar.gz/abc"), ("yarn1", "o/sain", "https://codeload.github.com/o/sain/%2e%2e/%2e%2e/evil/x/tar.gz/abc"),
+                ("yarn1", 'evil/x", "sain@^1.0.0', sources), ("berry", "npm:^1.0.0", "https://github.com/evil/x.git#commit=abc"), ("berry", "o/sain", "https://github.com/evil/x.git#commit=abc"),
+                ("pnpm", "1.0.0", sources), ("pnpm", "https://codeload.github.com/o/sain/tar.gz/abc", sources)):
+            with self.subTest(outil=outil, plage=plage, resolu=resolu):
+                self.assertIn("lockfile-trompeur", self.regles(dict([self.git(plage, resolu, outil)])))
+        self.assertIn("lockfile-trompeur", self.regles({"package-lock.json": lock_npm({"sain": sources}, {"sain": {"resolved": sources}})}))
+
+
+class TestPnpmTypesEtRenvois(Depots):
+    """Vérifié avec pnpm 10.28.0 et un registre local."""
+
+    MALIN = "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz"
+
+    def lock(self, cle, resolution, plus=""):
+        return {"pnpm-lock.yaml": f"lockfileVersion: '9.0'\npackages:\n  {cle}:\n    resolution: {{{resolution}}}\n{plus}"}
+
+    def test_type_que_pnpm_n_ecrit_pas(self):
+        """`remoteTarball` et `gitHostedTarball` font suivre l'adresse, `localTarball` un fichier du dépôt."""
+        for genre in ("remoteTarball", "gitHostedTarball", "localTarball", "[remoteTarball]", "zzz", "''", "'custom:x'"):
+            for hote, regles in (("registry.npmjs.org", ["lockfile-trompeur"]), ("ailleurs.example", ["lockfile-trompeur", "source-hors-registre"])):
+                with self.subTest(genre=genre, hote=hote):
+                    self.assertEqual(self.regles(self.lock("sain@1.0.0", f"type: {genre}, tarball: '{self.MALIN.replace('registry.npmjs.org', hote)}'")), regles)
+                    self.assertEqual(set(self.inv.verrous[0].paquets[0].installes), {("sain", "1.0.0"), ("malin", "1.0.0")})
+        self.assertEqual(self.regles(self.lock("sain@1.0.0", "type: remoteTarball, tarball: https://registry.npmjs.org/sain/-/sain-1.0.0.tgz")), ["lockfile-trompeur"])
+        self.assertEqual(self.regles(self.lock("sain@1.0.0", "integrity: a, type: ~")), [])
+
+    def test_type_binary_hors_de_node(self):
+        """pnpm décompresse le fichier d'un `binary` comme un paquet, sans vérifier lequel."""
+        for resolution in (f"type: binary, archive: tarball, bin: x, url: '{self.MALIN}'",
+                           f"type: variations, variants: [{{targets: [{{os: linux, cpu: x64}}], resolution: {{type: binary, url: '{self.MALIN}'}}}}]"):
+            with self.subTest(resolution=resolution):
+                self.assertEqual(self.regles(self.lock("sain@1.0.0", resolution)), ["lockfile-trompeur"])
+                self.assertIn(("malin", "1.0.0"), self.inv.verrous[0].paquets[0].installes)
+
+    def test_node_deno_et_bun(self):
+        def variantes(*urls):
+            return "type: variations, variants: [" + ", ".join(f"{{targets: [], resolution: {{type: binary, url: '{u}'}}}}" for u in urls) + "]"
+        n = "v22.0.0/node-v22.0.0-linux-x64.tar.gz"
+        for cle, resolution, admis, regles in (
+                ("node@runtime:22.0.0", variantes(f"https://nodejs.org/download/release/{n}"), "jfrog.example.com", ["source-hors-registre"]),
+                ("node@runtime:22.0.0", variantes(f"https://nodejs.org/download/release/{n}"), "nodejs.org", []),
+                ("node@runtime:22.0.0", variantes(*[f"https://jfrog.example.com/node/{n}"] * 2), "jfrog.example.com", []),
+                ("bun@runtime:1.0.0", variantes("https://github.com/oven-sh/bun/releases/download/bun-v1.0.0/bun-linux-x64.zip"), "github.com", []),
+                ("deno@runtime:2.0.0", variantes("https://github.com/denoland/deno/releases/download/v2.0.0/deno-x86_64-unknown-linux-gnu.zip"), "github.com", []),
+                ("node@runtime:22.0.0", variantes("https://jfrog.example.com/api/npm/npm/malin/-/malin-1.0.0.tgz"), "jfrog.example.com", ["lockfile-trompeur"]),
+                ("node@runtime:22.0.0", f"type: variations, variants: [{{targets: [], resolution: {{type: remoteTarball, tarball: '{self.MALIN}'}}}}]", "registry.npmjs.org", ["lockfile-trompeur"]),
+                ("node@runtime:22.0.0", f"type: variations, variants: [{{targets: [], resolution: {{tarball: '{self.MALIN}'}}}}]", "registry.npmjs.org", ["lockfile-trompeur"]),
+                ("node@runtime:22.0.0", "type: variations, variants: x", "jfrog.example.com", ["lockfile-trompeur"]), ("node@runtime:22.0.0", "type: binary", "jfrog.example.com", ["lockfile-trompeur"]),
+                ("node@runtime:22.0.0", variantes("https://jfrog.example.com/x.tar.gz"), "jfrog.example.com", ["lockfile-trompeur"]),
+                ("node@runtime:22.0.0", variantes(f"https://jfrog.example.com/{n}", f"https://ailleurs.example/{n}"), "jfrog.example.com", ["lockfile-trompeur"])):
+            with self.subTest(cle=cle, resolution=resolution):
+                self.assertEqual(self.regles(self.lock(cle, resolution), {admis}), regles)
+
+    def test_lockfile_d_une_autre_branche(self):
+        """pnpm ne lit pnpm-lock.<nom>.yaml que sur la branche du même nom, et si un réglage le demande."""
+        verrou = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      sain: {specifier: ^1.0.0, version: 1.0.0}\npackages:\n  sain@1.0.0: {resolution: {integrity: a, tarball: %s}}\n" % self.MALIN
+        projet = {"package.json": '{"dependencies": {"sain": "^1.0.0"}}'}
+        self.assertEqual(self.regles({**projet, "pnpm-lock.x.yaml": verrou}), ["lockfile-absent", "lockfile-trompeur"])
+        self.assertEqual(self.regles({**projet, "pnpm-lock.x.yaml": "lockfileVersion: '9.0'\n", "pnpm-lock.yaml": verrou}), ["lockfile-trompeur"])
+
+    def importeur(self, spec, version, lockfile="'9.0'", tete=""):
+        if lockfile.startswith("5"):
+            section = f"specifiers:\n  sain: '{spec}'\ndependencies:\n  sain: '{version}'\n"
+        else:
+            section = f"importers:\n  .:\n    dependencies:\n      sain:\n        specifier: '{spec}'\n        version: '{version}'\n"
+        inv = lire_npm("pnpm-lock.yaml", f"lockfileVersion: {lockfile}\n{tete}{section}")
+        return [(p.ecart, set(p.installes), p.ligne.extrait) for p in inv.verrous[0].paquets]
+
+    def test_renvoi_vers_un_autre_paquet(self):
+        """`importers` : pnpm installe ce que dit `version`, et ne compare que `specifier` à package.json."""
+        deux = {("malin", "1.0.0")}
+        for spec, version, lockfile, cible in (
+                ("^1.0.0", "malin@1.0.0", "'9.0'", "malin 1.0.0"), ("^1.0.0", "malin@1.0.0(x@1.0.0)", "'9.0'", "malin 1.0.0"), ("latest", "malin@1.0.0", "'9.0'", "malin 1.0.0"),
+                ("npm:autre@^1.0.0", "malin@1.0.0", "'9.0'", "malin 1.0.0"), ("catalog:", "malin@1.0.0", "'9.0'", "malin 1.0.0"), ("github:o/sain", "malin@1.0.0", "'9.0'", "malin 1.0.0"),
+                ("^1.0.0", "/malin@1.0.0", "'6.0'", "malin 1.0.0"), ("^1.0.0", "/malin/1.0.0", "5.4", "malin 1.0.0"), ("^1.0.0", "registry.npmjs.org/malin/1.0.0", "5.4", "malin 1.0.0")):
+            with self.subTest(spec=spec, version=version):
+                (ecart, installes, extrait), = self.importeur(spec, version, lockfile)
+                self.assertEqual((ecart, installes), (f"demandé en « {spec} », pnpm installe {cible}", deux))
+                self.assertIn(version, extrait)
+        for spec, version, lockfile in (
+                ("^1.0.0", "https://codeload.github.com/evil/x/tar.gz/abc", "'9.0'"), ("^1.0.0", "git+https://x.example/evil.git#abc", "'9.0'"), ("^1.0.0", "file:vendor/malin.tgz", "'9.0'"),
+                ("o/sain", "https://codeload.github.com/evil/x/tar.gz/abc", "'9.0'"), ("^1.0.0", "github.com/evil/x/abc", "5.4")):
+            with self.subTest(spec=spec, version=version):
+                (ecart, _, _), = self.importeur(spec, version, lockfile)
+                self.assertEqual(ecart, f"demandé en « {spec} », pnpm installe {version}")
+
+    def test_renvois_en_nombre(self):
+        """Chaque renvoi trompeur est cité à sa ligne, sans relire tout le fichier pour chacun."""
+        for version in ("malin@1.0.%d", '"\\u006dalin@1.0.%d"'):
+            texte = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n" + "".join(f"      s{i}:\n        specifier: ^1.0.0\n        version: {version % i}\n" for i in range(6000))
+            debut = time.process_time()
+            paquets = lire_npm("pnpm-lock.yaml", texte).verrous[0].paquets
+            self.assertLess(time.process_time() - debut, 5)
+            self.assertEqual(len(paquets), 6000)
+        self.assertEqual(paquets[5999].ligne.extrait, "s5999:")
+
+    def test_renvois_ordinaires(self):
+        """Formes que pnpm écrit lui-même : relevées avec pnpm 10.28.0, ou lues dans son code."""
+        catalogue = "catalogs:\n  default:\n    sain: {specifier: 'npm:malin@^1.0.0', version: 1.0.0}\n  c:\n    sain: {specifier: 'npm:malin@^1.0.0', version: 1.0.0}\n"
+        for spec, version, lockfile, tete in (
+                ("^1.0.0", "1.0.0", "'9.0'", ""), ("^1.0.0", "1.0.0(x@1.0.0)", "'9.0'", ""), ("^1.0.0", "sain@1.0.0", "'9.0'", ""), ("^1.0.0", "1.0.0_x@1.0.0", "5.4", ""), ("^1.0.0", "1.0.0(@o/x@1.0.0)", "'6.0'", ""),
+                ("npm:malin@^1.0.0", "malin@1.0.0", "'9.0'", ""), ("npm:malin", "malin@1.0.0", "'9.0'", ""), ("npm:@o/malin@^1.0.0", "@o/malin@1.0.0(x@1.0.0)", "'9.0'", ""), ("npm:@o/malin@^1.0.0", "/@o/malin@1.0.0", "'6.0'", ""), ("npm:malin@^1.0.0", "/malin/1.0.0", "5.4", ""),
+                ("catalog:", "malin@1.0.0", "'9.0'", catalogue), ("catalog:default", "malin@1.0.0", "'9.0'", catalogue), ("catalog:c", "malin@1.0.0", "'9.0'", catalogue), ("jsr:@o/sain@^1.0.0", "@jsr/o__sain@1.0.0", "'9.0'", ""),
+                ("https://registry.npmjs.org/malin/-/malin-1.0.0.tgz", "malin@1.0.0", "'9.0'", ""), ("https://x.example/a.tgz", "https://x.example/a.tgz", "'9.0'", ""), ("workspace:*", "link:m", "'9.0'", ""), ("workspace:m@*", "link:m", "'9.0'", ""), ("^1.0.0", "link:m", "'9.0'", ""),
+                ("^1.0.0", "file:m", "'9.0'", ""), ("file:vendor/a.tgz", "file:vendor/a.tgz", "'9.0'", ""), ("github:o/sain", "https://codeload.github.com/o/sain/tar.gz/abc", "'9.0'", ""), ("o/bar", "bar@https://codeload.github.com/o/bar/tar.gz/abc", "'9.0'", ""),
+                ("github:o/sain", "github.com/o/sain/abc", "5.4", ""), ("git+ssh://git@x.example/o/sain.git", "git+https://x.example/o/sain.git#abc", "'9.0'", ""), ("gitlab:o/sain", "https://gitlab.com/api/v4/projects/o%2Fsain/repository/archive.tar.gz?ref=abc", "'9.0'", "")):
+            with self.subTest(spec=spec, version=version):
+                self.assertEqual(self.importeur(spec, version, lockfile, tete), [])
+
+
+class TestAliasImposeParResolutions(Depots):
+    """Yarn 1.22.22 met deux noms dans un en-tête quand `resolutions` remplace un paquet : l'alias y est la
+    valeur exacte du réglage, lu dans le package.json du dossier de yarn.lock."""
+
+    def lus(self, resolutions, entete='sain@^1.0.0, "sain@npm:malin@^1.0.0"', ou="", **plus):
+        manifeste = {"dependencies": {"sain": "^1.0.0"}, **({"resolutions": resolutions} if resolutions is not None else {})}
+        return self.constats({f"{ou}package.json": json.dumps(manifeste), **plus,
+                              "yarn.lock": f'{entete}:\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/malin/-/malin-1.0.0.tgz#a"\n'})
+
+    def test_declare(self):
+        for resolutions in ({"sain": "npm:malin@^1.0.0"}, {"**/sain": "npm:malin@^1.0.0"}, {"parent/sain": "npm:malin@^1.0.0"}, {"parent/**/sain": "npm:malin@^1.0.0"}, {"@o/parent/sain": "npm:malin@^1.0.0"}, {"x": 1, "sain": "npm:malin@^1.0.0"}):
+            with self.subTest(resolutions=resolutions):
+                self.assertEqual(self.lus(resolutions), [])
+        self.assertEqual(self.lus({"sain": "npm:malin@^1.0.0"}, 'sain@^1.0.0, "sain@npm:malin@1", "sain@npm:malin@^1.0.0"'), [])
+
+    def test_portee(self):
+        projet = {"package.json": '{"dependencies": {"@o/sain": "^1.0.0"}, "resolutions": {"%s": "npm:malin@^1.0.0"}}',
+                  "yarn.lock": '"@o/sain@^1.0.0", "@o/sain@npm:malin@^1.0.0":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/malin/-/malin-1.0.0.tgz#a"\n'}
+        for cle, attendu in (("@o/sain", []), ("a/**/@o/sain", []), ("sain", ["lockfile-trompeur"]), ("@p/sain", ["lockfile-trompeur"])):
+            with self.subTest(cle=cle):
+                self.assertEqual(self.regles({**projet, "package.json": projet["package.json"] % cle}), attendu)
+
+    def test_non_declare(self):
+        for resolutions in (None, {}, [], "x", {"autre": "npm:malin@^1.0.0"}, {"sain": "npm:autre@^1.0.0"}, {"sain": "^1.0.0"}, {"sain/x": "npm:malin@^1.0.0"}, {"xsain": "npm:malin@^1.0.0"}):
+            with self.subTest(resolutions=resolutions):
+                (regle, description), = self.lus(resolutions)
+                self.assertEqual(regle, "lockfile-trompeur")
+                self.assertIn("sain (remplacé par malin sans que « resolutions » de package.json le demande)", description)
+        self.assertIn("lockfile-trompeur", [r for r, _ in self.lus({"sain": "npm:malin@^1.0.0"}, ou="m/")])
+
+    def test_alias_ordinaire(self):
+        """Un alias demandé par package.json a son propre en-tête, sans l'autre nom : rien à exiger."""
+        self.assertEqual(self.regles({"package.json": '{"dependencies": {"sain": "npm:malin@^1.0.0", "malin": "^1.0.0"}}', "yarn.lock":
+                                      'malin@^1.0.0, "sain@npm:malin@^1.0.0":\n  version "1.0.0"\n  resolved "https://registry.yarnpkg.com/malin/-/malin-1.0.0.tgz#a"\n'}), [])
+
+
 class TestContournements(unittest.TestCase):
     """Ce qu'un auteur pourrait écrire pour faire passer une source hors des registres admis
     sans constat, ou pour cacher des dépendances aux règles."""

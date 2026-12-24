@@ -30,6 +30,7 @@ from dependances_modele import (
     Paquet,
     Registre,
     Verrou,
+    adresse_lue,
     citer,
     dossier_de,
     hote_url,
@@ -206,10 +207,10 @@ def _source_fichiers(index, urls):
     for url in urls:
         h = hote_url(url)
         if h and h not in admis:
-            return masquer_identifiants_url(url)
+            return masquer_identifiants_url(adresse_lue(url))
     if index:
-        return masquer_identifiants_url(index)
-    return masquer_identifiants_url(urls[0]) if urls else None
+        return masquer_identifiants_url(adresse_lue(index))
+    return masquer_identifiants_url(adresse_lue(urls[0])) if urls else None
 
 
 def _nom_depuis_url(valeur):
@@ -648,10 +649,11 @@ def _paquets_du_lockfile(lignes, table, entrees):
 
 def _segment(adresse):
     """Nom du fichier que donne une adresse ou un chemin."""
-    if not _SCHEMA.match(adresse):
+    lue = adresse_lue(adresse)
+    if not _SCHEMA.match(lue):
         return posixpath.basename(adresse.replace("\\", "/"))
     try:
-        return unquote(posixpath.basename(urlsplit(adresse.strip().replace("\\", "/")).path))
+        return unquote(posixpath.basename(urlsplit(lue.replace("\\", "/")).path))
     except ValueError:
         return ""
 

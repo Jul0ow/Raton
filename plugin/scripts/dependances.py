@@ -36,6 +36,7 @@ from dependances_modele import (
     Ligne,
     Manifeste,
     Verrou,
+    adresse_lue,
     dossier_de,
     hors_du_depot,
     hote_url,
@@ -323,7 +324,7 @@ def _verrous_couvrants(inv: Inventaire, manifeste: Manifeste) -> list[Verrou]:
     dossier = dossier_de(manifeste.fichier)
     resultat = []
     for verrou in inv.verrous:
-        if verrou.ecosysteme != manifeste.ecosysteme:
+        if verrou.ecosysteme != manifeste.ecosysteme or verrou.d_une_branche:
             continue
         dv = dossier_de(verrou.fichier)
         espace = any(m.ecosysteme == verrou.ecosysteme and dossier_de(m.fichier) == dv and m.espace_de_travail
@@ -419,7 +420,7 @@ def _desynchronise(inv: Inventaire):
 
 def _genre_source(source: str, raccourci_github: bool) -> str:
     """vcs, url, chemin ou autre."""
-    s = source.strip()
+    s = adresse_lue(source)
     if _VCS.match(s) or (raccourci_github and _RACCOURCI_GITHUB.match(s)):
         return "vcs"
     if re.match(r"(?i)^https?://", s):
@@ -467,13 +468,21 @@ def _gestionnaire(fichier):
 def _lockfile_trompeur(inv: Inventaire, admis):
     """Un constat par lockfile dont une entrée fait installer autre chose que ce qu'elle annonce : les
     outils, et l'humain, lisent l'annonce."""
-    resultat = []
+    resultat, demandes = [], {}
+    for m in inv.manifestes:
+        for nom, demande in [*((d.paquet, d.source) for d in m.declarations if d.source), *m.resolutions]:
+            demandes.setdefault((m.ecosysteme, nom), set()).update(dependances_npm.origines(demande))
     for v in inv.verrous:
         ecarts = []
+        resolutions = set().union(*(m.resolutions for m in inv.manifestes if dossier_de(m.fichier) == dossier_de(v.fichier)))
         for p in v.paquets:
             ecart = p.ecart
+            for nom, alias in p.remplaces:
+                if ecart is None and not any((nom, a) in resolutions for a in alias):
+                    ecart = f"remplacé par {p.installes[0][0][:80]} sans que « resolutions » de package.json le demande"
             # Ailleurs que sur un registre admis, l'adresse est déjà un constat.
-            if ecart is None and p.adresse_opaque and _genre_source(p.source or "", False) == "url" and hote_url(p.source) in admis:
+            if ecart is None and p.adresse_opaque and _genre_source(p.source or "", False) == "url" and hote_url(p.source) in admis \
+                    and not dependances_npm.origines(p.source) & demandes.get((v.ecosysteme, p.paquet), set()):
                 ecart = "adresse de registre qui ne nomme pas le paquet annoncé"
             if ecart is not None:
                 ecarts.append((p, ecart))

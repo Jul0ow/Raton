@@ -8,8 +8,8 @@ npm (`package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`), pnpm
 (`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.pnpmfile.cjs`) et Yarn (`yarn.lock` v1 et
 Berry, `.yarnrc`, `.yarnrc.yml`).
 
-Les fichiers YAML sont lus avec `yaml.safe_load`, qui ne construit aucun objet Python
-arbitraire.
+Les fichiers YAML sont lus avec le chargeur sûr de PyYAML, qui ne construit aucun objet Python
+arbitraire, réglé pour lire comme js-yaml, la bibliothèque de pnpm et de Yarn.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from dependances_modele import (
     Paquet,
     Registre,
     Verrou,
+    adresse_lue,
     citer,
     dossier_de,
     hote_url,
@@ -75,7 +76,7 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
     elif nom in ("package-lock.json", "npm-shrinkwrap.json"):
         _package_lock(fichier, lignes, _json(texte), ajout)
     elif _PNPM_LOCK.fullmatch(nom):
-        _pnpm_lock(fichier, lignes, [_table(doc, nom) for doc in _yaml(texte, tous=True)], ajout)
+        _pnpm_lock(fichier, lignes, [_table(doc, nom) for doc in _yaml(texte, _ChargeurPnpm)], ajout)
     elif nom == "yarn.lock":
         _yarn_lock(fichier, texte, lignes, ajout)
     elif nom == ".npmrc":
@@ -83,13 +84,16 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
     elif nom == ".yarnrc":
         _yarnrc(fichier, lignes, ajout)
     elif nom == ".yarnrc.yml":
-        _yarnrc_yml(fichier, lignes, _table(_yaml(texte), nom), ajout)
+        _yarnrc_yml(fichier, lignes, _table(_yaml_seul(texte), nom), ajout)
     elif nom == ".pnpmfile.cjs":
         premiere = premiere_ligne_citable(lignes)
         if premiere is not None:
             ajout.scripts.append(citer(fichier, lignes, premiere))
     elif nom == "pnpm-workspace.yaml":
-        paquets = _table(_yaml(texte), nom).get("packages")
+        doc = _table(_yaml_seul(texte), nom)
+        paquets = doc.get("packages")
+        if paquets is None and "<<" in doc:
+            raise ErreurLecture("« packages » vient peut-être d'une fusion YAML « << » : non suivie")
         if paquets is not None and not isinstance(paquets, list):
             raise ErreurLecture("packages : liste attendue")
         ajout.espace = bool(paquets)
@@ -108,6 +112,7 @@ class _Ajout:
         self.nom: str | None = None
         self.scripts: list[Ligne] = []
         self.espace = False
+        self.resolutions: set[tuple[str, str]] = set()
         self.verrous: list[Verrou] = []
         self.registres: list[Registre] = []
 
@@ -123,6 +128,7 @@ class _Ajout:
         manifeste.declarations += self.declarations or []
         manifeste.nom = manifeste.nom or self.nom
         manifeste.scripts += self.scripts
+        manifeste.resolutions |= self.resolutions
         manifeste.espace_de_travail = manifeste.espace_de_travail or self.espace
 
 
@@ -138,14 +144,79 @@ def _json(texte):
         raise ErreurLecture("JSON trop imbriqué") from None
 
 
-def _yaml(texte, tous=False):
-    """Le document du fichier, ou avec `tous` la liste de ses documents."""
+def _refuser_yaml(quoi, marque):
+    raise yaml.constructor.ConstructorError(None, None, quoi, marque)
+
+
+class _Chargeur(yaml.SafeLoader):
+    """YAML lu comme par js-yaml, ou refusé. Les scalaires restent des textes, sauf les nuls et les
+    booléens : YAML 1.1 ferait un booléen de `on` et une date de `2024-01-01`. `<<` est une clé ordinaire,
+    comme pour Yarn 2 et suivants ; ne jamais fusionner évite aussi qu'un petit fichier devienne énorme."""
+
+    ancres = True  # permises dans un réglage écrit à la main
+    yaml_implicit_resolvers: dict = {}
+
+    def scan_anchor(self, TokenClass):
+        jeton = super().scan_anchor(TokenClass)
+        if self.peek() not in "\0 \t\r\n,[]{}":  # js-yaml continue l'ancre, PyYAML commence une clé
+            _refuser_yaml("ancre que les outils ne lisent pas tous de la même façon", jeton.start_mark)
+        return jeton
+
+    def compose_node(self, parent, index):
+        evenement = self.peek_event()
+        if getattr(evenement, "tag", None) is not None:
+            _refuser_yaml("étiquette de type « ! », qu'aucun outil n'écrit", evenement.start_mark)
+        if not self.ancres and evenement.anchor is not None:
+            _refuser_yaml("ancre ou alias, qu'aucun outil n'écrit dans un lockfile", evenement.start_mark)
+        return super().compose_node(parent, index)
+
+    def flatten_mapping(self, node):
+        for cle, _ in node.value:
+            if isinstance(cle, yaml.ScalarNode):
+                cle.tag = "tag:yaml.org,2002:str"
+
+
+class _ChargeurVerrou(_Chargeur):
+    ancres = False
+
+
+class _ChargeurPnpm(_ChargeurVerrou):
+    """pnpm-lock.yaml : pnpm suivrait une fusion, refuse une clé répétée, et lit autrement une clé qui n'est
+    pas un texte. Il n'écrit rien de tout cela."""
+
+    def flatten_mapping(self, node):
+        vues = set()
+        for cle, _ in node.value:
+            if cle.tag != "tag:yaml.org,2002:str" or cle.value == "<<" or cle.value in vues:
+                _refuser_yaml("clé répétée, fusion « << » ou clé qui n'est pas un texte, que pnpm n'écrit pas", cle.start_mark)
+            vues.add(cle.value)
+
+
+_Chargeur.add_implicit_resolver("tag:yaml.org,2002:null", re.compile(r"(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""])
+_Chargeur.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+
+# PyYAML y voit une fin de ligne, js-yaml non : l'un lirait une clé là où l'autre lit un commentaire.
+_FIN_DE_LIGNE_YAML = re.compile("[\x85\u2028\u2029]")
+
+
+def _yaml(texte, chargeur=_Chargeur):
+    """Les documents d'un fichier YAML."""
+    if m := _FIN_DE_LIGNE_YAML.search(texte):
+        raise ErreurLecture(f"caractère U+{ord(m.group()):04X}, que les outils ne lisent pas tous de la même façon")
     try:
-        return list(yaml.safe_load_all(texte)) if tous else yaml.safe_load(texte)
+        return list(yaml.load_all(texte, chargeur)) or [None]
     except yaml.YAMLError as e:
         raise ErreurLecture(f"YAML invalide : {str(e).splitlines()[0] if str(e) else 'erreur'}") from None
     except RecursionError:
         raise ErreurLecture("YAML trop imbriqué") from None
+
+
+def _yaml_seul(texte, chargeur=_Chargeur):
+    """Le document d'un fichier YAML qui n'en a qu'un."""
+    documents = _yaml(texte, chargeur)
+    if len(documents) > 1:
+        raise ErreurLecture("YAML invalide : plusieurs documents")
+    return documents[0]
 
 
 def _table(valeur, quoi):
@@ -263,6 +334,11 @@ def _package_json(fichier, lignes, doc, ajout):
     ajout.declarations = declarations
     ajout.nom = doc["name"] if isinstance(doc.get("name"), str) and doc["name"].strip() else None
     ajout.espace = bool(doc.get("workspaces"))
+    resolutions = doc.get("resolutions")  # Yarn ignore, sans refuser le fichier, un réglage mal écrit
+    for cle, valeur in resolutions.items() if isinstance(resolutions, dict) else ():
+        m = re.search(r"(?:^|/)((?:@[^/]+/)?[^/]+)$", cle)  # « parent/**/paquet » : le dernier nom est remplacé
+        if m and isinstance(valeur, str):
+            ajout.resolutions.add((m.group(1), masquer_identifiants_url(valeur.strip())))
 
 
 # --- Ce qu'un lockfile installe -------------------------------------------------------
@@ -272,6 +348,8 @@ _ARCHIVE = re.compile(r"(?i)\.(?:tgz|tar|tar\.gz)$")
 _DOSSIER = re.compile(r"(?i)^(?:file:|link:|portal:|workspace:|\.{1,2}/|/|~/)")
 # …/<paquet>/-/<paquet>-<version>.tgz ; Artifactory répète la portée dans le nom du fichier.
 _ADRESSE_REGISTRE = re.compile(r"(?:^|/)((?:@[^/]+/)?([^/]+))/-/(?:@[^/]+/)?([^/]+)\.tgz$")
+# GitHub Packages : /download/@portée/<paquet>/<version>/<somme>.
+_ADRESSE_GITHUB = re.compile(r"/download/(@[^/]+/[^/]+)/([^/]+)/[0-9a-f]{40,}")
 # Un autre nom ne désigne aucun paquet, mais peut en cacher un : Yarn installe malin pour « malin?x ».
 NOM_REGISTRE = re.compile(r"(?=.{1,214}$)(?:@(?!\.)[\w.~!'()*-]+/)?(?!\.)[\w.~!'()*-]+", re.A)
 
@@ -283,10 +361,52 @@ def paquet_de_l_adresse(url):
         chemin = posixpath.normpath(unquote(urlsplit(re.sub(r"(?i)^(https?:)/*", r"\1//", url.replace("\\", "/"))).path))
     except ValueError:
         return None
+    if m := _ADRESSE_GITHUB.fullmatch(chemin):
+        return m.group(1), m.group(2)
     m = _ADRESSE_REGISTRE.search(chemin)
     if m is None or not m.group(3).startswith(m.group(2) + "-"):
         return None
     return m.group(1), m.group(3)[len(m.group(2)) + 1:]
+
+
+_FORGES = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
+_RACCOURCI = re.compile(r"(?i)(?:(github|gitlab|bitbucket):)?([\w.-]+/[\w.-]+)", re.A)
+_ADRESSE_GIT = re.compile(r"(?i)(?:(?:git\+)?(?:https?|ssh|git)://(?:[^/@]*@)?([^/:]+)(?::\d+)?/|(?:[\w.*-]+@)?([\w.-]+\.[\w-]+)[:/])(.+)", re.A)
+
+
+def _depot_git(spec):
+    """Dépôt git qu'une dépendance ou une adresse désigne (`github.com/o/r`), de quelque façon qu'elle soit
+    écrite ; None si elle n'en désigne pas."""
+    spec = re.split(r"[?#]", spec, maxsplit=1)[0]
+    if _DOSSIER.match(spec):
+        return None
+    if m := _RACCOURCI.fullmatch(spec):
+        hote, chemin = _FORGES[(m.group(1) or "github").lower()], m.group(2)
+    elif m := _ADRESSE_GIT.fullmatch(spec):
+        hote, chemin = (m.group(1) or m.group(2)).lower(), m.group(3)
+    else:
+        return None
+    hote = {"codeload.github.com": "github.com", "www.github.com": "github.com"}.get(hote, hote)
+    morceaux = posixpath.normpath("/" + unquote(chemin).replace("\\", "/")).lstrip("/").split("/")
+    if hote in _FORGES.values():
+        morceaux = morceaux[3:5] if morceaux[:3] == ["api", "v4", "projects"] else morceaux[:2]  # API de GitLab
+    elif not morceaux[-1].endswith(".git"):
+        return None
+    if len(morceaux) < 2:
+        return None
+    return f"{hote}/{'/'.join(morceaux).removesuffix('.git')}".lower()
+
+
+def _depot_annonce(adresse, plages):
+    """Chaque plage désigne-t-elle le dépôt git de cette adresse ? L'entrée dit alors ce qu'elle installe,
+    même si l'adresse ne nomme pas de paquet."""
+    depot = _depot_git(adresse)
+    return depot is not None and bool(plages) and all(_depot_git(_sans_patch(p)) == depot for p in plages)
+
+
+def origines(demande):
+    """Ce qu'une contrainte ou une adresse désigne : l'adresse sans son fragment, et le dépôt git."""
+    return {adresse_lue(demande).partition("#")[0], _depot_git(demande)} - {None}
 
 
 def _nom_et_version(spec):
@@ -404,11 +524,17 @@ def _package_lock(fichier, lignes, doc, ajout):
 def _pnpm_lock(fichier, lignes, docs, ajout):
     """pnpm 11 écrit deux documents : les outils qu'il installe pour lui-même, puis le projet."""
     dossier, index = dossier_de(fichier), _index_cles_yaml(lignes)
+    valeurs = {}  # ligne de la première occurrence de chaque valeur écrite telle quelle
+    for i, ligne in enumerate(lignes):
+        valeurs.setdefault(ligne.partition(": ")[2].strip().strip("'\""), i + 1)
+    d_une_branche = posixpath.basename(fichier) != "pnpm-lock.yaml"
     paquets, recopie = [], {}
     for doc in docs:
         majeure = re.match(r"\d+", _texte(doc.get("lockfileVersion")))
-        if majeure and int(majeure.group()[:9]) > 9:
-            raise ErreurLecture(f"lockfileVersion {majeure.group()[:9]} : format inconnu")
+        format_ = int(majeure.group()[:9]) if majeure else 9
+        if format_ > 9:
+            raise ErreurLecture(f"lockfileVersion {format_} : format inconnu")
+        catalogues = _table(doc.get("catalogs"), "catalogs")
         importeurs = _table(doc.get("importers"), "importers")
         if not importeurs and any(k in doc for k in SECTIONS + ("specifiers",)):
             importeurs = {".": doc}  # projet seul, sans espace de travail
@@ -420,13 +546,68 @@ def _pnpm_lock(fichier, lignes, docs, ajout):
                 contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(spec))
             for section in SECTIONS:
                 for nom, valeur in _table(importeur.get(section), section).items():
+                    spec, version = specifiers.get(nom), valeur
                     if isinstance(valeur, dict):  # lockfileVersion 6 et 9 : {specifier, version}
-                        contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(
-                            _spec_recopiee(valeur.get("specifier")))
+                        spec, version = valeur.get("specifier"), valeur.get("version")
+                        contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(spec))
+                    version = _texte(version)
+                    if renvoi := _renvoi_pnpm(str(nom), _texte(spec), version, format_, catalogues):
+                        numero = valeurs.get(version) or index.get(str(nom), 1)
+                        paquets.append(_paquet_verrou(str(nom), "", citer(fichier, lignes, numero), None, *renvoi))
         for cle, entree, remarque in _entrees_pnpm(doc):
             paquets.append(_paquet_pnpm(masquer_identifiants_url(cle), entree, remarque,
                                         citer(fichier, lignes, index.get(cle, 1))))
-    ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie))
+    ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie, d_une_branche))
+
+
+def _renvoi_pnpm(nom, spec, version, format_, catalogues):
+    """(paquets installés, écarts) d'une dépendance de `importers` qui renvoie à autre chose que ce que sa
+    contrainte demande ; None sinon. Vérifié avec pnpm 10.28.0 : il installe ce que dit `version`, et ne
+    compare que la contrainte à package.json."""
+    cle = version.split("(", 1)[0]  # sans les paires
+    if not cle or cle.startswith("link:") or (cle.startswith("file:") and not _ARCHIVE.search(cle)):
+        return None  # un dossier : membre de l'espace de travail
+    if format_ < 9:
+        if "/" not in cle:
+            return None  # une version, éventuellement suivie de ses paires
+    elif not re.match(r"@|[^:@]+@", cle):  # rien d'autre qu'une version ou une adresse
+        cle = f"{nom}@{cle}"
+    demande = spec
+    if spec.startswith("catalog:"):
+        entree = _table(catalogues.get(spec[8:] or "default"), "catalogs").get(nom)
+        demande = _texte(entree.get("specifier")) if isinstance(entree, dict) else ""
+    _, autre, exacte = _cle_pnpm(cle)
+    if fixee := _version_fixee(exacte):
+        if autre == _nom_demande(nom, demande):
+            return None
+        cible, installes = f"{autre[:80]} {fixee[:60]}", [(autre, fixee)]
+    else:
+        adresse, depot = _adresse_de_cle(cle), _depot_git(demande)
+        meme_genre = adresse.startswith("file:") == (_DOSSIER.match(demande) is not None)
+        if _source(demande) and meme_genre and depot in (None, _depot_git(adresse)):
+            return None
+        cible, installes = version[:140], []
+    return installes, [f"demandé en « {masquer_identifiants_url(spec)[:60]} », pnpm installe {masquer_identifiants_url(cible)}"]
+
+
+def _nom_demande(nom, spec):
+    """Paquet du registre qu'une contrainte demande pour la dépendance `nom` ; None si ce n'est pas un registre."""
+    if _HTTP.match(spec):
+        return (paquet_de_l_adresse(spec) or (None,))[0]
+    if _source(spec):
+        return None
+    prefixe, _, reste = spec.partition(":")  # `npm:autre@^1.0.0`, ou le nom d'un registre de pnpm 11
+    if prefixe == "npm" or "@" in reste[1:]:
+        nom = _nom_et_version(reste)[0]
+    return "@jsr/" + nom.lstrip("@").replace("/", "__") if prefixe == "jsr" else nom
+
+
+def _adresse_de_cle(cle):
+    """Adresse d'un paquet qui n'a qu'elle pour clé : `nom@https://…`, ou sans schéma aux formats 5 et 6."""
+    arobase = cle.find("@", 1)
+    if _SCHEMA.match(cle[arobase + 1:]):
+        return cle[arobase + 1:]
+    return cle if _SCHEMA.match(cle) else "https://" + cle.lstrip("@/")
 
 
 def _entrees_pnpm(doc):
@@ -444,6 +625,9 @@ def _entrees_pnpm(doc):
     return list(entrees.values())
 
 
+TYPES_PNPM = ("directory", "git", "binary", "variations")
+
+
 def _paquet_pnpm(cle, entree, remarque, ligne):
     """Paquet d'une entrée de pnpm-lock.yaml. Vérifié avec pnpm 10.28.0 : le type de la résolution
     décide, puis son adresse ; sans elles, le nom de la clé et la version de l'entrée. Les versions
@@ -457,7 +641,9 @@ def _paquet_pnpm(cle, entree, remarque, ligne):
     ecarts = [f"deux noms annoncés : {noms[0][:80]} et {noms[1][:80]}" if len(noms) > 1 else None,
               f"deux versions annoncées : {fixees[0][:60]} et {fixees[1][:60]}" if len(fixees) > 1 else None]
     resolution = _table(entree.get("resolution"), f"packages.{cle[:80]}.resolution")
-    genre, tarball = resolution.get("type"), _texte(resolution.get("tarball")).strip()
+    genre, tarball = resolution.get("type"), adresse_lue(_texte(resolution.get("tarball")))
+    if genre is not None and genre not in TYPES_PNPM:  # `remoteTarball` : pnpm suit l'adresse, sans l'écrire ainsi
+        ecarts.append(f"type « {str(genre)[:40]} », que pnpm n'écrit pas")
     source, local, opaque, installes = None, False, False, annonces
     if genre == "directory" or (not resolution and cle.partition("@")[2].startswith("file:") and not _ARCHIVE.search(cle)):
         source, local, installes = _texte(resolution.get("directory")) or cle.partition("@")[2], True, []
@@ -466,15 +652,30 @@ def _paquet_pnpm(cle, entree, remarque, ligne):
         source = "git+" + _texte(resolution.get("repo"))
         if isinstance(resolution.get("commit"), str):
             source += "#" + resolution["commit"]
-    elif genre:  # `binary` et `variations` : Node.js et autres exécutables, un fichier par système
-        urls = _urls_pnpm(resolution)
+    elif genre in ("binary", "variations"):  # Node.js, Deno et Bun, un fichier par système
+        fichiers = _fichiers_pnpm(resolution)
+        urls = [adresse_lue(u) for _, u in fichiers if u]
         source = next((u for u in urls if hote_url(u) != "nodejs.org"), urls[0] if urls else None)
+        reels = [r for r in map(paquet_de_l_adresse, urls) if r is not None]
+        installes = [*reels, *annonces]
+        hotes = sorted({hote_url(u) or "?" for u in urls} - {"nodejs.org"})
+        if not re.match(r"(?:node|deno|bun)@runtime:", cle):
+            ecarts.append(f"type « {genre} », que pnpm n'écrit que pour Node.js, Deno et Bun")
+        elif reels:
+            ecarts.append(f"annonce {noms[0]} {version[:60]}, pnpm installe {reels[0][0][:80]} {reels[0][1][:60]}")
+        elif any(g != "binary" or not u for g, u in fichiers):
+            ecarts.append("fichier qui n'est pas un « binary » muni d'une adresse, que pnpm n'écrit pas")
+        elif len(hotes) > 1:
+            ecarts.append(f"fichiers pris sur plusieurs hôtes : {hotes[0][:80]} et {hotes[1][:80]}")
+        else:
+            opaque = not all(re.search(rf"/{nom_cle}-[^/]*$", re.split(r"[?#]", u, maxsplit=1)[0]) for u in urls)
     elif tarball:
         # pnpm complète l'adresse par celle du registre : « //hôte/… » en change, « a/-/a-1.0.0.tgz » non.
         adresse = masquer_identifiants_url(re.sub(r"^[\\/]{2,}", "https://", tarball))
         reel = paquet_de_l_adresse(adresse)
         if _SCHEMA.match(adresse):
-            source, opaque = adresse, reel is None and _HTTP.match(adresse) is not None
+            source = adresse
+            opaque = reel is None and _HTTP.match(adresse) is not None and not _depot_annonce(adresse, [_adresse_de_cle(cle)])
         elif reel is None:
             ecarts.append(f"« {adresse[:60]} » au lieu d'une adresse : rien ne dit ce que pnpm installe")
         if reel is not None:
@@ -485,18 +686,22 @@ def _paquet_pnpm(cle, entree, remarque, ligne):
         source = f"https://{hote}/" if hote else None
         if not fixees and not _SOURCE.match(version_cle):
             ecarts.append(_non_fixee(f"version « {version[:60]} »"))
-    if not genre and (ignore := next((c for c in ("commit", "repo") if c in resolution), None)):
+    if genre not in ("git", "directory") and (ignore := next((c for c in ("commit", "repo") if c in resolution), None)):
         ecarts.append(f"champ « {ignore} » que pnpm ignore et que d'autres outils lisent")
     return _paquet_verrou(noms[0], version, ligne, source and masquer_identifiants_url(source), installes, [*ecarts, remarque],
                           entree.get("requiresBuild") is True, local=local, adresse_opaque=opaque)
 
 
-def _urls_pnpm(resolution):
-    """Adresses des fichiers d'une résolution `binary` ou `variations`."""
-    variantes = resolution.get("variants")
-    resolutions = [resolution, *(v.get("resolution") for v in (variantes if isinstance(variantes, list) else [])
-                                 if isinstance(v, dict))]
-    return [r["url"] for r in resolutions if isinstance(r, dict) and isinstance(r.get("url"), str)]
+def _fichiers_pnpm(resolution):
+    """(type, adresse) de chaque fichier d'une résolution `binary` ou `variations` ; `tarball` compte pour
+    une adresse : pnpm le suit dans une variante qui n'est pas un `binary`."""
+    if resolution["type"] == "variations":
+        variantes = resolution.get("variants")
+        resolutions = [v.get("resolution") if isinstance(v, dict) else v for v in variantes] if isinstance(variantes, list) else [None]
+    else:
+        resolutions = [resolution]
+    resolutions = [r if isinstance(r, dict) else {} for r in resolutions]
+    return [(r.get("type"), _texte(r.get("url")) or _texte(r.get("tarball"))) for r in resolutions]
 
 
 def _cle_pnpm(cle):
@@ -506,7 +711,8 @@ def _cle_pnpm(cle):
     premier, barre, reste = cle.partition("/")
     hote = premier if barre and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+(?::\d+)?|localhost(?::\d+)?", premier) else None
     nom, version = _nom_version_pnpm(f"/{reste}" if hote else cle)
-    if hote and not _version_fixee(version) or not version or cle.startswith("file:"):
+    adresse = cle.startswith("file:") or re.match(r"@[^/@]+/[^/@]+/", cle)  # formats 5 et 6 : « @hôte/chemin »
+    if hote and not _version_fixee(version) or not version or adresse:
         return None, None, ""
     return hote, nom, re.sub(r"^[\w-]+:(?=\d)", "", version)
 
@@ -541,9 +747,9 @@ def _yarn_lock(fichier, texte, lignes, ajout):
         _yarn_v1(fichier, texte, lignes, entrees, ajout)
         return
     try:
-        doc = _table(_yaml(texte), "yarn.lock")
+        doc = _table(_yaml_seul(texte, _ChargeurVerrou), "yarn.lock")
     except ErreurLecture as e:
-        raise erreur or e from None
+        raise e if erreur is None or "__metadata" in texte else erreur from None
     if "__metadata" not in doc:
         raise erreur or ErreurLecture("format inconnu")
     _yarn_berry(fichier, lignes, doc, ajout)
@@ -559,6 +765,15 @@ def _descripteur(descripteur):
 
 
 ALIAS_MAX = 20  # aucun outil n'en imbrique autant : au-delà, le fichier cherche à ralentir la lecture
+
+
+def _sans_patch(plage):
+    """Plage du paquet qu'un `patch:` de Yarn 2 et suivants corrige, ou la plage elle-même."""
+    for _ in range(ALIAS_MAX):
+        if not plage.startswith("patch:"):
+            return plage
+        plage = _descripteur(unquote(plage[6:].partition("#")[0]))[1]
+    raise ErreurLecture("trop d'alias imbriqués")
 
 
 def _nom_reel(nom, plage, v1):
@@ -690,6 +905,7 @@ def _yarn_v1(fichier, texte, lignes, entrees, ajout):
 def _paquet_yarn_v1(descripteurs, champs, ligne, remarque):
     """Paquet d'une entrée de Yarn 1. Vérifié avec Yarn 1.22.22 : `resolved` décide, sans contrôle du nom
     ni de la version ; sans lui, chaque nom de l'en-tête vient du registre, sauf ceux d'un dossier."""
+    remplaces = {}
     version, resolu = (masquer_identifiants_url(champs.get(c, "")) for c in ("version", "resolved"))
     fixee, source, opaque = _version_fixee(version), resolu or None, False
     noms = list(dict.fromkeys(_nom_reel(n, p, v1=True) for n, p in descripteurs))
@@ -706,20 +922,26 @@ def _paquet_yarn_v1(descripteurs, champs, ligne, remarque):
         if venus and not fixee:
             ecarts.insert(0, _non_fixee(f"version « {version[:60]} »"))
     elif _HTTP.match(resolu) and reel:
-        # `resolutions` peut remplacer un paquet par un alias : son nom d'origine reste dans l'en-tête.
-        alias = {n for n, p in descripteurs if n != reel[0] == _nom_reel(n, p, v1=True)}
-        noms = list(dict.fromkeys(reel[0] if n in alias else _nom_reel(n, p, v1=True) for n, p in descripteurs))
+        # `resolutions` peut remplacer un paquet par un alias : son nom d'origine reste dans l'en-tête, avec
+        # la valeur exacte du réglage. La règle vérifie que package.json le demande.
+        for n, p in descripteurs:
+            if n != reel[0] == _nom_reel(n, p, v1=True):
+                remplaces.setdefault(n, []).append(p)
+        originaux = {n for n, p in descripteurs if _nom_reel(n, p, v1=True) != reel[0]}
+        noms = list(dict.fromkeys(reel[0] if n in remplaces else _nom_reel(n, p, v1=True) for n, p in descripteurs))
+        remplaces = {n: alias for n, alias in remplaces.items() if n in originaux}
         annonces, ecart = _comparer("Yarn", noms, version, reel)
         ecarts.insert(0, ecart)
     elif _HTTP.match(resolu):
-        opaque = True
+        opaque = not _depot_annonce(resolu, [p for _, p in descripteurs])
     elif reel and not _SCHEMA.match(resolu):  # complétée par l'adresse du registre
         source, annonces = None, [reel, *annonces]
         ecarts.insert(0, f"« {resolu[:60]} » au lieu d'une adresse : Yarn installe {reel[0][:80]} {reel[1][:60]}")
     elif not _SOURCE.match(resolu) and not any(_source(p) for _, p in descripteurs) \
             and resolu.partition("#")[0] not in {f"{n.replace('/', '-')}-{fixee}.tgz" for n in noms}:  # miroir hors ligne
         ecarts.insert(0, f"« {resolu[:60]} » au lieu d'une adresse : rien ne dit ce que Yarn installe")
-    return _paquet_verrou(descripteurs[0][0], version, ligne, source, annonces, ecarts, adresse_opaque=opaque)
+    return _paquet_verrou(descripteurs[0][0], version, ligne, source, annonces, ecarts, adresse_opaque=opaque,
+                          remplaces=tuple((n, tuple(alias)) for n, alias in remplaces.items()))
 
 
 def _yarn_berry(fichier, lignes, doc, ajout):
@@ -771,7 +993,7 @@ def _paquet_yarn_berry(descripteurs, entree, ligne):
         annonces, source = [], None if reference.startswith("workspace:") else reference
     else:
         source = reference
-        opaque = reel is None and _HTTP.match(reference) is not None and not re.search(r"(?i)\.git(?:#|$)|[#&]commit=", reference)
+        opaque = reel is None and _HTTP.match(reference) is not None and not _depot_annonce(reference, [p for _, p in descripteurs])
         reel = reel or (nom, fixee)
     if annonces and reel and reel[1]:
         annonces, ecart = _comparer("Yarn", noms, version, reel)

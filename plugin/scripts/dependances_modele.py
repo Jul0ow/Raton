@@ -65,6 +65,7 @@ class Manifeste:
     scripts: list[Ligne]  # code de l'application exécuté à l'installation
     espace_de_travail: bool  # déclare des membres (workspaces, [tool.uv.workspace])
     nom: str | None = None  # nom du paquet que le manifeste décrit (`name` de package.json)
+    resolutions: set[tuple[str, str]] = field(default_factory=set)  # (paquet, valeur) de `resolutions` de package.json
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,8 @@ class Paquet:
     installes: tuple[tuple[str, str], ...] = ()
     ecart: str | None = None  # en quoi l'entrée annonce autre chose que ce qui est installé
     adresse_opaque: bool = False  # l'adresse du paquet ne le nomme pas : elle peut en cacher un autre
+    # Yarn 1 : (nom remplacé, alias possibles) ; `resolutions` de package.json doit déclarer l'un d'eux
+    remplaces: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -94,6 +97,7 @@ class Verrou:
     # chemin du manifeste couvert, ou "*" pour tout manifeste couvert → nom normalisé →
     # contraintes recopiées ; {} si le format n'en recopie pas
     recopie: dict[str, dict[str, set[str]]]
+    d_une_branche: bool = False  # le gestionnaire ne le lit que sur une branche git : il ne couvre aucun manifeste
 
 
 @dataclass(frozen=True)
@@ -191,12 +195,26 @@ def premiere_ligne_citable(lignes: list[str]) -> int | None:
     return next((i + 1 for i, ligne in enumerate(lignes) if ligne.strip()), None)
 
 
+_BORDS_ADRESSE = "".join(map(chr, range(0x21)))
+
+
+def adresse_lue(texte: str) -> str:
+    """Une adresse telle que la lisent npm, pnpm et uv (WHATWG) : sans tabulation ni fin de ligne, et sans
+    espace ni caractère de contrôle aux bords. Écrits exprès, ils la rendraient méconnaissable. Poetry
+    ôte aussi les autres espaces d'Unicode."""
+    return re.sub(r"[\t\r\n]", "", texte).strip(_BORDS_ADRESSE).strip()
+
+
+# Après `https:`, le nombre de barres ne compte pas.
+_HOTE = re.compile(r"(?i)^(?:(?:https?|ftp|wss?):/*|[a-z][a-z0-9+.-]*://)(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)")
+
+
 def hote_url(url: str) -> str | None:
     """Nom d'hôte d'une URL (`scheme://…`), en minuscules ; None pour un chemin ou une URL
     sans hôte. Une barre oblique inverse clôt l'autorité, comme pour npm, Yarn et uv, qui
     lisent les URL selon WHATWG : dans `https://evil.example\\@pypi.org/`, l'hôte est
     evil.example."""
-    m = re.match(r"(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)", url.strip().replace("\\", "/"))
+    m = _HOTE.match(adresse_lue(url).replace("\\", "/"))
     if not m or not m.group(1):
         return None
     return m.group(1).lower()
