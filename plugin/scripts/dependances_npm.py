@@ -98,11 +98,7 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
             raise ErreurLecture("packages : liste attendue")
         ajout.espace = bool(paquets)
         ajout.remplacements = _remplacements(doc.get("overrides"))
-        catalogues = doc.get("catalogs")
-        for nom_catalogue, catalogue in [("default", doc.get("catalog")), *(catalogues.items() if isinstance(catalogues, dict) else ())]:
-            for paquet, spec in catalogue.items() if isinstance(catalogue, dict) else ():
-                if isinstance(spec, str):
-                    ajout.catalogues[nom_catalogue, normaliser_nom(ECO, str(paquet))] = masquer_identifiants_url(spec.strip())
+        ajout.catalogues = _catalogues(doc, "pnpm-lock.yaml", ("", "default"))
     else:
         raise ErreurLecture(f"fichier non reconnu : {nom}")
     ajout.verser(inv, posixpath.join(dossier_de(fichier), "package.json"))
@@ -120,7 +116,7 @@ class _Ajout:
         self.espace = False
         self.resolutions: set[tuple[str, str]] = set()
         self.remplacements: set[tuple[str | None, str, str]] = set()
-        self.catalogues: dict[tuple[str, str], str] = {}
+        self.catalogues: dict[tuple[str, str, str], str] = {}
         self.verrous: list[Verrou] = []
         self.registres: list[Registre] = []
 
@@ -351,6 +347,19 @@ def _package_json(fichier, lignes, doc, ajout):
             ajout.resolutions.add((m.group(1), masquer_identifiants_url(valeur.strip())))
     pnpm = doc.get("pnpm")
     ajout.remplacements = _remplacements(resolutions) | _remplacements(pnpm.get("overrides") if isinstance(pnpm, dict) else None)
+
+
+def _catalogues(doc, verrou, defaut):
+    """Contraintes que `catalog:` et `catalog:nom` désignent. `defaut` : les noms du catalogue par défaut,
+    que pnpm nomme aussi « default »."""
+    nommes = doc.get("catalogs")
+    resultat = {}
+    for nom, catalogue in [("", doc.get("catalog")), *(nommes.items() if isinstance(nommes, dict) else ())]:
+        for paquet, spec in catalogue.items() if isinstance(catalogue, dict) else ():
+            if isinstance(spec, str):
+                for n in defaut if nom in defaut else (nom,):
+                    resultat[verrou, n, normaliser_nom(ECO, str(paquet))] = masquer_identifiants_url(spec.strip())
+    return resultat
 
 
 _NOM_PAQUET = r"(?:@[^/@]+/)?[^/@]+"
@@ -1071,6 +1080,7 @@ def _yarnrc(fichier, lignes, ajout):
 
 
 def _yarnrc_yml(fichier, lignes, doc, ajout):
+    ajout.catalogues = _catalogues(doc, "yarn.lock", ("",))
     serveurs = [doc.get("npmRegistryServer")]
     for portee, reglages in _table(doc.get("npmScopes"), "npmScopes").items():
         serveurs.append(_table(reglages, f"npmScopes.{portee}").get("npmRegistryServer"))

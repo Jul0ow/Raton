@@ -2294,10 +2294,7 @@ class TestPreuvesEtFormat(unittest.TestCase):
         self.assertEqual([s for s in constats.verifier(rapport, racine) if s[1] == "refute"], [])
 
 
-class TestDesynchronisationRemplacements(unittest.TestCase):
-    """`overrides` et `resolutions` remplacent la contrainte d'une dépendance : le lockfile recopie la nouvelle.
-    Formes relevées avec pnpm 10.28.0."""
-
+class Ecarts(unittest.TestCase):
     def ecarts(self, fichiers):
         tmp, racine = depot_de(fichiers)
         self.addCleanup(tmp.cleanup)
@@ -2305,6 +2302,11 @@ class TestDesynchronisationRemplacements(unittest.TestCase):
         self.assertEqual(inv.non_verifies, [])
         return [(p["fichier"], p["paquet"]) for c in dependances.regles(inv, dependances.REGISTRES_PAR_DEFAUT)
                 if c["regle"] == "raton:lockfile-desynchronise" for p in c["preuves"]]
+
+
+class TestDesynchronisationRemplacements(Ecarts):
+    """`overrides` et `resolutions` remplacent la contrainte d'une dépendance : le lockfile recopie la nouvelle.
+    Formes relevées avec pnpm 10.28.0."""
 
     def pnpm(self, reglages, copie, espace="", nom="sain", declaree="^1.0.0", plus=None):
         """Un projet qui déclare `nom`, avec ses réglages, et ce que pnpm-lock.yaml en recopie."""
@@ -2388,6 +2390,175 @@ class TestDesynchronisationRemplacements(unittest.TestCase):
         self.ecarts(self.pnpm({"pnpm": {"overrides": {f"p{i}>s0": "2.0.0" for i in range(n)} | {k: "1.0.0" for k in noms}}}, {k: "1.0.0" for k in noms}, plus=noms))
         for cle in ("a/" * 100000, "@" * 200000, "a@" * 100000, ">" * 200000, "a>" * 100000):
             self.ecarts(self.pnpm({"resolutions": {cle: "x"}}, {"sain": "^1.0.0"}))
+        self.assertLess(time.process_time() - debut, 8)
+
+
+class TestDesynchronisationMembresUv(Ecarts):
+    """Une dépendance vers un membre de l'espace de travail : uv écrit le dossier du membre, pas la contrainte.
+    Formes relevées avec uv 0.11.32."""
+
+    ESPACE = '[tool.uv.workspace]\nmembers = ["lib", "m"]\n'
+    SOURCE = '[tool.uv.sources]\nlib = { workspace = true }\n'
+
+    def depot(self, app="", m="", exigence='{ name = "lib", editable = "lib" }', cle="requires-dist"):
+        """`app` est la racine, `lib` et `m` ses membres ; `exigence` est ce que le lockfile recopie de `lib`."""
+        def projet(nom, suite=""):
+            return f'[project]\nname = "{nom}"\nversion = "1.0.0"\n{suite}'
+        def verrou(nom, dossier, declare):
+            metadonnees = f"[package.metadata{'.requires-dev' if cle != 'requires-dist' else ''}]\n{cle} = [{exigence}]\n" if declare and exigence else ""
+            return f'[[package]]\nname = "{nom}"\nversion = "1.0.0"\nsource = {{ editable = "{dossier}" }}\n{metadonnees}\n'
+        return {"pyproject.toml": projet("app", app) + self.ESPACE, "lib/pyproject.toml": projet("lib"), "m/pyproject.toml": projet("m", m),
+                "uv.lock": "version = 1\n" + verrou("app", ".", '"lib' in app.lower()) + verrou("lib", "lib", False) + verrou("m", "m", '"lib' in m)}
+
+    def test_membre_declare_avec_une_version(self):
+        for spec in ("lib==1.0.0", "lib[x]>=1,<2", "lib", "Lib ~= 1.0"):
+            with self.subTest(spec=spec):
+                self.assertEqual(self.ecarts(self.depot(f'dependencies = ["{spec}"]\n' + self.SOURCE)), [])
+        declare = 'dependencies = ["lib>=1"]\n'
+        for exigence in ('{ name = "lib", virtual = "lib" }', '{ name = "lib", marker = "python_version > \'3\'", editable = "lib" }', '{ name = "lib", directory = "lib" }'):
+            with self.subTest(exigence=exigence):
+                self.assertEqual(self.ecarts(self.depot(declare + self.SOURCE, exigence=exigence)), [])
+        self.assertEqual(self.ecarts(self.depot('[dependency-groups]\ndev = ["lib>=1"]\n' + self.SOURCE, cle="dev")), [])
+        # Les sources de la racine valent pour ses membres ; un membre peut avoir les siennes.
+        self.assertEqual(self.ecarts(self.depot(self.SOURCE, m=declare)), [])
+        self.assertEqual(self.ecarts(self.depot("", m=declare + self.SOURCE)), [])
+
+    def test_ce_que_le_projet_ne_demande_pas_reste_un_constat(self):
+        declare = 'dependencies = ["lib>=2"]\n'
+        for app, m, exigence, attendu in (
+                (declare, "", '{ name = "lib", editable = "lib" }', "pyproject.toml"),  # uv refuse un membre sans `workspace = true`
+                (declare + self.SOURCE.replace("true", "false"), "", '{ name = "lib", editable = "lib" }', "pyproject.toml"),
+                (declare + self.SOURCE, "", '{ name = "lib", specifier = ">=1" }', "pyproject.toml"),
+                (declare + self.SOURCE, "", '{ name = "autre", editable = "lib" }', "pyproject.toml"), (declare + self.SOURCE, "", "", "pyproject.toml"),
+                (declare, self.SOURCE, '{ name = "lib", editable = "lib" }', "pyproject.toml"),  # les sources d'un membre ne valent que pour lui
+                (self.SOURCE.replace("lib", "autre"), declare, '{ name = "lib", editable = "lib" }', "m/pyproject.toml")):
+            with self.subTest(app=app, m=m, exigence=exigence):
+                self.assertEqual(self.ecarts(self.depot(app, m, exigence)), [(attendu, "lib")])
+
+
+class TestDesynchronisationUvSansContraintes(Ecarts):
+    """`lock-without-metadata` : uv n'écrit pas les contraintes, le note dans le lockfile, puis compare les noms
+    et les versions verrouillées."""
+
+    def depot(self, declarees, verrouillees, entete='requires-preview-features = ["lock-without-metadata"]\n', metadonnees="", cle="dependencies"):
+        liens = ", ".join(f'{{ name = "{n}" }}' for n in verrouillees)
+        liens = f"{cle} = [{liens}]\n" if cle == "dependencies" else f"[package.{cle}]\nx = [{liens}]\n"
+        return {"pyproject.toml": f'[project]\nname = "app"\nversion = "1.0.0"\ndependencies = {json.dumps(declarees, indent=0)}\n',
+                "uv.lock": f'version = 1\nrevision = 5\n{entete}[[package]]\nname = "app"\nversion = "1.0.0"\nsource = {{ editable = "." }}\n{liens}{metadonnees}'
+                + "".join(f'\n[[package]]\nname = "{n}"\nversion = "{v}"\nsource = {{ registry = "https://pypi.org/simple" }}\n' for n, vs in verrouillees.items() for v in vs.split())}
+
+    def test_a_jour(self):
+        for spec in ("", "==1.10.2", "==1.10.*", "===1.10.2", ">=1.9,<2", ">1.9.9,!=1.10.1", "~=1.9", "~=1.10.0", "<=1.10.2.0", ">=1!0.1", ">=1.10.2rc1", "==1.10.2+local"):
+            with self.subTest(spec=spec):
+                self.assertEqual(self.ecarts(self.depot(["Mon_Paquet" + spec], {"mon-paquet": "1.10.2"})), [])
+        for cle in ("dev-dependencies", "optional-dependencies"):
+            with self.subTest(cle=cle):
+                self.assertEqual(self.ecarts(self.depot(["a==1.0"], {"a": "1.0.0"}, cle=cle)), [])
+        self.assertEqual(self.ecarts(self.depot(["a>=3"], {"a": "3.0.0rc1"})), [])  # préversion : non comparée
+        self.assertEqual(self.ecarts(self.depot(["a<2; python_version < '3.12'", "a>=2; python_version >= '3.12'"], {"a": "1.4 2.1"})), [])
+        # uv n'écrit pas une dépendance dont la condition n'est jamais vraie.
+        self.assertEqual(self.ecarts(self.depot(["a", "tomli>=2; python_version < '3.11'"], {"a": "1.0"})), [])
+
+    def test_ecarts(self):
+        for spec in ("==1.10.3", "==1.9.*", "===1.10", ">=2", ">1.10.2", "<1.10", "<=1.10.1", "!=1.10.2", "!=1.*", "~=1.11", "~=1.9.0", ">=1,<1.10.2"):
+            with self.subTest(spec=spec):
+                self.assertEqual(self.ecarts(self.depot(["a" + spec], {"a": "1.10.2"})), [("pyproject.toml", "a")])
+        self.assertEqual(self.ecarts(self.depot(["a", "b"], {"a": "1.0"})), [("pyproject.toml", "b")])
+        # Deux versions verrouillées : uv note celle que prend le projet.
+        depot = self.depot(["a>=2"], {"a": "1.0 2.0"})
+        for version, attendu in (("2.0", []), ("1.0", [("pyproject.toml", "a")])):
+            precise = {**depot, "uv.lock": depot["uv.lock"].replace('{ name = "a" }', f'{{ name = "a", version = "{version}" }}')}
+            self.assertEqual(self.ecarts(precise), attendu)
+        # Verrouillé pour un autre paquet que le projet.
+        depot = self.depot(["a", "b"], {"a": "1.0"})
+        depot["uv.lock"] += '\n[[package]]\nname = "b"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        self.assertEqual(self.ecarts(depot), [("pyproject.toml", "b")])
+
+    def test_reglages_de_uv(self):
+        """`override-dependencies` remplace la contrainte, `exclude-dependencies` retire la dépendance."""
+        def depot(reglages, declarees, verrouillees):
+            depot = self.depot(declarees, verrouillees)
+            depot["pyproject.toml"] += f"\n[tool.uv]\n{reglages}\n"
+            return depot
+        self.assertEqual(self.ecarts(depot('override-dependencies = ["A==2.1"]', ["a<2"], {"a": "2.1"})), [])
+        self.assertEqual(self.ecarts(depot('override-dependencies = ["a==2.1"]', ["a<2"], {"a": "1.0"})), [("pyproject.toml", "a")])
+        self.assertEqual(self.ecarts(depot('exclude-dependencies = ["A"]', ["a<2", "b"], {"b": "1.0"})), [])
+        self.assertEqual(self.ecarts(depot('exclude-dependencies = ["b"]', ["a<2", "b"], {"b": "1.0"})), [("pyproject.toml", "a")])
+        for reglages in ("override-dependencies = [1, { name = 'a' }, '@']", "exclude-dependencies = [1]", "override-dependencies = 'a'"):
+            with self.subTest(reglages=reglages):
+                self.assertEqual(self.ecarts(depot(reglages, ["a<2"], {"a": "2.1"})), [("pyproject.toml", "a")])
+
+    def test_en_nombre(self):
+        n = 3000
+        declarees = [f"a==0.{i}" for i in range(n)]
+        debut = time.process_time()
+        for versions, attendus in ((" ".join(f"1.{i}" for i in range(n)), 20), (" ".join(f"0.{i}" for i in range(n)), 20), ("1" + ".1" * 200000, 0), ("9" * 400000, 0)):
+            self.assertEqual(len(self.ecarts(self.depot(declarees, {"a": versions}))), attendus)
+        self.assertLess(time.process_time() - debut, 8)
+
+    def test_seulement_si_uv_le_note(self):
+        for entete in ("", 'requires-preview-features = ["wheel-variants"]\n', "requires-preview-features = []\n", 'requires-preview-features = "lock-without-metadata"\n'):
+            with self.subTest(entete=entete):
+                self.assertEqual(self.ecarts(self.depot(["a"], {"a": "1.0"}, entete)), [("pyproject.toml", "a")])
+        # Un projet dont le lockfile garde les contraintes est comparé d'après elles.
+        for spec, attendu in ((">=1", []), (">=0.9", [("pyproject.toml", "a")])):
+            metadonnees = '\n[package.metadata]\nrequires-dist = [{ name = "a", specifier = ">=1" }]\n'
+            self.assertEqual(self.ecarts(self.depot(["a" + spec], {"a": "1.0"}, metadonnees=metadonnees)), attendu)
+
+
+class TestDesynchronisationCataloguesYarn(Ecarts):
+    """Yarn 4 : `catalog:` prend la contrainte dans `.yarnrc.yml`, et `yarn.lock` ne garde qu'elle.
+    Lu dans le code de Yarn, et relevé dans les lockfiles de Babel et de Yarn."""
+
+    def depot(self, declaree, reglages, entete, nom="sain", resolutions=None, autres=None):
+        return {"package.json": json.dumps({"name": "app", "dependencies": {nom: declaree}, "resolutions": resolutions or {}}), ".yarnrc.yml": reglages,
+                "yarn.lock": f'__metadata:\n  version: 9\n"{entete}":\n  version: 1.0.0\n  resolution: "{nom}@npm:1.0.0"\n', **(autres or {})}
+
+    def test_catalogues(self):
+        for declaree, reglages, entete in (
+                ("catalog:", "catalog:\n  sain: ^1.0.0\n", "sain@npm:^1.0.0"), ("catalog:", "catalog:\n  sain: npm:^1.0.0\n", "sain@npm:^1.0.0"),
+                ("catalog:dev", "catalogs:\n  dev:\n    sain: 1.x\n", "sain@npm:1.x"), ("catalog:default", "catalogs:\n  default:\n    sain: 1.x\n", "sain@npm:1.x"),
+                ("catalog:", "catalog:\n  sain: 1.x\ncatalogs:\n  default:\n    sain: 2.x\n", "sain@npm:1.x")):
+            with self.subTest(declaree=declaree, reglages=reglages):
+                self.assertEqual(self.ecarts(self.depot(declaree, reglages, entete)), [])
+        self.assertEqual(self.ecarts(self.depot("catalog:", "catalog:\n  '@o/Sain': ^1.0.0\n", "@o/Sain@npm:^1.0.0", nom="@o/Sain")), [])
+        self.assertEqual(self.ecarts(self.depot("^2.0.0", "catalog:\n  sain: ^1.0.0\n", "sain@npm:^1.0.0", resolutions={"sain": "catalog:"})), [])
+
+    def test_membre_de_l_espace_de_travail(self):
+        depot = self.depot("catalog:", "catalog:\n  sain: ^1.0.0\n", "sain@npm:^1.0.0")
+        depot |= {"package.json": '{"name": "app", "workspaces": ["p/*"]}', "p/m/package.json": '{"name": "m", "dependencies": {"sain": "catalog:"}}'}
+        self.assertEqual(self.ecarts(depot), [])
+        self.assertEqual(self.ecarts({**depot, ".yarnrc.yml": "", "p/m/.yarnrc.yml": "catalog:\n  sain: ^1.0.0\n"}), [("p/m/package.json", "sain")])
+
+    def test_ecarts(self):
+        for declaree, reglages in (("catalog:", "catalog:\n  sain: ^2.0.0\n"), ("catalog:", ""), ("catalog:", "catalog:\n  autre: ^1.0.0\n"), ("catalog:dev", "catalog:\n  sain: ^1.0.0\n"),
+                                   ("catalog:default", "catalog:\n  sain: ^1.0.0\n"), ("catalog:", "catalogs:\n  default:\n    sain: ^1.0.0\n"), ("catalog:", "catalog: [sain]\ncatalogs: x\n"), ("^2.0.0", "catalog:\n  sain: ^1.0.0\n")):
+            with self.subTest(declaree=declaree, reglages=reglages):
+                self.assertEqual(self.ecarts(self.depot(declaree, reglages, "sain@npm:^1.0.0")), [("package.json", "sain")])
+
+    def test_chaque_gestionnaire_a_ses_catalogues(self):
+        catalogue = "catalog:\n  sain: ^1.0.0\n"
+        self.assertEqual(self.ecarts(self.depot("catalog:", "", "sain@npm:^1.0.0", autres={"pnpm-workspace.yaml": catalogue})), [("package.json", "sain")])
+        self.assertEqual(self.ecarts(self.depot("catalog:", catalogue, "sain@npm:^1.0.0", autres={"pnpm-workspace.yaml": catalogue.replace("1", "2")})), [])
+        # pnpm recopie « catalog: » : un lockfile qui porte une autre contrainte n'est pas à jour.
+        pnpm = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      sain: {specifier: '%s', version: 1.0.0}\n"
+        for copie, attendu in (("catalog:", []), ("^1.0.0", [("package.json", "sain")])):
+            self.assertEqual(self.ecarts({"package.json": '{"dependencies": {"sain": "catalog:"}}', "pnpm-workspace.yaml": catalogue, "pnpm-lock.yaml": pnpm % copie}), attendu)
+
+    def test_dossier_impose_par_resolutions(self):
+        """Yarn garde le chemin tel qu'écrit, et y ajoute le projet qui le porte."""
+        for valeur in ("file:./local", "portal:./local", "link:./local"):
+            depot = self.depot("^1.0.0", "", f"sain@{valeur}::locator=app%40workspace%3A.", resolutions={"sain": valeur})
+            with self.subTest(valeur=valeur):
+                self.assertEqual(self.ecarts(depot), [])
+
+    def test_en_nombre(self):
+        n = 5000
+        debut = time.process_time()
+        noms = [f"s{i}" for i in range(n)]
+        entrees = "".join(f'"{x}@npm:^1.0.0":\n  version: 1.0.0\n  resolution: "{x}@npm:1.0.0"\n' for x in noms)
+        self.assertEqual(self.ecarts({"package.json": json.dumps({"dependencies": dict.fromkeys(noms, "catalog:")}), "yarn.lock": "__metadata:\n  version: 9\n" + entrees,
+                                      ".yarnrc.yml": "catalog:\n" + "".join(f"  {x}: ^1.0.0\n" for x in noms)}), [])
         self.assertLess(time.process_time() - debut, 8)
 
 

@@ -55,6 +55,7 @@ class Declaration:
     exacte: bool  # version exacte
     source: str | None  # ce qui remplace le registre : URL, dépôt git ou chemin ; None sinon
     pair: bool = False  # npm `peerDependencies` : fournie par l'hôte, un lockfile ne la recopie pas toujours
+    conditionnelle: bool = False  # Python : suivie d'une condition (`; python_version < "3.11"`)
 
 
 @dataclass
@@ -66,9 +67,12 @@ class Manifeste:
     espace_de_travail: bool  # déclare des membres (workspaces, [tool.uv.workspace])
     nom: str | None = None  # nom du paquet que le manifeste décrit (`name` de package.json)
     resolutions: set[tuple[str, str]] = field(default_factory=set)  # (paquet, valeur) de `resolutions` de package.json
-    # `overrides` de pnpm et `resolutions` : (paquet qui déclare la dépendance ou None, dépendance, nouvelle contrainte)
+    # `overrides` de pnpm, `resolutions`, `override-dependencies` de uv : (paquet qui déclare la dépendance ou None,
+    # dépendance, nouvelle contrainte ; « - » la retire)
     remplacements: set[tuple[str | None, str, str]] = field(default_factory=set)
-    catalogues: dict[tuple[str, str], str] = field(default_factory=dict)  # pnpm : (catalogue, paquet) → contrainte
+    # pnpm et Yarn 4 : (lockfile du gestionnaire, catalogue, paquet) → contrainte ; « » est celui de `catalog:`
+    catalogues: dict[tuple[str, str, str], str] = field(default_factory=dict)
+    membres: set[str] = field(default_factory=set)  # uv : dépendances que `[tool.uv.sources]` prend dans l'espace de travail
 
 
 @dataclass(frozen=True)
@@ -101,6 +105,9 @@ class Verrou:
     # contraintes recopiées ; {} si le format n'en recopie pas
     recopie: dict[str, dict[str, set[str]]]
     d_une_branche: bool = False  # le gestionnaire ne le lit que sur une branche git : il ne couvre aucun manifeste
+    # uv, `lock-without-metadata` : chemin du manifeste dont il ne recopie pas les contraintes → ses dépendances
+    # → leurs versions, si le lockfile en note
+    sans_contraintes: dict[str, dict[str, set[str]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,9 @@ def normaliser_nom(ecosysteme: str, nom: str) -> str:
     if ecosysteme == "pypi":
         return re.sub(r"[-_.]+", "-", nom).lower()
     return nom.lower()
+
+
+LOCALE = "workspace:"  # dans `recopie` : le lockfile prend la dépendance dans un dossier du projet
 
 
 def normaliser_spec(spec: str) -> str:

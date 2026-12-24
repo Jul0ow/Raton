@@ -29,6 +29,7 @@ import constats
 import dependances_npm
 import dependances_python
 from dependances_modele import (
+    LOCALE,
     MASQUE,
     Declaration,
     ErreurLecture,
@@ -365,53 +366,103 @@ def _lockfile_absent(inv: Inventaire):
     return resultat
 
 
-def _remplacements(inv: Inventaire, verrou: Verrou):
-    """{(paquet qui déclare la dépendance ou None, dépendance): contraintes} : les remplacements que déclare
-    le projet du lockfile, références `$paquet` et catalogues de pnpm résolus."""
-    resultat = {}
-    for m in inv.manifestes:
-        if m.ecosysteme != verrou.ecosysteme or dossier_de(m.fichier) != dossier_de(verrou.fichier):
-            continue
-        directes = {d.paquet: d.spec for d in m.declarations if not d.pair}
-        for parent, nom, valeur in m.remplacements:
-            if valeur.startswith("$"):
-                valeur = directes.get(valeur[1:], valeur)
-            elif valeur.startswith("catalog:"):
-                valeur = m.catalogues.get((valeur[8:] or "default", nom), valeur)
-            resultat.setdefault((parent, nom), set()).add(valeur)
-    return resultat
+class _Reglages:
+    """Ce que le projet d'un lockfile, dans son dossier, décide pour tous les manifestes qu'il couvre."""
+
+    def __init__(self, inv: Inventaire, verrou: Verrou):
+        self.catalogues = {}  # (catalogue, paquet) → contrainte
+        self.membres = set()  # dépendances que uv prend dans l'espace de travail
+        # (paquet qui déclare la dépendance ou None, dépendance) → contraintes, références `$paquet` résolues
+        self.remplacements = {}
+        self.versions = {}  # paquet → versions verrouillées
+        for p in verrou.paquets:
+            self.versions.setdefault(normaliser_nom(verrou.ecosysteme, p.paquet), set()).add(p.version)
+        for m in inv.manifestes:
+            if m.ecosysteme != verrou.ecosysteme or dossier_de(m.fichier) != dossier_de(verrou.fichier):
+                continue
+            self.membres |= m.membres
+            self.catalogues |= {(catalogue, nom): spec for (fichier, catalogue, nom), spec in m.catalogues.items()
+                                if fichier == posixpath.basename(verrou.fichier)}
+            directes = {d.paquet: d.spec for d in m.declarations if not d.pair}
+            for parent, nom, valeur in m.remplacements:
+                valeur = directes.get(valeur[1:], valeur) if valeur.startswith("$") else self.du_catalogue(nom, valeur)
+                self.remplacements.setdefault((parent, nom), set()).add(valeur)
+
+    def du_catalogue(self, nom, spec):
+        return self.catalogues.get((spec[8:], nom), spec) if spec.startswith("catalog:") else spec
 
 
-def _remplacement_ecrit(valeur, verrou: Verrou, manifeste: Manifeste):
-    """La contrainte d'un remplacement telle que le lockfile la recopie : pnpm écrit un dossier relativement
-    au manifeste, Yarn 2 et suivants ajoutent `npm:`, que la lecture retire."""
+def _contrainte_ecrite(valeur, verrou: Verrou, manifeste: Manifeste):
+    """La contrainte d'un remplacement ou d'un catalogue telle que le lockfile la recopie : pnpm écrit un
+    dossier relativement au manifeste, Yarn 2 et suivants ajoutent `npm:`, que la lecture retire."""
     m = re.match(r"(link:|file:)(?!/)(.*)", valeur)
-    if m:
+    if m and posixpath.basename(verrou.fichier) != "yarn.lock":
         chemin = posixpath.join("/", dossier_de(verrou.fichier), m.group(2))
         return m.group(1) + posixpath.relpath(chemin, posixpath.join("/", dossier_de(manifeste.fichier)))
     return normaliser_spec(valeur[4:] if valeur.startswith("npm:") and "@" not in valeur[4:] else valeur)
 
 
-def _en_accord(verrou: Verrou, manifeste: Manifeste, declaration: Declaration, noms_du_verrou, remplacements) -> bool:
+_VERSION_SIMPLE = r"\d{1,18}(?:\.\d{1,18}){0,20}"
+VERSIONS_MAX = 20  # par paquet : aucun lockfile honnête n'en verrouille autant
+
+
+def _respecte(version, spec) -> bool:
+    """La version respecte-t-elle la contrainte (PEP 440) ? Vrai dans le doute : une préversion, une version
+    locale ou une époque n'est pas comparée."""
+    if not re.fullmatch(_VERSION_SIMPLE, version or ""):
+        return True
+    for clause in spec.split(","):
+        m = re.fullmatch(rf"\s*(===|[=~!<>]=|[<>])\s*({_VERSION_SIMPLE})(\.\*)?\s*", clause)
+        if not m:
+            continue
+        operateur, borne = m.group(1), [int(n) for n in m.group(2).split(".")]
+        v = [int(n) for n in version.split(".")]
+        v += [0] * (len(borne) - len(v))
+        if m.group(3):
+            tient = (v[:len(borne)] == borne) == (operateur != "!=")
+        else:
+            b = borne + [0] * (len(v) - len(borne))
+            tient = {"==": v == b, "===": v == b, "!=": v != b, "<=": v <= b, ">=": v >= b, "<": v < b, ">": v > b,
+                     "~=": v >= b and v[:len(borne) - 1] == borne[:-1]}[operateur]
+        if not tient:
+            return False
+    return True
+
+
+def _en_accord(verrou: Verrou, manifeste: Manifeste, declaration: Declaration, reglages: _Reglages) -> bool:
     """Le lockfile recopie-t-il la déclaration ? S'il recopie les contraintes du manifeste
     (importers de pnpm, racine de package-lock.json, descripteurs de yarn.lock), elles
     décident : un alias `npm:` y figure sous son nom, alors que le paquet installé porte le
     nom réel. Un réglage du projet (`overrides`, `resolutions`) peut remplacer la contrainte, et le lockfile
-    recopie alors la nouvelle ; « - » retire la dépendance. Sinon, le paquet doit figurer dans le lockfile."""
+    recopie alors la nouvelle ; « - » retire la dépendance. uv écrit le dossier d'un membre de l'espace de
+    travail au lieu de sa contrainte. Sinon, le paquet doit figurer dans le lockfile."""
     nom = normaliser_nom(declaration.ecosysteme, declaration.paquet)
+    valeurs = reglages.remplacements.get((None, nom), set()) | reglages.remplacements.get((manifeste.nom, nom), set())
+    if manifeste.fichier in verrou.sans_contraintes:
+        # uv compare alors les noms et les versions verrouillées ; il n'écrit pas une dépendance dont la
+        # condition n'est jamais vraie.
+        dependances = verrou.sans_contraintes[manifeste.fichier]
+        if nom not in dependances:
+            return declaration.conditionnelle or "-" in valeurs
+        versions = dependances[nom] or reglages.versions.get(nom, set())
+        return len(versions) <= VERSIONS_MAX and (not versions or any(
+            _respecte(version, spec) for version in versions for spec in valeurs - {"-"} or {declaration.spec}))
     recopie = verrou.recopie.get(manifeste.fichier, verrou.recopie.get("*"))
     if recopie is None:
-        return nom in noms_du_verrou
-    valeurs = remplacements.get((None, nom), set()) | remplacements.get((manifeste.nom, nom), set())
+        return nom in reglages.versions
+    if declaration.ecosysteme == "pypi":  # uv y laisse la contrainte d'origine, même remplacée
+        local = LOCALE in recopie.get(nom, ()) and (nom in manifeste.membres or nom in reglages.membres)
+        return local or normaliser_spec(declaration.spec) in recopie.get(nom, ())
     if nom not in recopie:
         return "-" in valeurs
+    if posixpath.basename(verrou.fichier) == "yarn.lock":  # pnpm recopie `catalog:` tel quel
+        valeurs.add(reglages.du_catalogue(nom, declaration.spec))
     return normaliser_spec(declaration.spec) in recopie[nom] or any(
-        _remplacement_ecrit(v, verrou, manifeste) in recopie[nom] for v in valeurs)
+        _contrainte_ecrite(v, verrou, manifeste) in recopie[nom] for v in valeurs)
 
 
 def _desynchronise(inv: Inventaire):
-    noms = {id(v): {normaliser_nom(v.ecosysteme, p.paquet) for p in v.paquets} for v in inv.verrous}
-    remplacements = {id(v): _remplacements(inv, v) for v in inv.verrous}
+    reglages = {id(v): _Reglages(inv, v) for v in inv.verrous}
     couvrants = {id(m): _verrous_couvrants(inv, m) for m in inv.manifestes}
     # Membres d'un espace de travail, par lockfile : une dépendance entre membres est un lien
     # local, que Yarn 1 ne recopie pas dans yarn.lock.
@@ -431,7 +482,7 @@ def _desynchronise(inv: Inventaire):
         ecarts = [d for d in m.declarations if d.source is None and not d.pair
                   and not d.spec.startswith("workspace:")
                   and normaliser_nom(d.ecosysteme, d.paquet) not in locaux
-                  and not any(_en_accord(v, m, d, noms[id(v)], remplacements[id(v)]) for v in verrous)]
+                  and not any(_en_accord(v, m, d, reglages[id(v)]) for v in verrous)]
         if not ecarts:
             continue
         cites = ", ".join(d.paquet for d in ecarts[:10]) + (" …" if len(ecarts) > 10 else "")

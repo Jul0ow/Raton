@@ -21,6 +21,7 @@ import tomllib
 from urllib.parse import unquote, urlsplit
 
 from dependances_modele import (
+    LOCALE,
     Declaration,
     ErreurLecture,
     Inclusion,
@@ -250,7 +251,7 @@ def _declaration_pep508(fichier, exigence, ligne):
         spec = spec[1:-1].strip()
     if not _SPEC.match(spec):
         raise ErreurLecture(f"exigence illisible ligne {ligne.ligne}")
-    return Declaration(ECO, nom, spec, ligne, _exacte(spec), None)
+    return Declaration(ECO, nom, spec, ligne, _exacte(spec), None, conditionnelle=";" in reste)
 
 
 def _declaration_directe(fichier, valeur, ligne):
@@ -418,10 +419,13 @@ def _pyproject(fichier, lignes, doc, inv):
     ajouter_pep508(uv.get("dev-dependencies"), "tool.uv", "[tool.uv] dev-dependencies")
 
     # Sources de uv : elles remplacent le registre pour les dépendances déjà déclarées.
+    membres = set()
     debut_sources = _ligne_entete(lignes, "tool.uv.sources")
     for nom, valeur in _table(uv.get("sources"), "[tool.uv.sources]").items():
         for entree in valeur if isinstance(valeur, list) else [valeur]:
-            source = _source_table(_table(entree, f"[tool.uv.sources] {nom}"))
+            if _table(entree, f"[tool.uv.sources] {nom}").get("workspace"):
+                membres.add(normaliser_nom(ECO, nom))
+            source = _source_table(entree)
             if source is not None:
                 numero = _ligne_cle(lignes, nom, debut_sources)
                 declarations = _avec_source(declarations, nom, source, citer(fichier, lignes, numero))
@@ -467,7 +471,21 @@ def _pyproject(fichier, lignes, doc, inv):
         scripts.append(citer(fichier, lignes, numero))
 
     espace = "workspace" in uv
-    inv.manifestes.append(Manifeste(ECO, fichier, declarations, scripts, espace))
+    inv.manifestes.append(Manifeste(ECO, fichier, declarations, scripts, espace, membres=membres,
+                                    remplacements=_remplacements_uv(uv)))
+
+
+def _remplacements_uv(uv):
+    """`override-dependencies` et `exclude-dependencies`, sauf ce qui ne vise qu'un paquet parent."""
+    resultat = set()
+    for cle in ("override-dependencies", "exclude-dependencies"):
+        valeurs = uv.get(cle)
+        for valeur in valeurs if isinstance(valeurs, list) else ():
+            m = _EXIGENCE.match(valeur.strip()) if isinstance(valeur, str) else None
+            if m:
+                spec = "-" if cle.startswith("exclude") else m.group("reste").split(";", 1)[0].strip()
+                resultat.add((None, normaliser_nom(ECO, m.group("nom")), spec))
+    return resultat
 
 
 def _source_table(entree):
@@ -717,7 +735,9 @@ _SOURCES_UV = ("registry", "git", "url", "path", "directory", "editable", "virtu
 
 def _uv_lock(fichier, lignes, doc, inv):
     dossier = dossier_de(fichier)
-    paquets, recopie = [], {}
+    paquets, recopie, sans_contraintes = [], {}, {}
+    options = doc.get("requires-preview-features")
+    peut_omettre = isinstance(options, list) and "lock-without-metadata" in options
     for entree, numero in _paquets_du_lockfile(lignes, "package", _liste(doc.get("package"), "[[package]]")):
         source = _table(entree.get("source"), "source")
         sdist = _table(entree.get("sdist"), "sdist")
@@ -745,6 +765,8 @@ def _uv_lock(fichier, lignes, doc, inv):
             manifeste = posixpath.normpath(posixpath.join(dossier, membre, "pyproject.toml"))
             contraintes = recopie.setdefault(manifeste, {})
             meta = _table(entree.get("metadata"), "metadata")
+            if peut_omettre and not any(meta.values()):
+                sans_contraintes[manifeste] = _dependances_uv(entree)
             exigences = list(_liste(meta.get("requires-dist"), "requires-dist"))
             for groupe in _table(meta.get("requires-dev"), "requires-dev").values():
                 exigences += _liste(groupe, "requires-dev")
@@ -752,9 +774,26 @@ def _uv_lock(fichier, lignes, doc, inv):
                 exigence = _table(exigence, "requires-dist")
                 nom = _chaine(exigence.get("name"), "requires-dist name")
                 spec = exigence.get("specifier", "")
-                contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(
-                    normaliser_spec(spec if isinstance(spec, str) else ""))
-    inv.verrous.append(Verrou(ECO, fichier, paquets, recopie))
+                recopiees = contraintes.setdefault(normaliser_nom(ECO, nom), set())
+                recopiees.add(normaliser_spec(spec if isinstance(spec, str) else ""))
+                if any(c in exigence for c in ("editable", "virtual", "directory")):
+                    recopiees.add(LOCALE)
+    inv.verrous.append(Verrou(ECO, fichier, paquets, recopie, sans_contraintes=sans_contraintes))
+
+
+def _dependances_uv(entree):
+    """{dépendance d'un membre: versions}, extras et groupes compris ; uv ne note une version que si le
+    lockfile en a plusieurs."""
+    listes = [entree.get("dependencies")]
+    for cle in ("optional-dependencies", "dev-dependencies"):
+        listes += _table(entree.get(cle), cle).values()
+    resultat = {}
+    for d in (d for liste in listes for d in _liste(liste, "dependencies")):
+        d = _table(d, "dependencies")
+        versions = resultat.setdefault(normaliser_nom(ECO, _chaine(d.get("name"), "dependencies name")), set())
+        if isinstance(d.get("version"), str):
+            versions.add(d["version"])
+    return resultat
 
 
 def _poetry_lock(fichier, lignes, doc, inv):
