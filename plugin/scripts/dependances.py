@@ -59,8 +59,10 @@ ENTREES_ENVIRONNEMENT = {"pyvenv.cfg", "bin", "Scripts", "include", "Include", "
 ECARTE = "dépendances recopiées dans le dépôt : contenu non lu"
 LECTEURS = (dependances_python, dependances_npm)
 
-REGLES = ("raton:lockfile-absent", "raton:lockfile-desynchronise", "raton:source-hors-registre",
+REGLES = ("raton:lockfile-absent", "raton:lockfile-desynchronise", "raton:lockfile-trompeur", "raton:source-hors-registre",
           "raton:script-installation", "raton:script-installation-dependance")
+
+ECARTS_CITES = 3  # entrées d'un lockfile trompeur citées dans la description
 
 _VCS = re.compile(r"(?i)^(?:(?:git|hg|svn|bzr)\+|(?:git|ssh|github|gitlab|bitbucket|gist):)")
 _SCHEMA = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:")
@@ -455,6 +457,38 @@ RISQUE_SOURCE = (
 )
 
 
+def _lockfile_trompeur(inv: Inventaire, admis):
+    """Un constat par package-lock.json dont une entrée fait installer autre chose que ce qu'elle
+    annonce : les outils, et l'humain, lisent l'annonce."""
+    resultat = []
+    for v in inv.verrous:
+        if posixpath.basename(v.fichier) not in dependances_npm.VERROUS_NPM:
+            continue
+        ecarts = []
+        for p in v.paquets:
+            ecart = p.ecart
+            # Ailleurs que sur un registre admis, l'adresse est déjà un constat.
+            if ecart is None and p.source is not None and _genre_source(p.source, False) == "url" \
+                    and hote_url(p.source) in admis and dependances_npm.paquet_de_l_adresse(p.source) is None:
+                ecart = "adresse de registre dont Raton ne peut pas lire le paquet"
+            if ecart is not None:
+                ecarts.append((p, ecart))
+        if not ecarts:
+            continue
+        cites = " ; ".join(f"{p.paquet[:80]} ({ecart})" for p, ecart in ecarts[:ECARTS_CITES])
+        if len(ecarts) > ECARTS_CITES:
+            cites += f" ; et {len(ecarts) - ECARTS_CITES} autre(s)"
+        description = (f"Dans {v.fichier}, npm n'installe pas ce que l'entrée annonce, ou rien ne permet de le savoir : "
+                       f"{cites}. npm n'écrit pas de telles entrées lui-même : elles peuvent cacher un paquet malveillant "
+                       "ou vulnérable aux outils qui lisent le lockfile. Corriger : supprimer le lockfile, le régénérer "
+                       "avec npm depuis package.json, et demander à l'auteur d'où vient l'entrée.")
+        resultat.append(_constat("raton:lockfile-trompeur", "dependance_suspecte", "haute",
+                                 f"{v.fichier[:100]} : {len(ecarts)} entrée(s) n'annoncent pas ce que npm installe", description,
+                                 _preuves_lignes(inv, v.ecosysteme, [("dependance", p.paquet, p.ligne) for p, _ in ecarts]),
+                                 cwe="CWE-345"))
+    return resultat
+
+
 def _sources_hors_registre(inv: Inventaire, admis):
     par_dependance, par_hote, registres = {}, {}, []
     for m in inv.manifestes:
@@ -599,7 +633,8 @@ def _hotes_admis(registres: Sequence[str]) -> list[str]:
 def regles(inv: Inventaire, registres: Sequence[str]) -> list[dict]:
     """Constats des règles de Raton, sans identifiant, dans l'ordre des règles."""
     admis = set(_hotes_admis(registres))
-    return (_lockfile_absent(inv) + _desynchronise(inv) + _sources_hors_registre(inv, admis) + _scripts(inv)
+    return (_lockfile_absent(inv) + _desynchronise(inv) + _lockfile_trompeur(inv, admis)
+            + _sources_hors_registre(inv, admis) + _scripts(inv)
             + _scripts_dependances(inv))
 
 

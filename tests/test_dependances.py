@@ -940,7 +940,8 @@ def lock_npm(racine_deps, paquets, membres=None):
         contenu["packages"][chemin] = {"dependencies": deps}
     for nom, champs in paquets.items():
         contenu["packages"][f"node_modules/{nom}"] = {
-            "version": "1.0.0", "resolved": f"https://registry.npmjs.org/{nom}/-/{nom}-1.0.0.tgz", **champs}
+            "version": "1.0.0",
+            "resolved": f"https://registry.npmjs.org/{nom}/-/{nom.rpartition('/')[2]}-{champs.get('version', '1.0.0')}.tgz", **champs}
     return json.dumps(contenu, indent=2) + "\n"
 
 
@@ -1233,6 +1234,146 @@ def environnement_virtuel(racine, chemin):
     (base / "bin").mkdir()
     (base / "pyvenv.cfg").write_text("home = /usr/bin\n")
     return base
+
+
+class TestLockfileTrompeur(unittest.TestCase):
+    """Ce que npm installe d'une entrée de package-lock.json, vérifié avec `npm ci` (npm 10.9.9) et un
+    registre local, contre ce qu'elle annonce aux outils qui la lisent."""
+
+    URL = "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz"
+
+    def entree(self, entree, cle="node_modules/malin"):
+        inv = lire_npm("package-lock.json", json.dumps({"lockfileVersion": 3, "packages": {cle: entree}}, ensure_ascii=False))
+        return inv.verrous[0].paquets[0]
+
+    def test_entrees_ordinaires(self):
+        for entree, installes in (
+                ({"version": "1.0.0", "resolved": self.URL}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0"}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0", "resolved": ""}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0+a", "resolved": self.URL}, {("malin", "1.0.0"), ("malin", "1.0.0+a")}),
+                ({"name": "sain", "version": "1.0.0"}, {("sain", "1.0.0")}),  # alias : le dossier n'est pas le paquet
+                ({"name": "sain", "version": "1.0.0", "resolved": "https://registry.npmjs.org/sain/-/sain-1.0.0.tgz"},
+                 {("sain", "1.0.0")}),
+                ({"name": "@o/sain", "version": "1.0.0", "resolved": "https://jfrog.example.com/api/npm/npm/@o/sain/-/@o/sain-1.0.0.tgz"},
+                 {("@o/sain", "1.0.0")}),
+                ({"name": "@o/sain", "version": "1.0.0", "resolved": "https://registry.npmjs.org/@o%2fsain/-/sain-1.0.0.tgz"},
+                 {("@o/sain", "1.0.0")}),
+                ({"version": "1.0.0", "resolved": "git+ssh://git@github.com/o/malin.git#abc"}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0", "resolved": "https://github.com/o/malin/tarball/master"}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0", "resolved": "file:vendor/malin-1.0.0.tgz"}, {("malin", "1.0.0")}),
+                ({"version": "1.0.0", "resolved": "file:libs/malin"}, set()),  # un dossier du dépôt
+                ({"resolved": "libs/malin", "link": True}, set()),
+                ({"dev": True, "optional": True}, set())):  # npm la retire
+            with self.subTest(entree=entree):
+                p = self.entree(entree)
+                self.assertEqual((set(p.installes), p.ecart), (installes, None))
+
+    def test_entrees_trompeuses(self):
+        for entree, installes, ecart in (
+                ({"version": "1.0.0", "resolved": "1.0.0"}, {("malin", "1.0.0")},
+                 "« 1.0.0 » au lieu d'une adresse : npm installe malin 1.0.0"),
+                ({"version": "2.0.0", "resolved": "v1.0.0"}, {("malin", "2.0.0"), ("malin", "1.0.0")},
+                 "« v1.0.0 » au lieu d'une adresse : npm installe malin 1.0.0"),
+                ({"version": "2.0.0", "resolved": "npm:autre@1.0.0"}, {("malin", "2.0.0"), ("autre", "1.0.0")},
+                 "« npm:autre@1.0.0 » au lieu d'une adresse : npm installe autre 1.0.0"),
+                ({"name": "sain", "version": "2.0.0", "resolved": "1.0.0"}, {("sain", "2.0.0"), ("malin", "1.0.0")},
+                 "« 1.0.0 » au lieu d'une adresse : npm installe malin 1.0.0"),
+                ({"version": "2.0.0", "resolved": "latest"}, {("malin", "2.0.0"), ("malin", "")},
+                 "« latest » au lieu d'une adresse : la version installée n'est pas fixée"),
+                ({"version": "2.0.0", "resolved": self.URL}, {("malin", "2.0.0"), ("malin", "1.0.0")},
+                 "annonce malin 2.0.0, npm installe malin 1.0.0"),
+                ({"version": "2.0.0", "resolved": self.URL.replace("/malin/", "//m%61lin/")}, {("malin", "2.0.0"), ("malin", "1.0.0")},
+                 "annonce malin 2.0.0, npm installe malin 1.0.0"),
+                ({"name": "sain", "version": "1.0.0", "resolved": self.URL}, {("sain", "1.0.0"), ("malin", "1.0.0")},
+                 "annonce sain 1.0.0, npm installe malin 1.0.0"),
+                ({"version": "file:x", "resolved": self.URL}, {("malin", "1.0.0")}, "annonce malin file:x, npm installe malin 1.0.0"),
+                ({"version": "latest"}, {("malin", "")}, "version « latest » : la version installée n'est pas fixée"),
+                ({"version": "1.0.0", "resolved": self.URL, "Link": True}, {("malin", "1.0.0")},
+                 "clé « Link », que npm ignore et que d'autres outils lisent"),
+                ({"version": "1.0.0", "resolved": self.URL, "ver\u017fion": "2.0.0"}, {("malin", "1.0.0")},
+                 "clé « ver\u017fion », que npm ignore et que d'autres outils lisent")):
+            with self.subTest(entree=entree):
+                p = self.entree(entree)
+                self.assertEqual((set(p.installes), p.ecart), (installes, ecart))
+
+    def test_adresse_lue_comme_npm(self):
+        """npm lit les adresses selon WHATWG : barres inverses, manquantes ou en trop, tabulations."""
+        for url in (self.URL.replace("/", "\\"), self.URL.replace("//", "/", 1), self.URL.replace("//", "", 1),
+                    self.URL.replace("//", "////", 1), self.URL.replace("/malin/", "/ma\tlin/"), self.URL.replace("/-/", "//-//"),
+                    self.URL.replace("/malin/", "/sain/../malin/"), self.URL + "?a=/x/-/x-3.0.0.tgz", self.URL + "#/x/-/x-3.0.0.tgz",
+                    self.URL.replace("https", "HTTPS")):
+            with self.subTest(url=url):
+                self.assertEqual(self.entree({"version": "2.0.0", "resolved": url}).ecart, "annonce malin 2.0.0, npm installe malin 1.0.0")
+
+    def test_ancien_format(self):
+        """lockfileVersion 1 : `version` y est aussi un alias, une adresse ou un chemin."""
+        for entree, installes, ecart in (
+                ({"version": "1.0.0", "resolved": self.URL}, {("malin", "1.0.0")}, None),
+                ({"name": "sain", "version": "1.0.0"}, {("malin", "1.0.0")}, None),  # npm n'y lit pas `name`
+                ({"version": "npm:sain@1.0.0"}, {("sain", "1.0.0")}, None),
+                ({"version": "npm:@o/sain@1.0.0", "resolved": "https://registry.npmjs.org/@o/sain/-/sain-1.0.0.tgz"},
+                 {("@o/sain", "1.0.0")}, None),
+                ({"version": self.URL}, {("malin", "1.0.0")}, None),
+                ({"version": "git+ssh://git@github.com/o/malin.git#abc"}, {("malin", "")}, None),
+                ({"version": "file:libs/malin"}, set(), None),
+                ({"version": "npm:sain@1.0.0", "resolved": self.URL}, {("sain", "1.0.0"), ("malin", "1.0.0")},
+                 "annonce sain 1.0.0, npm installe malin 1.0.0")):
+            for debut in ({}, {"packages": None}):  # npm lit `dependencies` quand `packages` est nul
+                with self.subTest(entree=entree, debut=debut):
+                    inv = lire_npm("package-lock.json", json.dumps({**debut, "dependencies": {"malin": entree}}))
+                    p, = inv.verrous[0].paquets
+                    self.assertEqual((set(p.installes), p.ecart), (installes, ecart))
+
+    def test_cle_lue_comme_un_chemin(self):
+        """npm lit la clé comme un chemin : ces quatre écritures désignent node_modules/malin."""
+        for cle in ("./node_modules/malin", "node_modules//malin", "node_modules/malin/", "node_modules/x/../malin"):
+            with self.subTest(cle=cle):
+                p = self.entree({"version": "1.0.0"}, cle)
+                self.assertEqual((p.paquet, p.installes), ("malin", (("malin", "1.0.0"),)))
+
+    def regles(self, entrees, registres=dependances.REGISTRES_PAR_DEFAUT):
+        tmp, racine = depot_de({"package-lock.json": json.dumps({"lockfileVersion": 3, "packages": entrees}, indent=2)})
+        self.addCleanup(tmp.cleanup)
+        return [c for c in dependances.regles(dependances.inventorier(racine), registres)
+                if c["regle"] == "raton:lockfile-trompeur"]
+
+    def test_constat(self):
+        bonnes = {f"node_modules/p{i}": {"version": "1.0.0", "resolved": f"https://registry.npmjs.org/p{i}/-/p{i}-1.0.0.tgz"}
+                  for i in range(3)}
+        self.assertEqual(self.regles(bonnes), [])
+        c, = self.regles({**bonnes, "node_modules/malin": {"version": "1.0.0", "resolved": "1.0.0"}})
+        self.assertEqual((c["categorie"], c["severite"], c["confiance"], c["cwe"]),
+                         ("dependance_suspecte", "haute", "elevee", "CWE-345"))
+        self.assertEqual(c["titre"], "package-lock.json : 1 entrée(s) n'annoncent pas ce que npm installe")
+        self.assertIn("malin (« 1.0.0 » au lieu d'une adresse : npm installe malin 1.0.0)", c["description"])
+        self.assertEqual([(p["fichier"], p["lignes"], p["extrait"]) for p in c["preuves"]],
+                         [("package-lock.json", [16, 16], '"node_modules/malin": {')])
+
+    def test_identifiants_masques_avant_la_coupe(self):
+        """Une valeur coupée avant l'arobase ne laisse pas passer un bout de mot de passe."""
+        long = "x" * 40 + "://u:motdepasse" + "y" * 40 + "@h"
+        for entree in ({"version": long}, {"version": long, "resolved": self.URL}, {"version": "1.0.0", "resolved": long}):
+            with self.subTest(entree=entree):
+                ecart = self.entree(entree).ecart
+                self.assertIsNotNone(ecart)
+                self.assertNotIn("motde", ecart)
+
+    def test_constat_borne(self):
+        """Des valeurs démesurées, ou beaucoup d'entrées, ne font pas sortir le constat du format."""
+        c, = self.regles({f"node_modules/{'m' * 300}{i}": {"version": "9" * 900, "resolved": "x" * 900 + "://u:motdepasse@h"}
+                          for i in range(30)})
+        self.assertTrue(constats.constat_au_format(c))
+        self.assertIn("et 27 autre(s)", c["description"])
+        self.assertNotIn("motdepasse", json.dumps(c))
+
+    def test_adresse_illisible_sur_un_registre_admis(self):
+        """Sur un registre admis, une adresse dont on ne lit pas le paquet peut en cacher un ; ailleurs,
+        la source hors registre est déjà un constat."""
+        for url, n in (("https://registry.npmjs.org/malin/malin-1.0.0.tgz", 1), ("https://registry.npmjs.org/x/-/malin-1.0.0.tgz", 1),
+                       ("https://github.com/o/malin/tarball/master", 0)):
+            with self.subTest(url=url):
+                self.assertEqual(len(self.regles({"node_modules/malin": {"version": "2.0.0", "resolved": url}})), n)
 
 
 class TestContournements(unittest.TestCase):

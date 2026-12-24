@@ -72,6 +72,8 @@ NON_VERIFIE = (
      "la version qui sera installée n'est pas connue : aucune résolution en ligne"),
     ("dépendances de package.json, pyproject.toml, setup.py et setup.cfg sans lockfile, même épinglées",
      "osv-scanner ne lit que les lockfiles et les fichiers requirements"),
+    ("yarn.lock, pnpm-lock.yaml et lockfiles Python dont une entrée annonce un autre paquet que celui qui est installé",
+     "comparés d'après leur annonce ; seuls ceux de npm sont relus comme npm les lit"),
     ("failles connues trouvées par osv-scanner",
      "écartées : Trivy les donne (décision 27) ; elles restent dans la sortie brute"),
     ("ce que fait le code des paquets", "rien n'est téléchargé ni exécuté"),
@@ -188,8 +190,9 @@ class _Depot:
             return
         for v in self.inv.verrous:
             for p in v.paquets:
-                cle = (p.ligne.fichier, v.ecosysteme, normaliser_nom(v.ecosysteme, p.paquet), p.version)
-                self.paquets.setdefault(cle, []).append(p)
+                for nom, version in p.installes or ((p.paquet, p.version),):
+                    cle = (p.ligne.fichier, v.ecosysteme, normaliser_nom(v.ecosysteme, nom), version)
+                    self.paquets.setdefault(cle, []).append(p)
         for m in self.inv.manifestes:
             self.lus.add(m.fichier)
             for d in m.declarations:

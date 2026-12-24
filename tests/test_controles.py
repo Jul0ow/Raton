@@ -1281,6 +1281,36 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         self.assertIn("npm-shrinkwrap.json", self.appels_osv()[-1]["fichiers"])  # npm le préfère aussi
         self.assertFalse([e for e in rapport["perimetre"]["non_verifie"] if "shrinkwrap" in e["element"] + e["motif"]])
 
+    def test_lockfile_npm_compare_a_ce_que_npm_installe(self):
+        """osv-scanner reçoit la liste de ce que npm installe, pas l'entrée du dépôt, qui peut lui faire
+        prendre un paquet du registre pour un paquet local."""
+        texte = json.dumps({"lockfileVersion": 3, "packages": {
+            "": {"name": "app"}, "libs/x": {"name": "x", "version": "1.0.0"}, "node_modules/x": {"resolved": "libs/x", "link": True},
+            "node_modules/malin": {"version": "1.0.0", "resolved": "1.0.0"},
+            "node_modules/a/node_modules/malin": {"version": "1.0.0", "Link": True},
+            "node_modules/sain": {"version": "9.0.0", "resolved": "https://registry.npmjs.org/sain/-/sain-2.0.0.tgz"}}})
+        for nom in ("package-lock.json", "web/npm-shrinkwrap.json"):
+            (self.depot / nom).parent.mkdir(exist_ok=True)
+            (self.depot / nom).write_text(texte)
+        self.rapport_osv_analyse()
+        for nom in ("package-lock.json", "web/npm-shrinkwrap.json"):
+            donne = json.loads(self.appels_osv()[-1]["fichiers"][nom])
+            self.assertEqual(sorted((e["name"], e["version"]) for e in donne["packages"].values()),
+                             [("malin", "1.0.0"), ("sain", "2.0.0"), ("sain", "9.0.0")])
+            # Sans `resolved`, osv-scanner ne prend une entrée pour un paquet du registre que sous node_modules.
+            self.assertTrue(all(cle.startswith("node_modules/") and set(e) == {"name", "version"}
+                                for cle, e in donne["packages"].items()))
+            self.assertEqual((self.depot / nom).read_text(), texte)  # le dépôt n'est jamais modifié
+
+    def test_lockfile_npm_illisible_pour_raton(self):
+        """Laissé tel quel à osv-scanner, et déclaré : ses entrées n'ont pas été vérifiées."""
+        for texte in ('{"packages": []}', "{,", "\udcff"):
+            with self.subTest(texte=texte):
+                (self.depot / "package-lock.json").write_text(texte, errors="surrogateescape")
+                rapport = self.rapport_osv_analyse()
+                self.assertIn({"element": "package-lock.json", "motif": "Raton n'a pas pu le lire : donné tel quel à osv-scanner, "
+                               "qui peut ne pas y voir ce que npm installe"}, rapport["perimetre"]["non_verifie"])
+
     def test_dossier_npm_shrinkwrap_declare(self):
         """Un dossier de ce nom suffit à faire ignorer package-lock.json : c'est dit."""
         (self.depot / "package-lock.json").write_text('{"packages": {}}')

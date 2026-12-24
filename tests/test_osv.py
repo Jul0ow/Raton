@@ -637,7 +637,7 @@ class TestConversionOsv(RepTemporaire):
                         f'version = 1\n{paquet}source = {{ registry = "vendor" }}\n',
                         f'version = 1\n{paquet}source = {{ editable = "vendor" }}\n\n{paquet}'
                         'source = { registry = "https://pypi.org/simple" }\n'),
-            # Poetry choisit le dépôt par sa référence, npm lit `resolved` comme une version.
+            # Poetry choisit le dépôt par sa référence ; npm lit ce `resolved` comme une version du registre.
             "poetry.lock": (f'{paquet}[package.source]\ntype = "legacy"\nurl = "vendor"\nreference = "PyPI"\n',),
             "package-lock.json": ('{"packages": {\n"node_modules/malin": {\n"version": "1.0", "resolved": "1.0"}}}\n',),
         }
@@ -650,6 +650,24 @@ class TestConversionOsv(RepTemporaire):
                     eco = "npm" if nom == "package-lock.json" else "PyPI"
                     c, = convertir(self.malin(nom, eco=eco), self.rep)["constats"]
                     self.assertEqual((c["regle"], c["confiance"]), ("MAL-2025-7", "elevee"))
+
+    def test_lockfiles_compares_sur_leur_annonce(self):
+        """Seuls les lockfiles de npm sont relus comme leur gestionnaire : le rapport le dit."""
+        self.assertIn({"element": "yarn.lock, pnpm-lock.yaml et lockfiles Python dont une entrée annonce un autre paquet que celui "
+                       "qui est installé", "motif": "comparés d'après leur annonce ; seuls ceux de npm sont relus comme npm les lit"},
+                      convertir(sortie_osv(), self.rep)["perimetre"]["non_verifie"])
+
+    def test_entree_npm_trompeuse(self):
+        """Le paquet que npm installe est signalé avec sa ligne, même si l'entrée en annonce un autre."""
+        for entree in ('"version": "2.0.0", "resolved": "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz"',
+                       '"version": "1.0.0", "resolved": "1.0.0"',
+                       '"name": "sain", "version": "2.0.0", "resolved": "1.0.0"'):
+            with self.subTest(entree=entree):
+                depot = self.depot(**{"package-lock__json": '{"packages": {\n"node_modules/malin": {\n' + entree + "}}}\n"})
+                c, = convertir(self.malin("package-lock.json", "1.0.0", eco="npm"), depot)["constats"]
+                self.assertEqual(c["confiance"], "elevee")
+                self.assertEqual((c["preuves"][0]["fichier"], c["preuves"][0]["ligne"]), ("package-lock.json", 2))
+                self.assertNotIn("Origine dans ce dépôt", c["description"])  # il vient du registre public
 
     def test_epinglee_dans_un_requirements_que_raton_ne_lit_pas(self):
         """Une ligne illisible fait écarter tout le fichier de l'inventaire : la version épinglée

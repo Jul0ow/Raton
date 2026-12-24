@@ -570,12 +570,13 @@ Trivy dit si une version est vulnérable. Il ne dit pas si les versions sont fig
 |---|---|---|---|---|
 | `raton:lockfile-absent` | un manifeste qui déclare des dépendances, sans lockfile qui le couvre | `version_non_epinglee` | haute | `absence` du lockfile, dans le dossier du manifeste ; `dependance` pour chaque dépendance déclarée sans version exacte |
 | `raton:lockfile-desynchronise` | une dépendance du manifeste absente du lockfile, ou déclarée autrement que ce que le lockfile en recopie (npm, pnpm, Yarn, uv) | `version_non_epinglee` | haute | `dependance`, dans le manifeste |
+| `raton:lockfile-trompeur` | un `package-lock.json` ou un `npm-shrinkwrap.json` dont une entrée n'annonce pas ce que npm installe : adresse d'un autre paquet ou d'une autre version, `resolved` qui n'est pas une adresse (`"1.0.0"`, `"latest"`, `"npm:autre@1.0.0"`), version non exacte, clé à la casse inhabituelle (`Link`) | `dependance_suspecte` | haute | `code` : l'entrée |
 | `raton:source-hors-registre` | une dépendance prise ailleurs que dans un registre : dépôt git, URL d'archive, chemin hors du dépôt ; ou un registre, un index ou un miroir autre que les registres admis, dans un manifeste, un lockfile ou une configuration | `dependance_suspecte` | moyenne | `code` : la ligne qui la déclare |
 | `raton:script-installation` | du code de l'application exécuté à l'installation : scripts `preinstall`, `install`, `postinstall` ou `prepare` de `package.json` ; `.pnpmfile.cjs` ; `setup.py` ; backend de construction placé dans le dépôt (`backend-path` de `pyproject.toml`) | `script_installation` | basse | `code` |
 | `raton:script-installation-dependance` | une dépendance qui exécute du code à son installation : `hasInstallScript` dans `package-lock.json`, `requiresBuild` dans `pnpm-lock.yaml`, paquet Python sans wheel dans `uv.lock` ou `poetry.lock` | `script_installation` | info | `dependance` |
 
 - **Confiance élevée** pour toutes : chaque règle lit un fait écrit dans un fichier.
-- **Un constat par manifeste** pour les deux premières règles, avec une preuve par dépendance concernée, dans la limite de 20. **Un constat par dépendance**, ou par ligne de configuration, pour les trois autres.
+- **Un constat par manifeste** pour les deux premières règles, **par lockfile** pour la troisième, avec une preuve par dépendance concernée, dans la limite de 20. **Un constat par dépendance**, ou par ligne de configuration, pour les trois autres.
 - **Registres admis** : une liste de noms d'hôtes, tenue par l'équipe DevOps dans une entrée du composant (`registres`). Elle compte les registres publics comme ceux de l'entreprise, et chacun s'y ajoute ou s'en retire.
   - Par défaut : PyPI (`pypi.org`, `files.pythonhosted.org`), npm (`registry.npmjs.org`, `registry.yarnpkg.com`) et `jfrog.example.com`. Les registres publics y figurent parce que JFrog les reproduit et que la construction passe par lui : un lockfile écrit sur un poste de développement pointe souvent vers eux.
   - Retirer les registres publics impose que tout passe par JFrog, jusque sur le poste de l'auteur : un lockfile qui pointe vers `registry.npmjs.org` devient alors un constat.
@@ -639,6 +640,7 @@ Dans les deux cas, l'analyse vérifie le résultat : si la plus ancienne des deu
 | `--verbosity error` | seules les erreurs sont journalisées, et chacune est lue (voir plus bas) |
 | `--format json --output-file <fichier>` | la sortie complète, que lit le convertisseur, écrite hors de la copie analysée |
 
+- **Lockfiles de npm.** npm installe ce que désigne l'adresse `resolved`, sans vérifier que `name` et `version` disent la même chose ; et il lit un `resolved` qui n'est pas une adresse comme une version ou un alias du registre. osv-scanner, lui, croit `name` et `version`, ne compare pas un paquet dont le `resolved` n'est pas une adresse, car il le prend pour un paquet local, et ignore une entrée qui a une clé `Link`, que npm ne lit pas. Un auteur pouvait ainsi installer un paquet signalé sans qu'il soit comparé. Raton lit donc `package-lock.json` et `npm-shrinkwrap.json` comme npm, et les remplace, dans la copie, par la liste des paquets que npm installe ; ce que l'entrée annonce y est ajouté si cela diffère. L'entrée trompeuse est aussi un constat des règles de Raton (`raton:lockfile-trompeur`). Vérifié le 2026-12-24 avec `npm ci` (npm 10.9.9), un registre local et 48 entrées truquées ou non, dans l'ancien et le nouveau format ; sur 28 lockfiles publics, 25 406 paquets, la règle ne donne aucun constat. Le côté osv-scanner est lu dans son code.
 - **`npm-shrinkwrap.json` vide.** osv-scanner ignore un `package-lock.json`, sans le dire, dès qu'un `npm-shrinkwrap.json` existe à côté. npm, lui, ne tient pas compte d'un `npm-shrinkwrap.json` vide et installe `package-lock.json` (vérifié avec npm 10.9.9) : un auteur pourrait ainsi soustraire son lockfile à la comparaison. Raton retire donc ce fichier vide de la copie. Un dossier du même nom a le même effet : le rapport déclare alors le `package-lock.json` non comparé.
 - **Taille de la sortie.** osv-scanner recopie la fiche complète de chaque faille, pour chaque lockfile où elle se trouve : sa sortie est lue jusqu'à 200 Mo, contre 50 Mo pour les autres outils. Mesure faite sur une sortie construite avec les fiches réelles de tensorflow, environ 8 Mo par lockfile : une sortie de 300 Mo demande 1,7 Go de mémoire et dix secondes, pour 8 Go accordés au job. La taille d'une vraie sortie sur un grand dépôt reste à mesurer.
 
@@ -668,6 +670,7 @@ Le titre nomme le paquet, la version et l'identifiant `MAL-` ; un paquet signal�
 - **les fichiers qu'osv-scanner ne lit pas**, nommés un par un. Il ne lit que les lockfiles et les fichiers `.txt` dont le nom contient `requirements`, et n'y suit que `-r`. Raton compare sa sortie à son propre inventaire : une dépendance épinglée dans `requirements/base.txt`, dans un fichier de contraintes (`-c`), ou dans un `package.json` ou un `pyproject.toml` sans lockfile est déclarée non comparée, comme un lockfile absent de la sortie ;
 - les fichiers qu'il n'a pas réussi à lire, nommés avec son message, et le `package-lock.json` qu'un dossier `npm-shrinkwrap.json` lui fait ignorer ;
 - les paquets locaux homonymes d'un paquet signalé ;
+- un `yarn.lock`, un `pnpm-lock.yaml` ou un lockfile Python dont une entrée annonce un autre paquet que celui qui est installé : ils sont comparés d'après leur annonce ;
 - les failles connues qu'osv-scanner trouve aussi : écartées, Trivy les donne ;
 - les écosystèmes autres que npm et PyPI, faute de base, par fichier ;
 - ce que fait le code des paquets ;
@@ -863,7 +866,7 @@ Tranchées le 2026-12-07 :
 
 Proposées le 2026-12-07 :
 
-- (24) **Des règles de Raton pour ce que Trivy ne vérifie pas** : lockfile absent ou désynchronisé (sévérité haute), source hors des registres admis, scripts d'installation de l'application et des dépendances. Elles lisent les fichiers sans rien exécuter, et forment un rapport à part. La liste des registres admis, publics comme privés, est une entrée du composant que l'équipe DevOps modifie.
+- (24) **Des règles de Raton pour ce que Trivy ne vérifie pas** : lockfile absent, désynchronisé ou, depuis le 2026-12-24, trompeur (sévérité haute), source hors des registres admis, scripts d'installation de l'application et des dépendances. Elles lisent les fichiers sans rien exécuter, et forment un rapport à part. La liste des registres admis, publics comme privés, est une entrée du composant que l'équipe DevOps modifie.
 - (25) **Un SBOM CycloneDX à chaque revue**, tiré de la sortie de Trivy et conservé avec les rapports.
 
 Tranchées le 2026-12-16 :
