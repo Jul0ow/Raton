@@ -2294,6 +2294,103 @@ class TestPreuvesEtFormat(unittest.TestCase):
         self.assertEqual([s for s in constats.verifier(rapport, racine) if s[1] == "refute"], [])
 
 
+class TestDesynchronisationRemplacements(unittest.TestCase):
+    """`overrides` et `resolutions` remplacent la contrainte d'une dépendance : le lockfile recopie la nouvelle.
+    Formes relevées avec pnpm 10.28.0."""
+
+    def ecarts(self, fichiers):
+        tmp, racine = depot_de(fichiers)
+        self.addCleanup(tmp.cleanup)
+        inv = dependances.inventorier(racine)
+        self.assertEqual(inv.non_verifies, [])
+        return [(p["fichier"], p["paquet"]) for c in dependances.regles(inv, dependances.REGISTRES_PAR_DEFAUT)
+                if c["regle"] == "raton:lockfile-desynchronise" for p in c["preuves"]]
+
+    def pnpm(self, reglages, copie, espace="", nom="sain", declaree="^1.0.0", plus=None):
+        """Un projet qui déclare `nom`, avec ses réglages, et ce que pnpm-lock.yaml en recopie."""
+        copies = "".join(f"      '{n}': {{specifier: '{s}', version: 1.0.0}}\n" for n, s in copie.items())
+        return {"package.json": json.dumps({"name": "app", "version": "1.0.0", "dependencies": {nom: declaree, **(plus or {})}, **reglages}),
+                "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n" + (copies or "      {}\n"),
+                **({"pnpm-workspace.yaml": espace} if espace else {})}
+
+    def test_formes_de_pnpm(self):
+        for reglages, espace, copie in (
+                ({"pnpm": {"overrides": {"sain": "1.0.0"}}}, "", "1.0.0"), ({"resolutions": {"sain": "1.0.0"}}, "", "1.0.0"),
+                ({}, "overrides:\n  sain: 1.0.0\n", "1.0.0"), ({}, "packages: ['.']\noverrides:\n  sain: 1.0.0\n", "1.0.0"),
+                ({"pnpm": {"overrides": {"sain": "npm:malin@^1.0.0"}}}, "", "npm:malin@^1.0.0"),
+                ({"pnpm": {"overrides": {"sain@^1": "1.0.0"}}}, "", "1.0.0"), ({"pnpm": {"overrides": {"sain@>=1 <2 || >3": "1.0.0"}}}, "", "1.0.0"),
+                ({"pnpm": {"overrides": {"app>sain": "1.0.0"}}}, "", "1.0.0"), ({"pnpm": {"overrides": {"app@1>sain@^1": "1.0.0"}}}, "", "1.0.0"),
+                ({"pnpm": {"overrides": {"sain": "https://registry.npmjs.org/sain/-/sain-1.0.0.tgz"}}}, "", "https://registry.npmjs.org/sain/-/sain-1.0.0.tgz"),
+                ({}, "catalog:\n  sain: ~1.0.0\noverrides:\n  sain: 'catalog:'\n", "~1.0.0"), ({}, "catalog:\n  sain: ~1.0.0\noverrides:\n  sain: catalog:default\n", "~1.0.0"),
+                ({}, "catalogs:\n  c:\n    sain: npm:malin@1.0.0\noverrides:\n  sain: catalog:c\n", "npm:malin@1.0.0"),
+                ({"resolutions": {"sain": "catalog:c"}}, "catalogs:\n  c:\n    sain: ~1.0.0\n", "~1.0.0"),
+                ({}, "overrides:\n  sain: link:./local\n", "link:local"), ({}, "overrides:\n  sain: file:local\n", "file:local")):
+            with self.subTest(reglages=reglages, espace=espace):
+                self.assertEqual(self.ecarts(self.pnpm(reglages, {"sain": copie}, espace)), [])
+        self.assertEqual(self.ecarts(self.pnpm({"pnpm": {"overrides": {"@o/sain": "1.0.0"}}}, {"@o/sain": "1.0.0"}, nom="@o/sain")), [])
+        self.assertEqual(self.ecarts(self.pnpm({}, {"sain": "8.4.5"}, "overrides:\n  sain: 8.4.5\n", declaree="catalog:vite")), [])
+        espace = "catalog:\n  JSONStream: ~1.0.0\noverrides:\n  JSONStream: 'catalog:'\n"
+        self.assertEqual(self.ecarts(self.pnpm({}, {"JSONStream": "~1.0.0"}, espace, nom="JSONStream")), [])
+
+    def test_reference_a_une_autre_dependance(self):
+        reglages = {"pnpm": {"overrides": {"sain": "$autre"}}}
+        self.assertEqual(self.ecarts(self.pnpm(reglages, {"sain": "~2.0.0", "autre": "~2.0.0"}, plus={"autre": "~2.0.0"})), [])
+        self.assertEqual(self.ecarts(self.pnpm(reglages, {"sain": "~3.0.0", "autre": "~2.0.0"}, plus={"autre": "~2.0.0"})), [("package.json", "sain")])
+
+    def test_dependance_retiree(self):
+        """« - » : pnpm n'installe pas la dépendance, et le lockfile n'en parle pas."""
+        retrait = {"pnpm": {"overrides": {"sain": "-"}}}
+        self.assertEqual(self.ecarts(self.pnpm(retrait, {"autre": "1.0.0"}, plus={"autre": "1.0.0"})), [])
+        self.assertEqual(self.ecarts(self.pnpm(retrait, {"sain": "^2.0.0"})), [("package.json", "sain")])
+        self.assertEqual(self.ecarts(self.pnpm(retrait, {}, plus={"autre": "1.0.0"})), [("package.json", "autre")])
+
+    def test_membres_de_l_espace_de_travail(self):
+        """Les réglages sont ceux de la racine ; un dossier est écrit relativement à chaque membre."""
+        def depot(racine, membre, copie, espace=""):
+            return {"package.json": json.dumps({"name": "app", **racine}), "pnpm-workspace.yaml": "packages: ['p/*']\n" + espace,
+                    "p/m/package.json": json.dumps({"name": "m", "dependencies": {"sain": "^1.0.0"}, **membre}),
+                    "pnpm-lock.yaml": f"lockfileVersion: '9.0'\nimporters:\n  .: {{}}\n  p/m:\n    dependencies:\n      sain: {{specifier: '{copie}', version: 1.0.0}}\n"}
+        reglage = {"pnpm": {"overrides": {"sain": "1.0.0"}}}
+        self.assertEqual(self.ecarts(depot(reglage, {}, "1.0.0")), [])
+        self.assertEqual(self.ecarts(depot({"pnpm": {"overrides": {"m>sain": "1.0.0"}}}, {}, "1.0.0")), [])
+        self.assertEqual(self.ecarts(depot({}, {}, "link:../../local", "overrides:\n  sain: link:./local\n")), [])
+        for racine, membre in (({}, reglage), ({"pnpm": {"overrides": {"app>sain": "1.0.0"}}}, {})):
+            with self.subTest(racine=racine, membre=membre):
+                self.assertEqual(self.ecarts(depot(racine, membre, "1.0.0")), [("p/m/package.json", "sain")])
+
+    def test_ce_qui_n_est_pas_declare_reste_un_constat(self):
+        for reglages, espace in (({}, ""), ({"pnpm": {"overrides": {"autre": "1.0.0"}}}, ""), ({"pnpm": {"overrides": {"sain": "2.0.0"}}}, ""), ({"pnpm": {"overrides": {"autre>sain": "1.0.0"}}}, ""),
+                                 ({"pnpm": {"overrides": {"sain>autre": "1.0.0"}}}, ""), ({"overrides": {"sain": "1.0.0"}}, ""), ({}, "catalog:\n  sain: 1.0.0\n"), ({}, "overrides:\n  sain: catalog:c\n"),
+                                 ({"pnpm": []}, ""), ({"pnpm": {"overrides": ["sain"]}, "resolutions": 1}, ""), ({"pnpm": {"overrides": {"sain": 1, "": "1.0.0", ">": "1.0.0"}}}, "overrides: 1.0.0\ncatalogs: [x]\ncatalog: x\n")):
+            with self.subTest(reglages=reglages, espace=espace):
+                self.assertEqual(self.ecarts(self.pnpm(reglages, {"sain": "1.0.0"}, espace)), [("package.json", "sain")])
+        # Écrit dans le lockfile seulement : pnpm refuse un lockfile dont les réglages ne sont pas ceux du projet.
+        depot = self.pnpm({}, {"sain": "1.0.0"})
+        depot["pnpm-lock.yaml"] += "overrides:\n  sain: 1.0.0\n"
+        self.assertEqual(self.ecarts(depot), [("package.json", "sain")])
+
+    def test_yarn_2(self):
+        """Relevé dans les lockfiles de jest et de joplin : l'en-tête ne garde que la nouvelle contrainte."""
+        def depot(resolutions, entete, resolution):
+            return {"package.json": json.dumps({"name": "app", "dependencies": {"sain": "^1.0.0"}, "resolutions": resolutions}),
+                    "yarn.lock": f'__metadata:\n  version: 8\n"{entete}":\n  version: 1.0.0\n  resolution: "{resolution}"\n'}
+        correctif = "patch:sain@1.0.0#./.yarn/patches/sain.patch"
+        for resolutions, entete, resolution in (({"sain": "1.x"}, "sain@npm:1.x", "sain@npm:1.0.0"), ({"sain@npm:^1.0.0": "1.x"}, "sain@npm:1.x", "sain@npm:1.0.0"), ({"app/sain": "npm:1.x"}, "sain@npm:1.x", "sain@npm:1.0.0"),
+                                                ({"sain": correctif}, correctif.replace("patch:", "sain@patch:") + "::locator=app%40workspace%3A.", correctif.replace("patch:", "sain@patch:") + "::version=1.0.0&hash=a&locator=app%40workspace%3A.")):
+            with self.subTest(resolutions=resolutions):
+                self.assertEqual(self.ecarts(depot(resolutions, entete, resolution)), [])
+                self.assertEqual(self.ecarts(depot({"autre": "1.x"}, entete, resolution)), [("package.json", "sain")])
+
+    def test_reglages_en_nombre(self):
+        n = 5000
+        debut = time.process_time()
+        noms = {f"s{i}": "^1.0.0" for i in range(n)}
+        self.ecarts(self.pnpm({"pnpm": {"overrides": {f"p{i}>s0": "2.0.0" for i in range(n)} | {k: "1.0.0" for k in noms}}}, {k: "1.0.0" for k in noms}, plus=noms))
+        for cle in ("a/" * 100000, "@" * 200000, "a@" * 100000, ">" * 200000, "a>" * 100000):
+            self.ecarts(self.pnpm({"resolutions": {cle: "x"}}, {"sain": "^1.0.0"}))
+        self.assertLess(time.process_time() - debut, 8)
+
+
 class TestDesynchronisationEspacesEtAlias(unittest.TestCase):
     """Espaces de travail et alias `npm:` : un lockfile à jour ne doit pas passer pour désynchronisé."""
 

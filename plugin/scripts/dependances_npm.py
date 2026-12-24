@@ -97,6 +97,12 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
         if paquets is not None and not isinstance(paquets, list):
             raise ErreurLecture("packages : liste attendue")
         ajout.espace = bool(paquets)
+        ajout.remplacements = _remplacements(doc.get("overrides"))
+        catalogues = doc.get("catalogs")
+        for nom_catalogue, catalogue in [("default", doc.get("catalog")), *(catalogues.items() if isinstance(catalogues, dict) else ())]:
+            for paquet, spec in catalogue.items() if isinstance(catalogue, dict) else ():
+                if isinstance(spec, str):
+                    ajout.catalogues[nom_catalogue, normaliser_nom(ECO, str(paquet))] = masquer_identifiants_url(spec.strip())
     else:
         raise ErreurLecture(f"fichier non reconnu : {nom}")
     ajout.verser(inv, posixpath.join(dossier_de(fichier), "package.json"))
@@ -113,13 +119,15 @@ class _Ajout:
         self.scripts: list[Ligne] = []
         self.espace = False
         self.resolutions: set[tuple[str, str]] = set()
+        self.remplacements: set[tuple[str | None, str, str]] = set()
+        self.catalogues: dict[tuple[str, str], str] = {}
         self.verrous: list[Verrou] = []
         self.registres: list[Registre] = []
 
     def verser(self, inv: Inventaire, fichier_manifeste: str):
         inv.verrous += self.verrous
         inv.registres += self.registres
-        if self.declarations is None and not self.scripts and not self.espace:
+        if self.declarations is None and not (self.scripts or self.espace or self.remplacements or self.catalogues):
             return
         manifeste = next((m for m in inv.manifestes if m.ecosysteme == ECO and m.fichier == fichier_manifeste), None)
         if manifeste is None:
@@ -129,6 +137,8 @@ class _Ajout:
         manifeste.nom = manifeste.nom or self.nom
         manifeste.scripts += self.scripts
         manifeste.resolutions |= self.resolutions
+        manifeste.remplacements |= self.remplacements
+        manifeste.catalogues |= self.catalogues
         manifeste.espace_de_travail = manifeste.espace_de_travail or self.espace
 
 
@@ -339,6 +349,30 @@ def _package_json(fichier, lignes, doc, ajout):
         m = re.search(r"(?:^|/)((?:@[^/]+/)?[^/]+)$", cle)  # « parent/**/paquet » : le dernier nom est remplacé
         if m and isinstance(valeur, str):
             ajout.resolutions.add((m.group(1), masquer_identifiants_url(valeur.strip())))
+    pnpm = doc.get("pnpm")
+    ajout.remplacements = _remplacements(resolutions) | _remplacements(pnpm.get("overrides") if isinstance(pnpm, dict) else None)
+
+
+_NOM_PAQUET = r"(?:@[^/@]+/)?[^/@]+"
+
+
+def _remplacements(table):
+    """Contraintes que pnpm et Yarn remplacent, sélecteurs lus comme eux : `parent@1>nom@^1` pour pnpm,
+    `parent/nom@npm:^1` pour Yarn. Les plages qu'ils visent ne sont pas gardées."""
+    resultat = set()
+    for cle, valeur in table.items() if isinstance(table, dict) else ():
+        if not isinstance(cle, str) or not isinstance(valeur, str):
+            continue
+        if m := re.search(r"[^ |@]>", cle):
+            parent, cible = cle[:m.start() + 1], cle[m.end():]
+        elif m := re.search(rf"(?:^|/)({_NOM_PAQUET}(?:@[^/]+)?)$", cle):
+            parent, cible = cle[:m.start()], m.group(1)
+        else:
+            parent, cible = "", cle
+        parent, cible = (re.match(_NOM_PAQUET, s) for s in (parent, cible))
+        if cible:
+            resultat.add((parent and parent.group(), normaliser_nom(ECO, cible.group()), masquer_identifiants_url(valeur.strip())))
+    return resultat
 
 
 # --- Ce qu'un lockfile installe -------------------------------------------------------
@@ -958,7 +992,8 @@ def _yarn_berry(fichier, lignes, doc, ajout):
             # Yarn écrit `npm:^1.0.0` pour la plage `^1.0.0` du manifeste ; un alias
             # `npm:bar@^1.0.0` reste tel quel, comme dans le manifeste.
             plage = plage[4:] if plage.startswith("npm:") and "@" not in plage[4:] else plage
-            contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage))
+            # Il ajoute au correctif d'un paquet le projet qui le porte : `patch:…#./x.patch::locator=…`.
+            contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage.partition("::")[0]))
         paquets.append(_paquet_yarn_berry(descripteurs, entree, citer(fichier, lignes, index.get(str(cle), 1))))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, {"*": contraintes}))
 

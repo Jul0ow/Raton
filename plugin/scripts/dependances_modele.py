@@ -66,6 +66,9 @@ class Manifeste:
     espace_de_travail: bool  # déclare des membres (workspaces, [tool.uv.workspace])
     nom: str | None = None  # nom du paquet que le manifeste décrit (`name` de package.json)
     resolutions: set[tuple[str, str]] = field(default_factory=set)  # (paquet, valeur) de `resolutions` de package.json
+    # `overrides` de pnpm et `resolutions` : (paquet qui déclare la dépendance ou None, dépendance, nouvelle contrainte)
+    remplacements: set[tuple[str | None, str, str]] = field(default_factory=set)
+    catalogues: dict[tuple[str, str], str] = field(default_factory=dict)  # pnpm : (catalogue, paquet) → contrainte
 
 
 @dataclass(frozen=True)

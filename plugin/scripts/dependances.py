@@ -365,20 +365,53 @@ def _lockfile_absent(inv: Inventaire):
     return resultat
 
 
-def _en_accord(verrou: Verrou, manifeste: Manifeste, declaration: Declaration, noms_du_verrou) -> bool:
+def _remplacements(inv: Inventaire, verrou: Verrou):
+    """{(paquet qui déclare la dépendance ou None, dépendance): contraintes} : les remplacements que déclare
+    le projet du lockfile, références `$paquet` et catalogues de pnpm résolus."""
+    resultat = {}
+    for m in inv.manifestes:
+        if m.ecosysteme != verrou.ecosysteme or dossier_de(m.fichier) != dossier_de(verrou.fichier):
+            continue
+        directes = {d.paquet: d.spec for d in m.declarations if not d.pair}
+        for parent, nom, valeur in m.remplacements:
+            if valeur.startswith("$"):
+                valeur = directes.get(valeur[1:], valeur)
+            elif valeur.startswith("catalog:"):
+                valeur = m.catalogues.get((valeur[8:] or "default", nom), valeur)
+            resultat.setdefault((parent, nom), set()).add(valeur)
+    return resultat
+
+
+def _remplacement_ecrit(valeur, verrou: Verrou, manifeste: Manifeste):
+    """La contrainte d'un remplacement telle que le lockfile la recopie : pnpm écrit un dossier relativement
+    au manifeste, Yarn 2 et suivants ajoutent `npm:`, que la lecture retire."""
+    m = re.match(r"(link:|file:)(?!/)(.*)", valeur)
+    if m:
+        chemin = posixpath.join("/", dossier_de(verrou.fichier), m.group(2))
+        return m.group(1) + posixpath.relpath(chemin, posixpath.join("/", dossier_de(manifeste.fichier)))
+    return normaliser_spec(valeur[4:] if valeur.startswith("npm:") and "@" not in valeur[4:] else valeur)
+
+
+def _en_accord(verrou: Verrou, manifeste: Manifeste, declaration: Declaration, noms_du_verrou, remplacements) -> bool:
     """Le lockfile recopie-t-il la déclaration ? S'il recopie les contraintes du manifeste
     (importers de pnpm, racine de package-lock.json, descripteurs de yarn.lock), elles
     décident : un alias `npm:` y figure sous son nom, alors que le paquet installé porte le
-    nom réel. Sinon, le paquet doit figurer dans le lockfile."""
+    nom réel. Un réglage du projet (`overrides`, `resolutions`) peut remplacer la contrainte, et le lockfile
+    recopie alors la nouvelle ; « - » retire la dépendance. Sinon, le paquet doit figurer dans le lockfile."""
     nom = normaliser_nom(declaration.ecosysteme, declaration.paquet)
     recopie = verrou.recopie.get(manifeste.fichier, verrou.recopie.get("*"))
-    if recopie is not None and nom in recopie:
-        return normaliser_spec(declaration.spec) in recopie[nom]
-    return recopie is None and nom in noms_du_verrou
+    if recopie is None:
+        return nom in noms_du_verrou
+    valeurs = remplacements.get((None, nom), set()) | remplacements.get((manifeste.nom, nom), set())
+    if nom not in recopie:
+        return "-" in valeurs
+    return normaliser_spec(declaration.spec) in recopie[nom] or any(
+        _remplacement_ecrit(v, verrou, manifeste) in recopie[nom] for v in valeurs)
 
 
 def _desynchronise(inv: Inventaire):
     noms = {id(v): {normaliser_nom(v.ecosysteme, p.paquet) for p in v.paquets} for v in inv.verrous}
+    remplacements = {id(v): _remplacements(inv, v) for v in inv.verrous}
     couvrants = {id(m): _verrous_couvrants(inv, m) for m in inv.manifestes}
     # Membres d'un espace de travail, par lockfile : une dépendance entre membres est un lien
     # local, que Yarn 1 ne recopie pas dans yarn.lock.
@@ -398,7 +431,7 @@ def _desynchronise(inv: Inventaire):
         ecarts = [d for d in m.declarations if d.source is None and not d.pair
                   and not d.spec.startswith("workspace:")
                   and normaliser_nom(d.ecosysteme, d.paquet) not in locaux
-                  and not any(_en_accord(v, m, d, noms[id(v)]) for v in verrous)]
+                  and not any(_en_accord(v, m, d, noms[id(v)], remplacements[id(v)]) for v in verrous)]
         if not ecarts:
             continue
         cites = ", ".join(d.paquet for d in ecarts[:10]) + (" …" if len(ecarts) > 10 else "")
