@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -51,8 +52,8 @@ _SOURCE = re.compile(r"(?i)^(?:git\+|git:|ssh:|https?:|file:|link:|portal:|githu
 _RACCOURCI_GITHUB = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
 
 
-def reconnait(nom: str) -> bool:
-    return nom in NOMS
+def reconnait(chemin: str) -> bool:
+    return posixpath.basename(chemin) in NOMS
 
 
 def lire(fichier: str, texte: str, inv: Inventaire) -> None:
@@ -257,37 +258,110 @@ def _package_json(fichier, lignes, doc, ajout):
 
 # --- package-lock.json et npm-shrinkwrap.json -----------------------------------------
 
+VERROUS_NPM = ("package-lock.json", "npm-shrinkwrap.json")
+_HTTP = re.compile(r"(?i)^https?:")
+_ARCHIVE = re.compile(r"(?i)\.(?:tgz|tar|tar\.gz)$")
+# …/<paquet>/-/<paquet>-<version>.tgz ; Artifactory répète la portée dans le nom du fichier.
+_ADRESSE_REGISTRE = re.compile(r"(?:^|/)((?:@[^/]+/)?([^/]+))/-/(?:@[^/]+/)?([^/]+)\.tgz$")
+_CHAMPS_NPM = {"name", "version", "resolved", "link"}
+
+
+def paquet_de_l_adresse(url):
+    """(nom, version) du paquet qu'une adresse de registre npm désigne ; None si elle a une autre
+    forme. npm la lit selon WHATWG : « \\ » y vaut « / », et « https:hôte » « https://hôte »."""
+    try:
+        chemin = posixpath.normpath(unquote(urlsplit(re.sub(r"(?i)^(https?:)/*", r"\1//", url.replace("\\", "/"))).path))
+    except ValueError:
+        return None
+    m = _ADRESSE_REGISTRE.search(chemin)
+    if m is None or not m.group(3).startswith(m.group(2) + "-"):
+        return None
+    return m.group(1), m.group(3)[len(m.group(2)) + 1:]
+
+
+def _nom_et_version(spec):
+    """`nom@version` ; l'arobase d'une portée ne sépare rien."""
+    i = spec.rfind("@")
+    return (spec[:i], spec[i + 1:]) if i > 0 else (spec, "")
+
+
+def _version_fixee(version):
+    """La version si elle est exacte, sans les « = » et « v » que npm ignore ; vide sinon."""
+    version = version.strip().lstrip("= ")
+    return version.removeprefix("v") if _EXACTE.match(version) else ""
+
+
+def _ce_que_npm_installe(dossier, nom, version, resolu):
+    """(paquets que npm peut installer, écart avec ce que l'entrée annonce ou None). `dossier` est
+    le nom sous node_modules ; `resolu`, ce qui remplace le registre, ou None. Vérifié avec npm
+    10.9.9 : l'adresse décide du paquet, pas `name` ni `version` ; et npm lit ce qui n'est ni une
+    adresse ni un chemin comme une version, une étiquette ou un alias du registre, alors
+    qu'osv-scanner y voit un paquet local, qu'il ne compare pas."""
+    fixee = _version_fixee(version)
+    annonce = (nom, fixee)
+    if resolu is None:
+        if not version:
+            return [], None  # npm retire l'entrée
+        return [annonce], None if fixee else f"version « {version[:60]} » : la version installée n'est pas fixée"
+    if _HTTP.match(resolu):
+        reel = paquet_de_l_adresse(resolu)
+        if reel is None:
+            return [annonce], None
+        if reel[0] == nom and (not version or reel[1].partition("+")[0] == fixee.partition("+")[0]):
+            return [reel, annonce] if fixee else [reel], None
+        return ([reel, annonce] if fixee else [reel],
+                f"annonce {nom[:80]} {version[:60]}, npm installe {reel[0][:80]} {reel[1][:60]}")
+    if _SOURCE.match(resolu):
+        vcs = not re.match(r"(?i)file:|link:|portal:|[./~]", resolu)
+        return [annonce] if vcs or _ARCHIVE.search(resolu) else [], None  # un dossier ne vient d'aucun registre
+    _, alias, cible = resolu.rpartition("npm:")
+    vrai_nom, etiquette = _nom_et_version(cible) if alias else (dossier, resolu.rpartition("@")[2])
+    vraie = _version_fixee(etiquette)
+    suite = f"npm installe {vrai_nom[:80]} {vraie[:60]}" if vraie else "la version installée n'est pas fixée"
+    return [(vrai_nom, vraie), annonce], f"« {resolu[:60]} » au lieu d'une adresse : {suite}"
+
+
+def _paquet_npm(dossier, nom, entree, ligne, script=False):
+    """Paquet d'une entrée de package-lock.json. `nom` : le nom annoncé, s'il n'est pas celui du dossier."""
+    version, resolu = masquer_identifiants_url(_texte(entree.get("version"))), entree.get("resolved")
+    affichee = version
+    nom = nom if isinstance(nom, str) and nom else dossier
+    if version.startswith("npm:"):
+        nom, version = _nom_et_version(version[4:])
+    if not isinstance(resolu, str) or not resolu:
+        resolu, version = (version, "") if _source(version) else (None, version)
+    resolu = resolu and masquer_identifiants_url(resolu)  # avant toute coupe
+    installes, ecart = ([], None) if entree.get("link") else _ce_que_npm_installe(dossier, nom, version, resolu)
+    if cles := sorted(c for c in entree if c.casefold() in _CHAMPS_NPM and c not in _CHAMPS_NPM):
+        # osv-scanner lit les clés sans tenir compte de la casse : « Link » lui fait ignorer l'entrée.
+        cle = f"clé « {cles[0]} », que npm ignore et que d'autres outils lisent"
+        ecart = f"{ecart} ; {cle}" if ecart else cle
+    adresse = resolu is not None and (_HTTP.match(resolu) or _SOURCE.match(resolu) or entree.get("link"))
+    return Paquet(dossier, affichee, ligne, resolu if adresse else None, script,
+                  installes=tuple(dict.fromkeys(installes)), ecart=ecart)
+
 
 def _package_lock(fichier, lignes, doc, ajout):
     doc = _table(doc, fichier)
     dossier = dossier_de(fichier)
     index = _index_cles_json(lignes)
     paquets, recopie = [], {}
-    if "packages" in doc:
+    if doc.get("packages") is not None:  # nul, npm lit `dependencies`
         for cle, entree in _table(doc["packages"], "packages").items():
             entree = _table(entree, f"packages.{cle}")
-            if "node_modules/" not in f"/{cle}":
+            chemin = posixpath.normpath(cle) if cle else ""  # npm lit la clé comme un chemin
+            if "/node_modules/" not in f"/{chemin}":
                 recopie[_manifeste_couvert(dossier, cle)] = _contraintes(entree, f"packages.{cle}")
                 continue
-            nom = cle[cle.rindex("node_modules/") + len("node_modules/"):]
-            resolu = entree.get("resolved")
-            source = masquer_identifiants_url(resolu) if isinstance(resolu, str) else None
-            paquets.append(Paquet(nom, masquer_identifiants_url(_texte(entree.get("version"))),
-                                  citer(fichier, lignes, index.get(cle, 1)),
-                                  source, entree.get("hasInstallScript") is True))
+            paquets.append(_paquet_npm(chemin.rpartition("node_modules/")[2], entree.get("name"), entree,
+                                       citer(fichier, lignes, index.get(cle, 1)), entree.get("hasInstallScript") is True))
     else:
         # lockfileVersion 1 : arbre `dependencies` imbriqué, parcouru sans récursion.
         pile = [(nom, entree) for nom, entree in reversed(list(_table(doc.get("dependencies"), "dependencies").items()))]
         while pile:
             nom, entree = pile.pop()
             entree = _table(entree, f"dependencies.{nom}")
-            version = _texte(entree.get("version"))
-            resolu = entree.get("resolved")
-            if not isinstance(resolu, str) and _source(version):
-                resolu = version
-            source = masquer_identifiants_url(resolu) if isinstance(resolu, str) else None
-            paquets.append(Paquet(nom, masquer_identifiants_url(version), citer(fichier, lignes, index.get(nom, 1)),
-                                  source, False))
+            paquets.append(_paquet_npm(nom, None, entree, citer(fichier, lignes, index.get(nom, 1))))
             pile += reversed(list(_table(entree.get("dependencies"), f"dependencies.{nom}.dependencies").items()))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie))
 
@@ -324,6 +398,7 @@ def _pnpm_lock(fichier, lignes, doc, ajout):
             version = _texte(entree.get("version"))
         version = masquer_identifiants_url(version)
         resolution = _table(entree.get("resolution"), f"packages.{cle}.resolution")
+        local = False
         if isinstance(resolution.get("tarball"), str):
             source = masquer_identifiants_url(resolution["tarball"])
         elif resolution.get("type") == "git" and isinstance(resolution.get("repo"), str):
@@ -332,11 +407,11 @@ def _pnpm_lock(fichier, lignes, doc, ajout):
                 source += "#" + resolution["commit"]
             source = masquer_identifiants_url(source)
         elif resolution.get("type") == "directory" and isinstance(resolution.get("directory"), str):
-            source = resolution["directory"]
+            source, local = resolution["directory"], True
         else:
             source = None
         paquets.append(Paquet(nom, version, citer(fichier, lignes, index.get(str(cle), 1)), source,
-                              entree.get("requiresBuild") is True))
+                              entree.get("requiresBuild") is True, local))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie))
 
 

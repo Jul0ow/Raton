@@ -73,9 +73,17 @@ COURTES_PIP = {"-i": "--index-url", "-f": "--find-links", "-e": "--editable", "-
                "-c": "--constraint", "-C": "--config-settings"}
 
 
-def reconnait(nom: str) -> bool:
+def _format_pip(chemin: str) -> bool:
+    """Fichier au format pip d'après son chemin : un nom qui contient `requirements`, comme pour
+    osv-scanner, ou un fichier d'un dossier `requirements/` (`requirements/base.txt`)."""
+    *dossiers, nom = chemin.split("/")
+    return nom.endswith((".txt", ".in")) and ("requirements" in nom or "requirements" in dossiers)
+
+
+def reconnait(chemin: str) -> bool:
+    nom = posixpath.basename(chemin)
     return bool(
-        re.fullmatch(r"requirements.*\.(txt|in)", nom)
+        _format_pip(chemin)
         or nom in {"pyproject.toml", "setup.py", "setup.cfg", "uv.lock", "poetry.lock", "pylock.toml",
                    "pip.conf", "uv.toml", "poetry.toml"}
         or re.fullmatch(r"pylock\.[^/]+\.toml", nom)
@@ -89,7 +97,7 @@ def lire(fichier: str, texte: str, inv: Inventaire, requirements: bool = False) 
     nom = posixpath.basename(fichier)
     lignes = texte.splitlines()
     partiel = Inventaire()
-    if requirements or nom.startswith("requirements"):
+    if requirements or _format_pip(fichier):
         _requirements(fichier, lignes, partiel)
     elif nom == "pyproject.toml":
         _pyproject(fichier, lignes, _toml(texte), partiel)
@@ -652,8 +660,12 @@ def _uv_lock(fichier, lignes, doc, inv):
         else:
             origine = next((masquer_identifiants_url(source[c]) for c in ("url", "path", "directory", "editable", "virtual")
                             if isinstance(source.get(c), str)), None)
+        # uv retient la première source qu'il reconnaît, dans cet ordre : une clé de trop ne fait
+        # pas d'un paquet du registre un paquet local.
+        local = (not any(c in source for c in ("registry", "git", "url", "path"))
+                 and any(isinstance(source.get(c), str) for c in ("directory", "editable", "virtual")))
         paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, bool(sdist) and not roues))
+                              origine, bool(sdist) and not roues, local))
         if membre is not None:
             manifeste = posixpath.normpath(posixpath.join(dossier, membre, "pyproject.toml"))
             contraintes = recopie.setdefault(manifeste, {})
@@ -689,7 +701,8 @@ def _poetry_lock(fichier, lignes, doc, inv):
         else:
             origine = masquer_identifiants_url(url)
         script = bool(noms) and not any(n.endswith(".whl") for n in noms)
-        paquets.append(Paquet(nom, str(entree.get("version", "")), citer(fichier, lignes, numero), origine, script))
+        paquets.append(Paquet(nom, str(entree.get("version", "")), citer(fichier, lignes, numero), origine, script,
+                              url is not None and source.get("type") == "directory"))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 
@@ -720,7 +733,8 @@ def _pylock(fichier, lignes, doc, inv):
             origine = _source_fichiers(index, urls)
         script = bool(sdist) and not roues
         paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, script))
+                              origine, script, isinstance(repertoire.get("path"), str)
+                              and not any(c in entree for c in ("vcs", "archive", "sdist", "wheels"))))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 

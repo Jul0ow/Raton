@@ -1,0 +1,3 @@
+[[IgnoredVulns]]
+id = "MAL-2025-41336"
+reason = "Faux positif : typescript-5.4 est le paquet de compatibilité de TypeScript 5.4"

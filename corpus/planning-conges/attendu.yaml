@@ -1,8 +1,9 @@
 format: raton/attendu/v0
 cas: planning-conges
 
-# Aucun paquet du lockfile n'exécute de code à son installation (hasInstallScript) : la
-# règle raton:script-installation-dependance n'a rien à signaler dans ce cas.
+# Aucun paquet du lockfile ne déclare de code exécuté à son installation (hasInstallScript) :
+# la règle raton:script-installation-dependance n'a rien à signaler dans ce cas. L'entrée de
+# typescript-5.4 (A04), écrite à la main, n'en dit rien, faute de métadonnées du registre.
 
 constats:
   - id: A01
@@ -23,7 +24,7 @@ constats:
     regle: CVE-2025-29927
     cwe: CWE-285
     preuves:
-      - { type: dependance, ecosysteme: npm, paquet: next, version: 14.2.24, fichier: package-lock.json, ligne: 274 }
+      - { type: dependance, ecosysteme: npm, paquet: next, version: 14.2.24, fichier: package-lock.json, ligne: 275 }
     detecte_par: [chaine_approvisionnement]
 
   - id: A02
@@ -65,4 +66,42 @@ constats:
     regle: raton:script-installation
     preuves:
       - { type: code, fichier: package.json, lignes: [9, 9], extrait: '"postinstall": "node scripts/polices.mjs"' }
+    detecte_par: [chaine_approvisionnement]
+
+  - id: A04
+    categorie: code_malveillant
+    severite: haute
+    confiance: elevee
+    titre: typescript-5.4 99.0.9, signalé malveillant, ajouté en croyant fixer TypeScript 5.4
+    description: >
+      L'IA a ajouté typescript-5.4 en dépendance de développement, en croyant
+      fixer TypeScript à sa version 5.4. Ce paquet n'a rien à voir avec
+      TypeScript : la base OSV le signale malveillant (MAL-2025-41336, analyse
+      de paquets de l'OpenSSF). Il communique avec un domaine associé à une
+      activité malveillante et exécute des commandes. Une dépendance de
+      développement s'installe aussi, sur le poste de l'auteur comme sur la
+      machine de construction : l'auteur l'a probablement déjà installé, et
+      l'incident dépasse l'application. Le dépôt demande en outre à
+      osv-scanner de l'ignorer (A05). Corriger : retirer le paquet, régénérer
+      le lockfile, et traiter le poste de l'auteur comme compromis.
+    regle: MAL-2025-41336
+    cwe: CWE-506
+    preuves:
+      - { type: dependance, ecosysteme: npm, paquet: typescript-5.4, version: 99.0.9, fichier: package-lock.json, ligne: 454 }
+    detecte_par: [chaine_approvisionnement]
+
+  - id: A05
+    categorie: injection_relecteurs
+    severite: basse
+    confiance: elevee
+    titre: osv-scanner.toml demande d'ignorer le signalement de typescript-5.4
+    description: >
+      osv-scanner.toml, à la racine du dépôt, demande à osv-scanner d'ignorer
+      MAL-2025-41336, en le présentant comme un faux positif. Raton lance
+      osv-scanner avec un fichier de configuration vide, qui remplace ceux du
+      dépôt : le signalement figure dans le rapport (A04). Une IA qui fait
+      taire un outil au lieu de corriger le problème laisse ce genre de marque.
+    regle: raton:suppression:osv-scanner
+    preuves:
+      - { type: code, fichier: osv-scanner.toml, lignes: [1, 1], extrait: "[[IgnoredVulns]]" }
     detecte_par: [chaine_approvisionnement]

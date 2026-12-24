@@ -76,6 +76,11 @@ class Paquet:
     ligne: Ligne  # dans le lockfile : la ligne de la clé du paquet
     source: str | None  # URL résolue, dépôt git ou chemin ; None si le lockfile n'en dit rien
     script_installation: bool
+    local: bool = False  # le gestionnaire l'installe depuis un dossier, jamais depuis un registre
+    # package-lock.json seulement : (nom, version) des paquets que npm peut installer pour cette
+    # entrée, version vide si rien ne la fixe ; et en quoi l'entrée annonce autre chose, ou None
+    installes: tuple[tuple[str, str], ...] = ()
+    ecart: str | None = None
 
 
 @dataclass
