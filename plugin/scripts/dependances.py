@@ -457,33 +457,39 @@ RISQUE_SOURCE = (
 )
 
 
+def _gestionnaire(fichier):
+    """Outil qui installe depuis ce lockfile."""
+    nom = posixpath.basename(fichier)
+    return {"yarn.lock": "Yarn", "uv.lock": "uv", "poetry.lock": "Poetry"}.get(
+        nom, "pnpm" if nom.startswith("pnpm-lock.") else "l'installateur" if nom.startswith("pylock.") else "npm")
+
+
 def _lockfile_trompeur(inv: Inventaire, admis):
-    """Un constat par package-lock.json dont une entrée fait installer autre chose que ce qu'elle
-    annonce : les outils, et l'humain, lisent l'annonce."""
+    """Un constat par lockfile dont une entrée fait installer autre chose que ce qu'elle annonce : les
+    outils, et l'humain, lisent l'annonce."""
     resultat = []
     for v in inv.verrous:
-        if posixpath.basename(v.fichier) not in dependances_npm.VERROUS_NPM:
-            continue
         ecarts = []
         for p in v.paquets:
             ecart = p.ecart
             # Ailleurs que sur un registre admis, l'adresse est déjà un constat.
-            if ecart is None and p.source is not None and _genre_source(p.source, False) == "url" \
-                    and hote_url(p.source) in admis and dependances_npm.paquet_de_l_adresse(p.source) is None:
-                ecart = "adresse de registre dont Raton ne peut pas lire le paquet"
+            if ecart is None and p.adresse_opaque and _genre_source(p.source or "", False) == "url" and hote_url(p.source) in admis:
+                ecart = "adresse de registre qui ne nomme pas le paquet annoncé"
             if ecart is not None:
                 ecarts.append((p, ecart))
         if not ecarts:
             continue
+        outil = _gestionnaire(v.fichier)
         cites = " ; ".join(f"{p.paquet[:80]} ({ecart})" for p, ecart in ecarts[:ECARTS_CITES])
         if len(ecarts) > ECARTS_CITES:
             cites += f" ; et {len(ecarts) - ECARTS_CITES} autre(s)"
-        description = (f"Dans {v.fichier}, npm n'installe pas ce que l'entrée annonce, ou rien ne permet de le savoir : "
-                       f"{cites}. npm n'écrit pas de telles entrées lui-même : elles peuvent cacher un paquet malveillant "
+        auteur = "l'outil qui l'a écrit" if outil == "l'installateur" else outil
+        description = (f"Dans {v.fichier}, {outil} n'installe pas ce que l'entrée annonce, ou rien ne permet de le savoir : "
+                       f"{cites}. Aucun outil n'écrit de telles entrées lui-même : elles peuvent cacher un paquet malveillant "
                        "ou vulnérable aux outils qui lisent le lockfile. Corriger : supprimer le lockfile, le régénérer "
-                       "avec npm depuis package.json, et demander à l'auteur d'où vient l'entrée.")
+                       f"avec {auteur} depuis le manifeste, et demander à l'auteur d'où vient l'entrée.")
         resultat.append(_constat("raton:lockfile-trompeur", "dependance_suspecte", "haute",
-                                 f"{v.fichier[:100]} : {len(ecarts)} entrée(s) n'annoncent pas ce que npm installe", description,
+                                 f"{v.fichier[:100]} : {len(ecarts)} entrée(s) n'annoncent pas ce que {outil} installe", description,
                                  _preuves_lignes(inv, v.ecosysteme, [("dependance", p.paquet, p.ligne) for p, _ in ecarts]),
                                  cwe="CWE-345"))
     return resultat

@@ -28,7 +28,7 @@ MASQUE = "***"
 # dernier « @ » avant le chemin. Un « @ » du chemin (`/@types/node`) n'en fait pas partie.
 # Des identifiants vides (`https://@hôte`) ne cachent rien : ils ne sont pas masqués, sinon
 # l'extrait cité ne se retrouverait plus dans le fichier (« *** » y vaut au moins un caractère).
-_IDENTIFIANTS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s\"'<>`,]+@")
+_IDENTIFIANTS = re.compile(r"(://)[^/?#\s\"'<>`,]+@")  # le schéma n'est pas lu : le chercher serait lent sur un texte piégé
 
 
 class ErreurLecture(ValueError):
@@ -77,10 +77,11 @@ class Paquet:
     source: str | None  # URL résolue, dépôt git ou chemin ; None si le lockfile n'en dit rien
     script_installation: bool
     local: bool = False  # le gestionnaire l'installe depuis un dossier, jamais depuis un registre
-    # package-lock.json seulement : (nom, version) des paquets que npm peut installer pour cette
-    # entrée, version vide si rien ne la fixe ; et en quoi l'entrée annonce autre chose, ou None
+    # (nom, version) des paquets que le gestionnaire peut installer pour cette entrée, version vide
+    # si rien ne la fixe ; vide pour un dossier, qui ne vient d'aucun registre
     installes: tuple[tuple[str, str], ...] = ()
-    ecart: str | None = None
+    ecart: str | None = None  # en quoi l'entrée annonce autre chose que ce qui est installé
+    adresse_opaque: bool = False  # l'adresse du paquet ne le nomme pas : elle peut en cacher un autre
 
 
 @dataclass

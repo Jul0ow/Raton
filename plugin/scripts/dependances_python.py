@@ -18,6 +18,7 @@ import posixpath
 import re
 import shlex
 import tomllib
+from urllib.parse import unquote, urlsplit
 
 from dependances_modele import (
     Declaration,
@@ -42,6 +43,7 @@ from dependances_modele import (
 ECO = "pypi"
 
 _NOM = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+NOM_REGISTRE = re.compile(_NOM, re.A)
 _EXIGENCE = re.compile(rf"^(?P<nom>{_NOM})\s*(?:\[(?P<extras>[^\]]*)\])?\s*(?P<reste>.*)$", re.S)
 _CLAUSE = r"\s*(?:~=|===|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+\s*"
 _SPEC = re.compile(rf"^(?:{_CLAUSE}(?:,{_CLAUSE})*)?$")
@@ -644,6 +646,73 @@ def _paquets_du_lockfile(lignes, table, entrees):
     return resultat
 
 
+def _segment(adresse):
+    """Nom du fichier que donne une adresse ou un chemin."""
+    if not _SCHEMA.match(adresse):
+        return posixpath.basename(adresse.replace("\\", "/"))
+    try:
+        return unquote(posixpath.basename(urlsplit(adresse.strip().replace("\\", "/")).path))
+    except ValueError:
+        return ""
+
+
+_SYNONYMES = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc", "rev": "post", "r": "post"}
+
+
+def _version_normale(version):
+    """Assez de la normalisation de PEP 440 pour reconnaître une version écrite de deux façons."""
+    publique, _, locale = version.strip().lower().partition("+")
+    publique = re.sub(r"-(\d+)$", r".post\1", publique.removeprefix("v"))
+    m = re.match(r"(?:\d+!)?\d+(?:\.\d+)*", publique)
+    fin = m.end() if m else 0
+    numeros = [n.lstrip("0") for n in re.split(r"([.!])", publique[:fin])]
+    suite = [_SYNONYMES.get(s, s.lstrip("0")) for s in re.findall(r"[0-9]+|[a-z]+", publique[fin:])]
+    return re.sub(r"\.+$", "", "".join(numeros)), [s for s in suite if s], re.sub(r"[-_.]+", ".", locale)
+
+
+def _designe(fichier, nom, version):
+    """(nom, version, même paquet que l'annonce ?) lus dans un nom de roue ou d'archive ; None s'il n'en
+    dit rien. Un nom de fichier ne dépasse pas 255 caractères : plus long, il ralentirait la lecture."""
+    m = _ARCHIVE.search(fichier) if len(fichier) <= 255 else None
+    morceaux = fichier[:m.start()].split("-") if m else []
+    if m and m.group(1).lower() == "whl":
+        candidats = [(morceaux[0], morceaux[1])] if len(morceaux) in (5, 6) else []
+    else:  # le nom comme la version peuvent contenir un tiret
+        candidats = [("-".join(morceaux[:i]), "-".join(morceaux[i:])) for i in range(len(morceaux) - 1, 0, -1)]
+        candidats = [(n, v) for n, v in candidats if re.match(r"v?\d", v)]
+    for n, v in candidats:
+        if normaliser_nom(ECO, n) == normaliser_nom(ECO, nom) and (not version or _version_normale(v) == _version_normale(version)):
+            return nom, v, True
+    return (*candidats[0], False) if candidats else None
+
+
+def _paquet_verrou(outil, entree, ligne, source, fichiers, script, local=False, direct=False, ecarts=()):
+    """Paquet d'une entrée d'un lockfile Python. Vérifié avec uv 0.11.32 et Poetry 2.4.3 : le fichier
+    désigné décide, pas le nom annoncé. `fichiers` : les adresses, chemins et noms qui le donnent ;
+    `direct` : ce n'est pas un index qui les sert, et une archive de sources peut y porter n'importe
+    quel nom."""
+    nom, version = (masquer_identifiants_url(str(entree.get(c, ""))) for c in ("name", "version"))
+    ecarts, reels, opaque = list(ecarts), [], False
+    for fichier in dict.fromkeys(_segment(f) for f in fichiers if isinstance(f, str)):
+        designe = _designe(masquer_identifiants_url(fichier), nom, version)
+        if designe is None:
+            opaque = True
+        elif not designe[2] or not version:
+            reels.append(designe[:2])
+        if designe is not None and not designe[2]:
+            if direct and not fichier.lower().endswith(".whl"):
+                opaque = True
+            elif not any(e.startswith("annonce ") for e in ecarts):
+                ecarts.append(f"annonce {nom[:80]} {version[:60]}, {outil} installe {designe[0][:80]} {designe[1][:60]}")
+    if not NOM_REGISTRE.fullmatch(nom):
+        ecarts.append(f"nom « {nom[:80]} », qu'aucun registre n'accepte")
+    installes = [] if local else [*reels, (nom, version)] if version or not reels else reels
+    return Paquet(nom, version, ligne, source, script, local, tuple(dict.fromkeys(installes)), " ; ".join(ecarts) or None, opaque)
+
+
+_SOURCES_UV = ("registry", "git", "url", "path", "directory", "editable", "virtual")
+
+
 def _uv_lock(fichier, lignes, doc, inv):
     dossier = dossier_de(fichier)
     paquets, recopie = [], {}
@@ -664,8 +733,12 @@ def _uv_lock(fichier, lignes, doc, inv):
         # pas d'un paquet du registre un paquet local.
         local = (not any(c in source for c in ("registry", "git", "url", "path"))
                  and any(isinstance(source.get(c), str) for c in ("directory", "editable", "virtual")))
-        paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, bool(sdist) and not roues, local))
+        cles = sorted(c for c in _SOURCES_UV if c in source)
+        paquets.append(_paquet_verrou(
+            "uv", entree, citer(fichier, lignes, numero), origine,
+            [source.get("url"), source.get("path"), *(f.get(c) for f in (sdist, *roues) for c in ("url", "path", "filename"))],
+            bool(sdist) and not roues, local, direct="registry" not in source,
+            ecarts=[f"source à plusieurs clés : {', '.join(cles)}"] if len(cles) > 1 else []))
         if membre is not None:
             manifeste = posixpath.normpath(posixpath.join(dossier, membre, "pyproject.toml"))
             contraintes = recopie.setdefault(manifeste, {})
@@ -701,8 +774,9 @@ def _poetry_lock(fichier, lignes, doc, inv):
         else:
             origine = masquer_identifiants_url(url)
         script = bool(noms) and not any(n.endswith(".whl") for n in noms)
-        paquets.append(Paquet(nom, str(entree.get("version", "")), citer(fichier, lignes, numero), origine, script,
-                              url is not None and source.get("type") == "directory"))
+        paquets.append(_paquet_verrou(
+            "Poetry", entree, citer(fichier, lignes, numero), origine, [url] if source.get("type") in ("url", "file") else [],
+            script, url is not None and source.get("type") == "directory", direct=True))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 
@@ -732,9 +806,11 @@ def _pylock(fichier, lignes, doc, inv):
             index = entree.get("index") if isinstance(entree.get("index"), str) else None
             origine = _source_fichiers(index, urls)
         script = bool(sdist) and not roues
-        paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, script, isinstance(repertoire.get("path"), str)
-                              and not any(c in entree for c in ("vcs", "archive", "sdist", "wheels"))))
+        paquets.append(_paquet_verrou(
+            "l'installateur", entree, citer(fichier, lignes, numero), origine,
+            [f.get(c) for f in (archive, sdist, *roues) for c in ("name", "url", "path")], script,
+            isinstance(repertoire.get("path"), str) and not any(c in entree for c in ("vcs", "archive", "sdist", "wheels")),
+            direct="archive" in entree))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 

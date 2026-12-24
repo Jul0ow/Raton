@@ -17,7 +17,9 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-from urllib.parse import unquote, urlsplit
+from bisect import bisect_right
+from itertools import accumulate, product
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import yaml
 
@@ -49,11 +51,17 @@ SCRIPTS_INSTALLATION = ("preinstall", "install", "postinstall", "prepare")
 
 _EXACTE = re.compile(r"^(?:=|v)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 _SOURCE = re.compile(r"(?i)^(?:git\+|git:|ssh:|https?:|file:|link:|portal:|github:|gitlab:|bitbucket:|gist:|\.{1,2}/|/|~/)")
+_SCHEMA = re.compile(r"(?i)^[a-z][a-z0-9+.-]*:")
 _RACCOURCI_GITHUB = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:#.*)?$")
 
 
+# Réglage `gitBranchLockfile` de pnpm : un lockfile par branche.
+_PNPM_LOCK = re.compile(r"pnpm-lock(?:\.[^/]+)?\.yaml")
+
+
 def reconnait(chemin: str) -> bool:
-    return posixpath.basename(chemin) in NOMS
+    nom = posixpath.basename(chemin)
+    return nom in NOMS or _PNPM_LOCK.fullmatch(nom) is not None
 
 
 def lire(fichier: str, texte: str, inv: Inventaire) -> None:
@@ -66,8 +74,8 @@ def lire(fichier: str, texte: str, inv: Inventaire) -> None:
         _package_json(fichier, lignes, _json(texte), ajout)
     elif nom in ("package-lock.json", "npm-shrinkwrap.json"):
         _package_lock(fichier, lignes, _json(texte), ajout)
-    elif nom == "pnpm-lock.yaml":
-        _pnpm_lock(fichier, lignes, _table(_yaml(texte), nom), ajout)
+    elif _PNPM_LOCK.fullmatch(nom):
+        _pnpm_lock(fichier, lignes, [_table(doc, nom) for doc in _yaml(texte, tous=True)], ajout)
     elif nom == "yarn.lock":
         _yarn_lock(fichier, texte, lignes, ajout)
     elif nom == ".npmrc":
@@ -130,9 +138,10 @@ def _json(texte):
         raise ErreurLecture("JSON trop imbriqué") from None
 
 
-def _yaml(texte):
+def _yaml(texte, tous=False):
+    """Le document du fichier, ou avec `tous` la liste de ses documents."""
     try:
-        return yaml.safe_load(texte)
+        return list(yaml.safe_load_all(texte)) if tous else yaml.safe_load(texte)
     except yaml.YAMLError as e:
         raise ErreurLecture(f"YAML invalide : {str(e).splitlines()[0] if str(e) else 'erreur'}") from None
     except RecursionError:
@@ -256,14 +265,15 @@ def _package_json(fichier, lignes, doc, ajout):
     ajout.espace = bool(doc.get("workspaces"))
 
 
-# --- package-lock.json et npm-shrinkwrap.json -----------------------------------------
+# --- Ce qu'un lockfile installe -------------------------------------------------------
 
-VERROUS_NPM = ("package-lock.json", "npm-shrinkwrap.json")
 _HTTP = re.compile(r"(?i)^https?:")
 _ARCHIVE = re.compile(r"(?i)\.(?:tgz|tar|tar\.gz)$")
+_DOSSIER = re.compile(r"(?i)^(?:file:|link:|portal:|workspace:|\.{1,2}/|/|~/)")
 # …/<paquet>/-/<paquet>-<version>.tgz ; Artifactory répète la portée dans le nom du fichier.
 _ADRESSE_REGISTRE = re.compile(r"(?:^|/)((?:@[^/]+/)?([^/]+))/-/(?:@[^/]+/)?([^/]+)\.tgz$")
-_CHAMPS_NPM = {"name", "version", "resolved", "link"}
+# Un autre nom ne désigne aucun paquet, mais peut en cacher un : Yarn installe malin pour « malin?x ».
+NOM_REGISTRE = re.compile(r"(?=.{1,214}$)(?:@(?!\.)[\w.~!'()*-]+/)?(?!\.)[\w.~!'()*-]+", re.A)
 
 
 def paquet_de_l_adresse(url):
@@ -291,6 +301,34 @@ def _version_fixee(version):
     return version.removeprefix("v") if _EXACTE.match(version) else ""
 
 
+def _comparer(outil, noms, version, reel):
+    """(paquets, écart ou None) d'une entrée qui annonce `noms` à cette version, et fait installer `reel`."""
+    fixee = _version_fixee(version)
+    paquets = [reel, *((n, fixee) for n in noms)] if fixee else [reel]
+    autre = next((n for n in noms if n != reel[0]), None)
+    if autre is None and (not version or reel[1].partition("+")[0] == fixee.partition("+")[0]):
+        return paquets, None
+    return paquets, f"annonce {(autre or reel[0])[:80]} {version[:60]}, {outil} installe {reel[0][:80]} {reel[1][:60]}"
+
+
+def _non_fixee(quoi):
+    return f"{quoi} : la version installée n'est pas fixée"
+
+
+def _paquet_verrou(paquet, version, ligne, source, installes, ecarts, script=False, **champs):
+    installes = tuple(dict.fromkeys(installes))
+    if invalide := next((n for n, _ in installes if not NOM_REGISTRE.fullmatch(n)), None):
+        ecarts = [*ecarts, f"nom « {invalide[:80]} », qu'aucun registre n'accepte"]
+    return Paquet(paquet, version, ligne, source, script, installes=installes,
+                  ecart=" ; ".join(e for e in ecarts if e) or None, **champs)
+
+
+# --- package-lock.json et npm-shrinkwrap.json -----------------------------------------
+
+VERROUS_NPM = ("package-lock.json", "npm-shrinkwrap.json")
+_CHAMPS_NPM = {"name", "version", "resolved", "link"}
+
+
 def _ce_que_npm_installe(dossier, nom, version, resolu):
     """(paquets que npm peut installer, écart avec ce que l'entrée annonce ou None). `dossier` est
     le nom sous node_modules ; `resolu`, ce qui remplace le registre, ou None. Vérifié avec npm
@@ -302,15 +340,10 @@ def _ce_que_npm_installe(dossier, nom, version, resolu):
     if resolu is None:
         if not version:
             return [], None  # npm retire l'entrée
-        return [annonce], None if fixee else f"version « {version[:60]} » : la version installée n'est pas fixée"
+        return [annonce], None if fixee else _non_fixee(f"version « {version[:60]} »")
     if _HTTP.match(resolu):
         reel = paquet_de_l_adresse(resolu)
-        if reel is None:
-            return [annonce], None
-        if reel[0] == nom and (not version or reel[1].partition("+")[0] == fixee.partition("+")[0]):
-            return [reel, annonce] if fixee else [reel], None
-        return ([reel, annonce] if fixee else [reel],
-                f"annonce {nom[:80]} {version[:60]}, npm installe {reel[0][:80]} {reel[1][:60]}")
+        return ([annonce], None) if reel is None else _comparer("npm", [nom], version, reel)
     if _SOURCE.match(resolu):
         vcs = not re.match(r"(?i)file:|link:|portal:|[./~]", resolu)
         return [annonce] if vcs or _ARCHIVE.search(resolu) else [], None  # un dossier ne vient d'aucun registre
@@ -334,11 +367,10 @@ def _paquet_npm(dossier, nom, entree, ligne, script=False):
     installes, ecart = ([], None) if entree.get("link") else _ce_que_npm_installe(dossier, nom, version, resolu)
     if cles := sorted(c for c in entree if c.casefold() in _CHAMPS_NPM and c not in _CHAMPS_NPM):
         # osv-scanner lit les clés sans tenir compte de la casse : « Link » lui fait ignorer l'entrée.
-        cle = f"clé « {cles[0]} », que npm ignore et que d'autres outils lisent"
-        ecart = f"{ecart} ; {cle}" if ecart else cle
+        ecart = " ; ".join(e for e in (ecart, f"clé « {cles[0]} », que npm ignore et que d'autres outils lisent") if e)
     adresse = resolu is not None and (_HTTP.match(resolu) or _SOURCE.match(resolu) or entree.get("link"))
-    return Paquet(dossier, affichee, ligne, resolu if adresse else None, script,
-                  installes=tuple(dict.fromkeys(installes)), ecart=ecart)
+    return _paquet_verrou(dossier, affichee, ligne, resolu if adresse else None, installes, [ecart], script,
+                          adresse_opaque=bool(resolu and _HTTP.match(resolu)) and paquet_de_l_adresse(resolu) is None)
 
 
 def _package_lock(fichier, lignes, doc, ajout):
@@ -369,50 +401,114 @@ def _package_lock(fichier, lignes, doc, ajout):
 # --- pnpm-lock.yaml -------------------------------------------------------------------
 
 
-def _pnpm_lock(fichier, lignes, doc, ajout):
-    dossier = dossier_de(fichier)
-    index = _index_cles_yaml(lignes)
-    recopie = {}
-    importeurs = _table(doc.get("importers"), "importers")
-    if not importeurs and any(k in doc for k in SECTIONS + ("specifiers",)):
-        importeurs = {".": doc}  # projet seul, sans espace de travail
-    for chemin, importeur in importeurs.items():
-        importeur = _table(importeur, f"importers.{chemin}")
-        contraintes = {}
-        specifiers = _table(importeur.get("specifiers"), "specifiers")  # lockfileVersion 5
-        for nom, spec in specifiers.items():
-            contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(spec))
-        for section in SECTIONS:
-            for nom, valeur in _table(importeur.get(section), section).items():
-                if isinstance(valeur, dict):  # lockfileVersion 6 et 9 : {specifier, version}
-                    contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(
-                        _spec_recopiee(valeur.get("specifier")))
-        recopie[_manifeste_couvert(dossier, str(chemin))] = contraintes
-    paquets = []
-    for cle, entree in _table(doc.get("packages"), "packages").items():
-        entree = _table(entree, f"packages.{cle}")
-        nom, version = _nom_version_pnpm(str(cle))
-        if isinstance(entree.get("name"), str):
-            nom = entree["name"]
-        if entree.get("version") is not None:
-            version = _texte(entree.get("version"))
-        version = masquer_identifiants_url(version)
-        resolution = _table(entree.get("resolution"), f"packages.{cle}.resolution")
-        local = False
-        if isinstance(resolution.get("tarball"), str):
-            source = masquer_identifiants_url(resolution["tarball"])
-        elif resolution.get("type") == "git" and isinstance(resolution.get("repo"), str):
-            source = "git+" + resolution["repo"]
-            if isinstance(resolution.get("commit"), str):
-                source += "#" + resolution["commit"]
-            source = masquer_identifiants_url(source)
-        elif resolution.get("type") == "directory" and isinstance(resolution.get("directory"), str):
-            source, local = resolution["directory"], True
-        else:
-            source = None
-        paquets.append(Paquet(nom, version, citer(fichier, lignes, index.get(str(cle), 1)), source,
-                              entree.get("requiresBuild") is True, local))
+def _pnpm_lock(fichier, lignes, docs, ajout):
+    """pnpm 11 écrit deux documents : les outils qu'il installe pour lui-même, puis le projet."""
+    dossier, index = dossier_de(fichier), _index_cles_yaml(lignes)
+    paquets, recopie = [], {}
+    for doc in docs:
+        majeure = re.match(r"\d+", _texte(doc.get("lockfileVersion")))
+        if majeure and int(majeure.group()[:9]) > 9:
+            raise ErreurLecture(f"lockfileVersion {majeure.group()[:9]} : format inconnu")
+        importeurs = _table(doc.get("importers"), "importers")
+        if not importeurs and any(k in doc for k in SECTIONS + ("specifiers",)):
+            importeurs = {".": doc}  # projet seul, sans espace de travail
+        for chemin, importeur in importeurs.items():
+            importeur = _table(importeur, f"importers.{chemin}")
+            contraintes = recopie.setdefault(_manifeste_couvert(dossier, str(chemin)), {})
+            specifiers = _table(importeur.get("specifiers"), "specifiers")  # lockfileVersion 5
+            for nom, spec in specifiers.items():
+                contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(spec))
+            for section in SECTIONS:
+                for nom, valeur in _table(importeur.get(section), section).items():
+                    if isinstance(valeur, dict):  # lockfileVersion 6 et 9 : {specifier, version}
+                        contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(
+                            _spec_recopiee(valeur.get("specifier")))
+        for cle, entree, remarque in _entrees_pnpm(doc):
+            paquets.append(_paquet_pnpm(masquer_identifiants_url(cle), entree, remarque,
+                                        citer(fichier, lignes, index.get(cle, 1))))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, recopie))
+
+
+def _entrees_pnpm(doc):
+    """[(clé, entrée, remarque ou None)]. pnpm complète chaque entrée de `snapshots` par celle de
+    `packages` : ce qui désigne un paquet n'est écrit que dans la seconde, mais il est lu dans les deux."""
+    paquets = {str(cle): _table(e, f"packages.{cle}") for cle, e in _table(doc.get("packages"), "packages").items()}
+    entrees = {cle: (cle, e, None) for cle, e in paquets.items()}
+    for cle, instantane in _table(doc.get("snapshots"), "snapshots").items():
+        instantane, ident = _table(instantane, f"snapshots.{cle}"), str(cle).split("(", 1)[0]
+        if champ := next((c for c in ("resolution", "version", "name") if c in instantane), None):
+            entrees[str(cle)] = (ident if ident in paquets else str(cle), {**instantane, **paquets.get(ident, {})},
+                                 f"« {champ} » dans la section snapshots, où pnpm ne l'écrit pas")
+            if ident != str(cle):
+                entrees.pop(ident, None)
+    return list(entrees.values())
+
+
+def _paquet_pnpm(cle, entree, remarque, ligne):
+    """Paquet d'une entrée de pnpm-lock.yaml. Vérifié avec pnpm 10.28.0 : le type de la résolution
+    décide, puis son adresse ; sans elles, le nom de la clé et la version de l'entrée. Les versions
+    plus anciennes préfèrent le champ `name` : un désaccord est signalé."""
+    hote, nom_cle, version_cle = _cle_pnpm(cle)
+    champs = [masquer_identifiants_url(_texte(entree.get(c))) for c in ("name", "version")]
+    noms = list(dict.fromkeys(n for n in (nom_cle, champs[0]) if n)) or [cle]
+    fixees = list(dict.fromkeys(v for v in (_version_fixee(version_cle), _version_fixee(champs[1])) if v))
+    version = champs[1] or version_cle
+    annonces = list(product(noms, fixees or [""]))
+    ecarts = [f"deux noms annoncés : {noms[0][:80]} et {noms[1][:80]}" if len(noms) > 1 else None,
+              f"deux versions annoncées : {fixees[0][:60]} et {fixees[1][:60]}" if len(fixees) > 1 else None]
+    resolution = _table(entree.get("resolution"), f"packages.{cle[:80]}.resolution")
+    genre, tarball = resolution.get("type"), _texte(resolution.get("tarball")).strip()
+    source, local, opaque, installes = None, False, False, annonces
+    if genre == "directory" or (not resolution and cle.partition("@")[2].startswith("file:") and not _ARCHIVE.search(cle)):
+        source, local, installes = _texte(resolution.get("directory")) or cle.partition("@")[2], True, []
+        ecarts = []
+    elif genre == "git":
+        source = "git+" + _texte(resolution.get("repo"))
+        if isinstance(resolution.get("commit"), str):
+            source += "#" + resolution["commit"]
+    elif genre:  # `binary` et `variations` : Node.js et autres exécutables, un fichier par système
+        urls = _urls_pnpm(resolution)
+        source = next((u for u in urls if hote_url(u) != "nodejs.org"), urls[0] if urls else None)
+    elif tarball:
+        # pnpm complète l'adresse par celle du registre : « //hôte/… » en change, « a/-/a-1.0.0.tgz » non.
+        adresse = masquer_identifiants_url(re.sub(r"^[\\/]{2,}", "https://", tarball))
+        reel = paquet_de_l_adresse(adresse)
+        if _SCHEMA.match(adresse):
+            source, opaque = adresse, reel is None and _HTTP.match(adresse) is not None
+        elif reel is None:
+            ecarts.append(f"« {adresse[:60]} » au lieu d'une adresse : rien ne dit ce que pnpm installe")
+        if reel is not None:
+            paquets, ecart = _comparer("pnpm", noms, version if fixees else "", reel)
+            installes = [*paquets, *annonces] if fixees else paquets
+            ecarts.append(ecart)
+    else:
+        source = f"https://{hote}/" if hote else None
+        if not fixees and not _SOURCE.match(version_cle):
+            ecarts.append(_non_fixee(f"version « {version[:60]} »"))
+    if not genre and (ignore := next((c for c in ("commit", "repo") if c in resolution), None)):
+        ecarts.append(f"champ « {ignore} » que pnpm ignore et que d'autres outils lisent")
+    return _paquet_verrou(noms[0], version, ligne, source and masquer_identifiants_url(source), installes, [*ecarts, remarque],
+                          entree.get("requiresBuild") is True, local=local, adresse_opaque=opaque)
+
+
+def _urls_pnpm(resolution):
+    """Adresses des fichiers d'une résolution `binary` ou `variations`."""
+    variantes = resolution.get("variants")
+    resolutions = [resolution, *(v.get("resolution") for v in (variantes if isinstance(variantes, list) else [])
+                                 if isinstance(v, dict))]
+    return [r["url"] for r in resolutions if isinstance(r, dict) and isinstance(r.get("url"), str)]
+
+
+def _cle_pnpm(cle):
+    """(hôte, nom, version) d'une clé ; None et vide pour ce qu'elle ne dit pas. Formats 5 et 6 : l'hôte
+    d'un autre registre peut précéder le chemin, et une dépendance git n'y a que son adresse. pnpm 11 :
+    un registre nommé peut précéder la version."""
+    premier, barre, reste = cle.partition("/")
+    hote = premier if barre and re.fullmatch(r"[\w-]+(?:\.[\w-]+)+(?::\d+)?|localhost(?::\d+)?", premier) else None
+    nom, version = _nom_version_pnpm(f"/{reste}" if hote else cle)
+    if hote and not _version_fixee(version) or not version or cle.startswith("file:"):
+        return None, None, ""
+    return hote, nom, re.sub(r"^[\w-]+:(?=\d)", "", version)
 
 
 def _nom_version_pnpm(cle):
@@ -435,50 +531,195 @@ def _nom_version_pnpm(cle):
 
 
 def _yarn_lock(fichier, texte, lignes, ajout):
-    premiere = next((ligne for ligne in lignes if ligne.strip() and not ligne.lstrip().startswith("#")), "")
-    if premiere.startswith("__metadata:"):
-        _yarn_berry(fichier, lignes, _table(_yaml(texte), "yarn.lock"), ajout)
-    else:
-        _yarn_v1(fichier, lignes, ajout)
+    try:
+        entrees, erreur = _analyser_yarn(texte), None
+    except ErreurLecture as e:
+        entrees, erreur = [], e
+    except RecursionError:
+        raise ErreurLecture("yarn.lock trop imbriqué") from None
+    if erreur is None and not any("__metadata" in cles for cles, _, _ in entrees):
+        _yarn_v1(fichier, texte, lignes, entrees, ajout)
+        return
+    try:
+        doc = _table(_yaml(texte), "yarn.lock")
+    except ErreurLecture as e:
+        raise erreur or e from None
+    if "__metadata" not in doc:
+        raise erreur or ErreurLecture("format inconnu")
+    _yarn_berry(fichier, lignes, doc, ajout)
 
 
 def _descripteur(descripteur):
     """Nom et plage d'un descripteur `nom@plage` ; le nom peut porter une portée (`@p/n`)."""
-    descripteur = descripteur.strip().strip('"').strip("'")
+    descripteur = masquer_identifiants_url(descripteur.strip())
     arobase = descripteur.find("@", 1)
     if arobase < 0:
         raise ErreurLecture(f"descripteur illisible : {descripteur[:80]}")
     return descripteur[:arobase], descripteur[arobase + 1:]
 
 
-def _yarn_v1(fichier, lignes, ajout):
+ALIAS_MAX = 20  # aucun outil n'en imbrique autant : au-delà, le fichier cherche à ralentir la lecture
+
+
+def _nom_reel(nom, plage, v1):
+    """Nom du paquet d'un descripteur : la cible d'un alias `npm:`, ou du paquet qu'un `patch:` corrige."""
+    for _ in range(ALIAS_MAX):
+        if plage.startswith("patch:") and not v1:
+            nom, plage = _descripteur(unquote(plage[6:].partition("#")[0]))
+        elif plage.startswith("npm:") and "@" in plage[5:]:
+            nom, plage = _descripteur(plage[4:])
+        else:
+            # `npm:sain` : l'alias d'une version quelconque pour Yarn 1, une étiquette pour Yarn 2.
+            return plage[4:] if v1 and plage.startswith("npm:") else nom
+    raise ErreurLecture("trop d'alias imbriqués")
+
+
+# Jetons de yarn.lock, dans l'ordre où Yarn 1.22.22 les essaie.
+_JETON_YARN = re.compile(r"""(?P<fin>\r?\n|\r)|(?P<commentaire>\#[^\n]*)|(?P<espaces>\ +)|(?P<texte>"(?:[^"\\]|\\.)*")|(?P<nombre>[0-9]+)
+                             |(?P<booleen>true|false)|(?P<deux_points>:)|(?P<virgule>,)|(?P<mot>[a-zA-Z/.\-][^:\ \n\r,]*)""", re.X | re.S)
+_MOT_YARN = r'(?:"(?:[^"\\]|\\[\\"])*"|[A-Za-z][^\s:",\\\[\]]*)'
+_VALEUR_YARN = rf"(?:{_MOT_YARN}|true|false|\d+)"
+_LIGNE_YARN = re.compile(rf"{_MOT_YARN}(?:, {_MOT_YARN})*:|  {_MOT_YARN}(?::| {_VALEUR_YARN})|    {_MOT_YARN} {_VALEUR_YARN}")
+
+
+def _jetons_yarn(texte):
+    """(genre, valeur, position). Les espaces ne comptent qu'en début de ligne : deux par niveau."""
+    position, debut_de_ligne = 0, False
+    while position < len(texte):
+        m = _JETON_YARN.match(texte, position)
+        genre, valeur = (m.lastgroup, m.group()) if m else (None, None)
+        if genre == "texte":
+            try:
+                genre, valeur = "mot", json.loads(valeur)
+            except ValueError:
+                genre = None
+        if genre is None or (genre == "espaces" and debut_de_ligne and len(valeur) % 2):
+            raise ErreurLecture(f"yarn.lock illisible ligne {texte.count(chr(10), 0, position) + 1}")
+        if genre == "espaces" and debut_de_ligne:
+            yield "retrait", len(valeur) // 2, position
+        elif genre not in ("espaces", "commentaire"):
+            yield genre, valeur, position
+        debut_de_ligne = genre == "fin" and valeur.endswith("\n")
+        position = m.end()
+    yield "bout", None, position
+
+
+def _analyser_yarn(texte):
+    """[(clés, valeur, position)] d'un yarn.lock de Yarn 1, lu comme Yarn 1.22.22 le lit : la valeur
+    est un texte, ou la même liste pour une table. Les répétitions sont gardées : la dernière l'emporte."""
+    jetons = _jetons_yarn(texte)
+    jeton = next(jetons)
+
+    def refuser():
+        raise ErreurLecture(f"yarn.lock illisible ligne {texte.count(chr(10), 0, jeton[2]) + 1}")
+
+    def table(retrait):
+        nonlocal jeton
+        entrees = []
+        while jeton[0] != "bout":
+            genre, valeur, position = jeton
+            if genre == "fin":
+                jeton = next(jetons)
+                if retrait:
+                    if jeton[:2] != ("retrait", retrait):
+                        break
+                    jeton = next(jetons)
+            elif genre == "retrait":
+                if valeur != retrait:
+                    break
+                jeton = next(jetons)
+            elif genre == "mot" and valeur:
+                cles = [valeur]
+                jeton = next(jetons)
+                while jeton[0] == "virgule":
+                    jeton = next(jetons)
+                    if jeton[0] != "mot" or not jeton[1]:
+                        refuser()
+                    cles.append(jeton[1])
+                    jeton = next(jetons)
+                deux_points = jeton[0] == "deux_points"
+                if deux_points:
+                    jeton = next(jetons)
+                if jeton[0] in ("mot", "nombre", "booleen"):
+                    entrees.append((cles, jeton[1], position))
+                    jeton = next(jetons)
+                elif deux_points:
+                    entrees.append((cles, table(retrait + 1), position))
+                    if retrait and jeton[0] != "retrait":
+                        break
+                else:
+                    refuser()
+            else:
+                refuser()
+        return entrees
+
+    entrees = table(0)
+    if jeton[0] != "bout":  # Yarn ignore la suite, sans le dire
+        refuser()
+    return entrees
+
+
+def _yarn_v1(fichier, texte, lignes, entrees, ajout):
     paquets, contraintes = [], {}
-    courant = None  # [nom, numéro de ligne, version, resolved]
-
-    def clore():
-        if courant:
-            source = masquer_identifiants_url(courant[3]) if courant[3] else None
-            paquets.append(Paquet(courant[0], masquer_identifiants_url(courant[2]), citer(fichier, lignes, courant[1]), source, False))
-
-    for i, ligne in enumerate(lignes):
-        if not ligne.strip() or ligne.lstrip().startswith("#"):
+    debuts = list(accumulate(map(len, texte.splitlines(keepends=True)), initial=0))
+    for cles, valeur, position in entrees:
+        descripteurs = [_descripteur(c) for c in cles]
+        for nom, plage in descripteurs:
+            contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage))
+        ligne = citer(fichier, lignes, bisect_right(debuts, position))
+        if isinstance(valeur, str):
+            cible = masquer_identifiants_url(valeur)[:80]
+            paquets.append(_paquet_verrou(descripteurs[0][0], "", ligne, None, [(_nom_reel(*d, v1=True), "") for d in descripteurs],
+                                          [f"renvoi vers « {cible} », que Yarn n'écrit pas"]))
             continue
-        if not ligne[0].isspace():
-            if not ligne.rstrip().endswith(":"):
-                raise ErreurLecture(f"en-tête illisible ligne {i + 1}")
-            clore()
-            descripteurs = [_descripteur(d) for d in ligne.rstrip()[:-1].split(",") if d.strip()]
-            if not descripteurs:
-                raise ErreurLecture(f"en-tête illisible ligne {i + 1}")
-            for nom, plage in descripteurs:
-                contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage))
-            courant = [descripteurs[0][0], i + 1, "", None]
-        elif courant is not None and len(ligne) - len(ligne.lstrip()) == 2:
-            m = re.match(r'^\s+(version|resolved)\s+"?([^"]*)"?\s*$', ligne)
-            if m:
-                courant[2 if m.group(1) == "version" else 3] = m.group(2)
-    clore()
+        champs, etranges, lus = {}, [], [(cles, valeur, position)]
+        for noms, contenu, ou in valeur:
+            for nom in noms:
+                if nom in champs:
+                    etranges.append(ou)
+                champs[nom] = contenu if isinstance(contenu, str) else ""
+        for _, contenu, ou in lus:
+            if not _LIGNE_YARN.fullmatch(lignes[bisect_right(debuts, ou) - 1]):
+                etranges.append(ou)
+            lus += contenu if isinstance(contenu, list) else []
+        remarque = f"ligne {bisect_right(debuts, min(etranges))}, que Yarn n'écrit pas ainsi" if etranges else None
+        paquets.append(_paquet_yarn_v1(descripteurs, champs, ligne, remarque))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, {"*": contraintes}))
+
+
+def _paquet_yarn_v1(descripteurs, champs, ligne, remarque):
+    """Paquet d'une entrée de Yarn 1. Vérifié avec Yarn 1.22.22 : `resolved` décide, sans contrôle du nom
+    ni de la version ; sans lui, chaque nom de l'en-tête vient du registre, sauf ceux d'un dossier."""
+    version, resolu = (masquer_identifiants_url(champs.get(c, "")) for c in ("version", "resolved"))
+    fixee, source, opaque = _version_fixee(version), resolu or None, False
+    noms = list(dict.fromkeys(_nom_reel(n, p, v1=True) for n, p in descripteurs))
+    venus = list(dict.fromkeys(_nom_reel(n, p, v1=True) for n, p in descripteurs
+                               if not _DOSSIER.match(p) or _ARCHIVE.search(p)))
+    annonces = [(n, fixee) for n in noms]
+    etranger = next((f"{n}@{p}" for n, p in descripteurs if p.startswith(("patch:", "workspace:"))), None)
+    ecarts = [f"en-tête « {etranger[:60]} », que Yarn 1 n'écrit pas" if etranger else None, remarque]
+    reel = paquet_de_l_adresse(resolu)
+    if not resolu:
+        annonces = [(n, fixee) for n in venus]
+        if len(venus) > 1:
+            ecarts.insert(0, f"une seule entrée pour {venus[0][:80]} et {venus[1][:80]}")
+        if venus and not fixee:
+            ecarts.insert(0, _non_fixee(f"version « {version[:60]} »"))
+    elif _HTTP.match(resolu) and reel:
+        # `resolutions` peut remplacer un paquet par un alias : son nom d'origine reste dans l'en-tête.
+        alias = {n for n, p in descripteurs if n != reel[0] == _nom_reel(n, p, v1=True)}
+        noms = list(dict.fromkeys(reel[0] if n in alias else _nom_reel(n, p, v1=True) for n, p in descripteurs))
+        annonces, ecart = _comparer("Yarn", noms, version, reel)
+        ecarts.insert(0, ecart)
+    elif _HTTP.match(resolu):
+        opaque = True
+    elif reel and not _SCHEMA.match(resolu):  # complétée par l'adresse du registre
+        source, annonces = None, [reel, *annonces]
+        ecarts.insert(0, f"« {resolu[:60]} » au lieu d'une adresse : Yarn installe {reel[0][:80]} {reel[1][:60]}")
+    elif not _SOURCE.match(resolu) and not any(_source(p) for _, p in descripteurs) \
+            and resolu.partition("#")[0] not in {f"{n.replace('/', '-')}-{fixee}.tgz" for n in noms}:  # miroir hors ligne
+        ecarts.insert(0, f"« {resolu[:60]} » au lieu d'une adresse : rien ne dit ce que Yarn installe")
+    return _paquet_verrou(descripteurs[0][0], version, ligne, source, annonces, ecarts, adresse_opaque=opaque)
 
 
 def _yarn_berry(fichier, lignes, doc, ajout):
@@ -496,15 +737,50 @@ def _yarn_berry(fichier, lignes, doc, ajout):
             # `npm:bar@^1.0.0` reste tel quel, comme dans le manifeste.
             plage = plage[4:] if plage.startswith("npm:") and "@" not in plage[4:] else plage
             contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(_spec_recopiee(plage))
-        resolution = _texte(entree.get("resolution"))
-        source = None
-        if resolution:
-            nom_resolu, reference = _descripteur(resolution)
-            if not reference.startswith(("npm:", "workspace:", "patch:")):
-                source = masquer_identifiants_url(reference)
-        paquets.append(Paquet(descripteurs[0][0], masquer_identifiants_url(_texte(entree.get("version"))),
-                              citer(fichier, lignes, index.get(str(cle), 1)), source, False))
+        paquets.append(_paquet_yarn_berry(descripteurs, entree, citer(fichier, lignes, index.get(str(cle), 1))))
     ajout.verrous.append(Verrou(ECO, fichier, paquets, {"*": contraintes}))
+
+
+def _paquet_yarn_berry(descripteurs, entree, ligne):
+    """Paquet d'une entrée de Yarn 2 et suivants. Lu dans le code de Yarn 4 : `resolution` décide ; l'en-tête
+    ne fait qu'y renvoyer, et `version` n'est qu'affichée."""
+    version, resolution = masquer_identifiants_url(_texte(entree.get("version"))), _texte(entree.get("resolution"))
+    noms = list(dict.fromkeys(_nom_reel(n, p, v1=False) for n, p in descripteurs))
+    fixee, source, opaque, ecarts = _version_fixee(version), None, False, []
+    annonces = [(n, fixee) for n in noms]
+    nom, reference = _descripteur(resolution) if resolution else (noms[0], "")
+    for _ in range(ALIAS_MAX):
+        if not reference.startswith("patch:"):
+            break
+        nom, reference = _descripteur(unquote(reference[6:].partition("#")[0]))
+    else:
+        raise ErreurLecture("trop d'alias imbriqués")
+    reference, _, reglages = reference.partition("::")
+    archive = masquer_identifiants_url(parse_qs(reglages).get("__archiveUrl", [""])[-1])
+    adresse = archive or reference
+    reel = paquet_de_l_adresse(adresse) if _HTTP.match(adresse) else None
+    if not resolution:
+        ecarts.append("pas de « resolution »")
+    elif reference.startswith("npm:"):
+        source, opaque = archive or None, bool(archive) and reel is None
+        reel = reel or (nom, _version_fixee(reference[4:]))
+        if not reel[1]:
+            ecarts.append(_non_fixee(f"« {f'{nom}@{reference}'[:80]} »"))
+            annonces.append(reel)
+    elif _DOSSIER.match(reference) and not _ARCHIVE.search(reference.partition("#")[0]):
+        annonces, source = [], None if reference.startswith("workspace:") else reference
+    else:
+        source = reference
+        opaque = reel is None and _HTTP.match(reference) is not None and not re.search(r"(?i)\.git(?:#|$)|[#&]commit=", reference)
+        reel = reel or (nom, fixee)
+    if annonces and reel and reel[1]:
+        annonces, ecart = _comparer("Yarn", noms, version, reel)
+        ecarts.append(ecart)
+    if isinstance(entree.get("resolved"), str):
+        ecarts.append("champ « resolved » de Yarn 1 dans un lockfile de Yarn 2")
+        cache = paquet_de_l_adresse(masquer_identifiants_url(entree["resolved"]))
+        annonces += [cache] if cache else []
+    return _paquet_verrou(descripteurs[0][0], version, ligne, source, annonces, ecarts, adresse_opaque=opaque)
 
 
 # --- Configurations -------------------------------------------------------------------
