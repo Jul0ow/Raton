@@ -651,11 +651,39 @@ class TestConversionOsv(RepTemporaire):
                     c, = convertir(self.malin(nom, eco=eco), self.rep)["constats"]
                     self.assertEqual((c["regle"], c["confiance"]), ("MAL-2025-7", "elevee"))
 
-    def test_lockfiles_compares_sur_leur_annonce(self):
-        """Seuls les lockfiles de npm sont relus comme leur gestionnaire : le rapport le dit."""
-        self.assertIn({"element": "yarn.lock, pnpm-lock.yaml et lockfiles Python dont une entrée annonce un autre paquet que celui "
-                       "qui est installé", "motif": "comparés d'après leur annonce ; seuls ceux de npm sont relus comme npm les lit"},
+    def test_compares_sur_leur_annonce(self):
+        """Ce que Raton ne peut pas relire comme le gestionnaire est dit."""
+        self.assertIn({"element": "archives commitées dans le dépôt, et lockfiles que Raton ne lit pas (bun.lock, Pipfile.lock, pdm.lock…)",
+                       "motif": "comparés d'après le nom et la version annoncés : ce qui est installé peut être autre chose"},
                       convertir(sortie_osv(), self.rep)["perimetre"]["non_verifie"])
+
+    def test_entree_trompeuse_des_autres_lockfiles(self):
+        """Le paquet installé est signalé avec la ligne de l'entrée, même si elle en annonce un autre."""
+        npm, py = "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz", "https://files.pythonhosted.org/a/malin-1.0.0-py3-none-any.whl"
+        for nom, eco, texte in (
+                ("yarn.lock", "npm", f'sain@^1.0.0:\n  version "1.0.0"\n  resolved "{npm}"\n'),
+                ("pnpm-lock.yaml", "npm", f"packages:\n  sain@1.0.0:\n    resolution: {{tarball: {npm}}}\n"),
+                ("uv.lock", "PyPI", f'[[package]]\nname = "sain"\nversion = "1.0.0"\nsource = {{ registry = "https://pypi.org/simple" }}\n'
+                                    f'wheels = [{{ url = "{py}" }}]\n')):
+            with self.subTest(nom=nom):
+                rep = self.rep / nom
+                rep.mkdir()
+                (rep / nom).write_text(texte)
+                c, = convertir(self.malin(nom, "1.0.0", eco=eco), rep)["constats"]
+                self.assertEqual((c["regle"], c["confiance"]), ("MAL-2025-7", "elevee"))
+                self.assertNotIn("Origine dans ce dépôt", c["description"])  # il vient du registre public
+
+    def test_version_non_fixee_d_un_lockfile(self):
+        """osv-scanner a reçu 0.0.0 faute de version : elle n'est pas affirmée."""
+        (self.rep / "pnpm-lock.yaml").write_text("packages:\n  malin@file:x.tgz:\n    resolution: {tarball: 'file:x.tgz'}\n")
+        c, = convertir(self.malin("pnpm-lock.yaml", "0.0.0", eco="npm"), self.rep)["constats"]
+        self.assertNotIn("0.0.0", json.dumps(c))
+        self.assertIn("une archive locale", c["description"])  # d'où vient le paquet : ce n'est pas le registre
+
+    def test_lockfile_de_paquets_locaux(self):
+        """Un lockfile qui n'installe rien d'un registre n'a rien à comparer : son absence n'est pas une limite."""
+        (self.rep / "uv.lock").write_text('[[package]]\nname = "app"\nversion = "1.0"\nsource = { editable = "." }\n')
+        self.assertFalse([e for e in convertir(sortie_osv(), self.rep)["perimetre"]["non_verifie"] if "uv.lock" in e["element"]])
 
     def test_entree_npm_trompeuse(self):
         """Le paquet que npm installe est signalé avec sa ligne, même si l'entrée en annonce un autre."""

@@ -28,7 +28,7 @@ MASQUE = "***"
 # dernier « @ » avant le chemin. Un « @ » du chemin (`/@types/node`) n'en fait pas partie.
 # Des identifiants vides (`https://@hôte`) ne cachent rien : ils ne sont pas masqués, sinon
 # l'extrait cité ne se retrouverait plus dans le fichier (« *** » y vaut au moins un caractère).
-_IDENTIFIANTS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s\"'<>`,]+@")
+_IDENTIFIANTS = re.compile(r"(://)[^/?#\s\"'<>`,]+@")  # le schéma n'est pas lu : le chercher serait lent sur un texte piégé
 
 
 class ErreurLecture(ValueError):
@@ -55,6 +55,7 @@ class Declaration:
     exacte: bool  # version exacte
     source: str | None  # ce qui remplace le registre : URL, dépôt git ou chemin ; None sinon
     pair: bool = False  # npm `peerDependencies` : fournie par l'hôte, un lockfile ne la recopie pas toujours
+    conditionnelle: bool = False  # Python : suivie d'une condition (`; python_version < "3.11"`)
 
 
 @dataclass
@@ -65,6 +66,13 @@ class Manifeste:
     scripts: list[Ligne]  # code de l'application exécuté à l'installation
     espace_de_travail: bool  # déclare des membres (workspaces, [tool.uv.workspace])
     nom: str | None = None  # nom du paquet que le manifeste décrit (`name` de package.json)
+    resolutions: set[tuple[str, str]] = field(default_factory=set)  # (paquet, valeur) de `resolutions` de package.json
+    # `overrides` de pnpm, `resolutions`, `override-dependencies` de uv : (paquet qui déclare la dépendance ou None,
+    # dépendance, nouvelle contrainte ; « - » la retire)
+    remplacements: set[tuple[str | None, str, str]] = field(default_factory=set)
+    # pnpm et Yarn 4 : (lockfile du gestionnaire, catalogue, paquet) → contrainte ; « » est celui de `catalog:`
+    catalogues: dict[tuple[str, str, str], str] = field(default_factory=dict)
+    membres: set[str] = field(default_factory=set)  # uv : dépendances que `[tool.uv.sources]` prend dans l'espace de travail
 
 
 @dataclass(frozen=True)
@@ -77,10 +85,13 @@ class Paquet:
     source: str | None  # URL résolue, dépôt git ou chemin ; None si le lockfile n'en dit rien
     script_installation: bool
     local: bool = False  # le gestionnaire l'installe depuis un dossier, jamais depuis un registre
-    # package-lock.json seulement : (nom, version) des paquets que npm peut installer pour cette
-    # entrée, version vide si rien ne la fixe ; et en quoi l'entrée annonce autre chose, ou None
+    # (nom, version) des paquets que le gestionnaire peut installer pour cette entrée, version vide
+    # si rien ne la fixe ; vide pour un dossier, qui ne vient d'aucun registre
     installes: tuple[tuple[str, str], ...] = ()
-    ecart: str | None = None
+    ecart: str | None = None  # en quoi l'entrée annonce autre chose que ce qui est installé
+    adresse_opaque: bool = False  # l'adresse du paquet ne le nomme pas : elle peut en cacher un autre
+    # Yarn 1 : (nom remplacé, alias possibles) ; `resolutions` de package.json doit déclarer l'un d'eux
+    remplaces: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -93,6 +104,10 @@ class Verrou:
     # chemin du manifeste couvert, ou "*" pour tout manifeste couvert → nom normalisé →
     # contraintes recopiées ; {} si le format n'en recopie pas
     recopie: dict[str, dict[str, set[str]]]
+    d_une_branche: bool = False  # le gestionnaire ne le lit que sur une branche git : il ne couvre aucun manifeste
+    # uv, `lock-without-metadata` : chemin du manifeste dont il ne recopie pas les contraintes → ses dépendances
+    # → leurs versions, si le lockfile en note
+    sans_contraintes: dict[str, dict[str, set[str]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -133,6 +148,9 @@ def normaliser_nom(ecosysteme: str, nom: str) -> str:
     if ecosysteme == "pypi":
         return re.sub(r"[-_.]+", "-", nom).lower()
     return nom.lower()
+
+
+LOCALE = "workspace:"  # dans `recopie` : le lockfile prend la dépendance dans un dossier du projet
 
 
 def normaliser_spec(spec: str) -> str:
@@ -190,12 +208,26 @@ def premiere_ligne_citable(lignes: list[str]) -> int | None:
     return next((i + 1 for i, ligne in enumerate(lignes) if ligne.strip()), None)
 
 
+_BORDS_ADRESSE = "".join(map(chr, range(0x21)))
+
+
+def adresse_lue(texte: str) -> str:
+    """Une adresse telle que la lisent npm, pnpm et uv (WHATWG) : sans tabulation ni fin de ligne, et sans
+    espace ni caractère de contrôle aux bords. Écrits exprès, ils la rendraient méconnaissable. Poetry
+    ôte aussi les autres espaces d'Unicode."""
+    return re.sub(r"[\t\r\n]", "", texte).strip(_BORDS_ADRESSE).strip()
+
+
+# Après `https:`, le nombre de barres ne compte pas.
+_HOTE = re.compile(r"(?i)^(?:(?:https?|ftp|wss?):/*|[a-z][a-z0-9+.-]*://)(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)")
+
+
 def hote_url(url: str) -> str | None:
     """Nom d'hôte d'une URL (`scheme://…`), en minuscules ; None pour un chemin ou une URL
     sans hôte. Une barre oblique inverse clôt l'autorité, comme pour npm, Yarn et uv, qui
     lisent les URL selon WHATWG : dans `https://evil.example\\@pypi.org/`, l'hôte est
     evil.example."""
-    m = re.match(r"(?i)^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\[[^\]]*\]|[^/?#:@]*)", url.strip().replace("\\", "/"))
+    m = _HOTE.match(adresse_lue(url).replace("\\", "/"))
     if not m or not m.group(1):
         return None
     return m.group(1).lower()

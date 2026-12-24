@@ -72,8 +72,8 @@ NON_VERIFIE = (
      "la version qui sera installée n'est pas connue : aucune résolution en ligne"),
     ("dépendances de package.json, pyproject.toml, setup.py et setup.cfg sans lockfile, même épinglées",
      "osv-scanner ne lit que les lockfiles et les fichiers requirements"),
-    ("yarn.lock, pnpm-lock.yaml et lockfiles Python dont une entrée annonce un autre paquet que celui qui est installé",
-     "comparés d'après leur annonce ; seuls ceux de npm sont relus comme npm les lit"),
+    ("archives commitées dans le dépôt, et lockfiles que Raton ne lit pas (bun.lock, Pipfile.lock, pdm.lock…)",
+     "comparés d'après le nom et la version annoncés : ce qui est installé peut être autre chose"),
     ("failles connues trouvées par osv-scanner",
      "écartées : Trivy les donne (décision 27) ; elles restent dans la sortie brute"),
     ("ce que fait le code des paquets", "rien n'est téléchargé ni exécuté"),
@@ -212,11 +212,19 @@ class _Depot:
                     portee.append(inclus)
         return portee
 
+    def _entrees(self, fichier, eco, nom, version):
+        """(entrées du lockfile pour ce paquet, version fixée ?). Faute de version, controles._ecrivain
+        donne 0.0.0 à osv-scanner."""
+        if entrees := self.paquets.get((fichier, eco, nom, version)):
+            return entrees, True
+        return self.paquets.get((fichier, eco, nom, ""), []) if version == "0.0.0" else [], False
+
     def lieu(self, fichier, eco, nom, version):
         """(fichier qui nomme le paquet, ligne ou None, version fixée ?). Un lockfile donne
         toujours la version installée ; un fichier au format pip, seulement s'il l'épingle."""
-        if entrees := self.paquets.get((fichier, eco, nom, version)):
-            return fichier, entrees[0].ligne.ligne, True
+        entrees, fixee = self._entrees(fichier, eco, nom, version)
+        if entrees:
+            return fichier, entrees[0].ligne.ligne, fixee
         trouvees = [(f, ligne, v) for f in self._portee(fichier) for v, ligne in self.declarations.get((f, eco, nom), ())]
         for f, ligne, v in trouvees:
             if v is not None and v == version:
@@ -235,8 +243,7 @@ class _Depot:
     def origine(self, fichier, eco, nom, version):
         """Origine du paquet dans un lockfile : None pour un registre public ou inconnue, LOCAL
         pour un dossier du dépôt, sinon son nom pour le lecteur."""
-        entrees = self.paquets.get((fichier, eco, nom, version), [])
-        origines = [self._origine(fichier, p) for p in entrees]
+        origines = [self._origine(fichier, p) for p in self._entrees(fichier, eco, nom, version)[0]]
         if None in origines:
             return None
         # Un lockfile peut avoir deux entrées pour le même paquet : local, seulement si toutes le sont.
@@ -278,7 +285,7 @@ def _non_compares(inv, resultats, racines):
     manifestes = {m.fichier for m in inv.manifestes}
     trouves = []
     for v in inv.verrous:
-        n = sum(1 for p in v.paquets if p.version)  # un membre d'un espace de travail npm n'en a pas
+        n = sum(1 for p in v.paquets if p.installes)  # un dossier du dépôt n'a rien à comparer
         if n and v.fichier not in lus and v.fichier not in manifestes:
             trouves.append((v.fichier, f"{n} paquet(s)",
                             "fichier absent de la sortie d'osv-scanner : non comparés"))

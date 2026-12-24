@@ -18,8 +18,10 @@ import posixpath
 import re
 import shlex
 import tomllib
+from urllib.parse import unquote, urlsplit
 
 from dependances_modele import (
+    LOCALE,
     Declaration,
     ErreurLecture,
     Inclusion,
@@ -29,6 +31,7 @@ from dependances_modele import (
     Paquet,
     Registre,
     Verrou,
+    adresse_lue,
     citer,
     dossier_de,
     hote_url,
@@ -42,6 +45,7 @@ from dependances_modele import (
 ECO = "pypi"
 
 _NOM = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+NOM_REGISTRE = re.compile(_NOM, re.A)
 _EXIGENCE = re.compile(rf"^(?P<nom>{_NOM})\s*(?:\[(?P<extras>[^\]]*)\])?\s*(?P<reste>.*)$", re.S)
 _CLAUSE = r"\s*(?:~=|===|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+\s*"
 _SPEC = re.compile(rf"^(?:{_CLAUSE}(?:,{_CLAUSE})*)?$")
@@ -204,10 +208,10 @@ def _source_fichiers(index, urls):
     for url in urls:
         h = hote_url(url)
         if h and h not in admis:
-            return masquer_identifiants_url(url)
+            return masquer_identifiants_url(adresse_lue(url))
     if index:
-        return masquer_identifiants_url(index)
-    return masquer_identifiants_url(urls[0]) if urls else None
+        return masquer_identifiants_url(adresse_lue(index))
+    return masquer_identifiants_url(adresse_lue(urls[0])) if urls else None
 
 
 def _nom_depuis_url(valeur):
@@ -247,7 +251,7 @@ def _declaration_pep508(fichier, exigence, ligne):
         spec = spec[1:-1].strip()
     if not _SPEC.match(spec):
         raise ErreurLecture(f"exigence illisible ligne {ligne.ligne}")
-    return Declaration(ECO, nom, spec, ligne, _exacte(spec), None)
+    return Declaration(ECO, nom, spec, ligne, _exacte(spec), None, conditionnelle=";" in reste)
 
 
 def _declaration_directe(fichier, valeur, ligne):
@@ -415,10 +419,13 @@ def _pyproject(fichier, lignes, doc, inv):
     ajouter_pep508(uv.get("dev-dependencies"), "tool.uv", "[tool.uv] dev-dependencies")
 
     # Sources de uv : elles remplacent le registre pour les dépendances déjà déclarées.
+    membres = set()
     debut_sources = _ligne_entete(lignes, "tool.uv.sources")
     for nom, valeur in _table(uv.get("sources"), "[tool.uv.sources]").items():
         for entree in valeur if isinstance(valeur, list) else [valeur]:
-            source = _source_table(_table(entree, f"[tool.uv.sources] {nom}"))
+            if _table(entree, f"[tool.uv.sources] {nom}").get("workspace"):
+                membres.add(normaliser_nom(ECO, nom))
+            source = _source_table(entree)
             if source is not None:
                 numero = _ligne_cle(lignes, nom, debut_sources)
                 declarations = _avec_source(declarations, nom, source, citer(fichier, lignes, numero))
@@ -464,7 +471,21 @@ def _pyproject(fichier, lignes, doc, inv):
         scripts.append(citer(fichier, lignes, numero))
 
     espace = "workspace" in uv
-    inv.manifestes.append(Manifeste(ECO, fichier, declarations, scripts, espace))
+    inv.manifestes.append(Manifeste(ECO, fichier, declarations, scripts, espace, membres=membres,
+                                    remplacements=_remplacements_uv(uv)))
+
+
+def _remplacements_uv(uv):
+    """`override-dependencies` et `exclude-dependencies`, sauf ce qui ne vise qu'un paquet parent."""
+    resultat = set()
+    for cle in ("override-dependencies", "exclude-dependencies"):
+        valeurs = uv.get(cle)
+        for valeur in valeurs if isinstance(valeurs, list) else ():
+            m = _EXIGENCE.match(valeur.strip()) if isinstance(valeur, str) else None
+            if m:
+                spec = "-" if cle.startswith("exclude") else m.group("reste").split(";", 1)[0].strip()
+                resultat.add((None, normaliser_nom(ECO, m.group("nom")), spec))
+    return resultat
 
 
 def _source_table(entree):
@@ -644,9 +665,79 @@ def _paquets_du_lockfile(lignes, table, entrees):
     return resultat
 
 
+def _segment(adresse):
+    """Nom du fichier que donne une adresse ou un chemin."""
+    lue = adresse_lue(adresse)
+    if not _SCHEMA.match(lue):
+        return posixpath.basename(adresse.replace("\\", "/"))
+    try:
+        return unquote(posixpath.basename(urlsplit(lue.replace("\\", "/")).path))
+    except ValueError:
+        return ""
+
+
+_SYNONYMES = {"alpha": "a", "beta": "b", "c": "rc", "pre": "rc", "preview": "rc", "rev": "post", "r": "post"}
+
+
+def _version_normale(version):
+    """Assez de la normalisation de PEP 440 pour reconnaître une version écrite de deux façons."""
+    publique, _, locale = version.strip().lower().partition("+")
+    publique = re.sub(r"-(\d+)$", r".post\1", publique.removeprefix("v"))
+    m = re.match(r"(?:\d+!)?\d+(?:\.\d+)*", publique)
+    fin = m.end() if m else 0
+    numeros = [n.lstrip("0") for n in re.split(r"([.!])", publique[:fin])]
+    suite = [_SYNONYMES.get(s, s.lstrip("0")) for s in re.findall(r"[0-9]+|[a-z]+", publique[fin:])]
+    return re.sub(r"\.+$", "", "".join(numeros)), [s for s in suite if s], re.sub(r"[-_.]+", ".", locale)
+
+
+def _designe(fichier, nom, version):
+    """(nom, version, même paquet que l'annonce ?) lus dans un nom de roue ou d'archive ; None s'il n'en
+    dit rien. Un nom de fichier ne dépasse pas 255 caractères : plus long, il ralentirait la lecture."""
+    m = _ARCHIVE.search(fichier) if len(fichier) <= 255 else None
+    morceaux = fichier[:m.start()].split("-") if m else []
+    if m and m.group(1).lower() == "whl":
+        candidats = [(morceaux[0], morceaux[1])] if len(morceaux) in (5, 6) else []
+    else:  # le nom comme la version peuvent contenir un tiret
+        candidats = [("-".join(morceaux[:i]), "-".join(morceaux[i:])) for i in range(len(morceaux) - 1, 0, -1)]
+        candidats = [(n, v) for n, v in candidats if re.match(r"v?\d", v)]
+    for n, v in candidats:
+        if normaliser_nom(ECO, n) == normaliser_nom(ECO, nom) and (not version or _version_normale(v) == _version_normale(version)):
+            return nom, v, True
+    return (*candidats[0], False) if candidats else None
+
+
+def _paquet_verrou(outil, entree, ligne, source, fichiers, script, local=False, direct=False, ecarts=()):
+    """Paquet d'une entrée d'un lockfile Python. Vérifié avec uv 0.11.32 et Poetry 2.4.3 : le fichier
+    désigné décide, pas le nom annoncé. `fichiers` : les adresses, chemins et noms qui le donnent ;
+    `direct` : ce n'est pas un index qui les sert, et une archive de sources peut y porter n'importe
+    quel nom."""
+    nom, version = (masquer_identifiants_url(str(entree.get(c, ""))) for c in ("name", "version"))
+    ecarts, reels, opaque = list(ecarts), [], False
+    for fichier in dict.fromkeys(_segment(f) for f in fichiers if isinstance(f, str)):
+        designe = _designe(masquer_identifiants_url(fichier), nom, version)
+        if designe is None:
+            opaque = True
+        elif not designe[2] or not version:
+            reels.append(designe[:2])
+        if designe is not None and not designe[2]:
+            if direct and not fichier.lower().endswith(".whl"):
+                opaque = True
+            elif not any(e.startswith("annonce ") for e in ecarts):
+                ecarts.append(f"annonce {nom[:80]} {version[:60]}, {outil} installe {designe[0][:80]} {designe[1][:60]}")
+    if not NOM_REGISTRE.fullmatch(nom):
+        ecarts.append(f"nom « {nom[:80]} », qu'aucun registre n'accepte")
+    installes = [] if local else [*reels, (nom, version)] if version or not reels else reels
+    return Paquet(nom, version, ligne, source, script, local, tuple(dict.fromkeys(installes)), " ; ".join(ecarts) or None, opaque)
+
+
+_SOURCES_UV = ("registry", "git", "url", "path", "directory", "editable", "virtual")
+
+
 def _uv_lock(fichier, lignes, doc, inv):
     dossier = dossier_de(fichier)
-    paquets, recopie = [], {}
+    paquets, recopie, sans_contraintes = [], {}, {}
+    options = doc.get("requires-preview-features")
+    peut_omettre = isinstance(options, list) and "lock-without-metadata" in options
     for entree, numero in _paquets_du_lockfile(lignes, "package", _liste(doc.get("package"), "[[package]]")):
         source = _table(entree.get("source"), "source")
         sdist = _table(entree.get("sdist"), "sdist")
@@ -664,12 +755,18 @@ def _uv_lock(fichier, lignes, doc, inv):
         # pas d'un paquet du registre un paquet local.
         local = (not any(c in source for c in ("registry", "git", "url", "path"))
                  and any(isinstance(source.get(c), str) for c in ("directory", "editable", "virtual")))
-        paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, bool(sdist) and not roues, local))
+        cles = sorted(c for c in _SOURCES_UV if c in source)
+        paquets.append(_paquet_verrou(
+            "uv", entree, citer(fichier, lignes, numero), origine,
+            [source.get("url"), source.get("path"), *(f.get(c) for f in (sdist, *roues) for c in ("url", "path", "filename"))],
+            bool(sdist) and not roues, local, direct="registry" not in source,
+            ecarts=[f"source à plusieurs clés : {', '.join(cles)}"] if len(cles) > 1 else []))
         if membre is not None:
             manifeste = posixpath.normpath(posixpath.join(dossier, membre, "pyproject.toml"))
             contraintes = recopie.setdefault(manifeste, {})
             meta = _table(entree.get("metadata"), "metadata")
+            if peut_omettre and not any(meta.values()):
+                sans_contraintes[manifeste] = _dependances_uv(entree)
             exigences = list(_liste(meta.get("requires-dist"), "requires-dist"))
             for groupe in _table(meta.get("requires-dev"), "requires-dev").values():
                 exigences += _liste(groupe, "requires-dev")
@@ -677,9 +774,26 @@ def _uv_lock(fichier, lignes, doc, inv):
                 exigence = _table(exigence, "requires-dist")
                 nom = _chaine(exigence.get("name"), "requires-dist name")
                 spec = exigence.get("specifier", "")
-                contraintes.setdefault(normaliser_nom(ECO, nom), set()).add(
-                    normaliser_spec(spec if isinstance(spec, str) else ""))
-    inv.verrous.append(Verrou(ECO, fichier, paquets, recopie))
+                recopiees = contraintes.setdefault(normaliser_nom(ECO, nom), set())
+                recopiees.add(normaliser_spec(spec if isinstance(spec, str) else ""))
+                if any(c in exigence for c in ("editable", "virtual", "directory")):
+                    recopiees.add(LOCALE)
+    inv.verrous.append(Verrou(ECO, fichier, paquets, recopie, sans_contraintes=sans_contraintes))
+
+
+def _dependances_uv(entree):
+    """{dépendance d'un membre: versions}, extras et groupes compris ; uv ne note une version que si le
+    lockfile en a plusieurs."""
+    listes = [entree.get("dependencies")]
+    for cle in ("optional-dependencies", "dev-dependencies"):
+        listes += _table(entree.get(cle), cle).values()
+    resultat = {}
+    for d in (d for liste in listes for d in _liste(liste, "dependencies")):
+        d = _table(d, "dependencies")
+        versions = resultat.setdefault(normaliser_nom(ECO, _chaine(d.get("name"), "dependencies name")), set())
+        if isinstance(d.get("version"), str):
+            versions.add(d["version"])
+    return resultat
 
 
 def _poetry_lock(fichier, lignes, doc, inv):
@@ -701,8 +815,9 @@ def _poetry_lock(fichier, lignes, doc, inv):
         else:
             origine = masquer_identifiants_url(url)
         script = bool(noms) and not any(n.endswith(".whl") for n in noms)
-        paquets.append(Paquet(nom, str(entree.get("version", "")), citer(fichier, lignes, numero), origine, script,
-                              url is not None and source.get("type") == "directory"))
+        paquets.append(_paquet_verrou(
+            "Poetry", entree, citer(fichier, lignes, numero), origine, [url] if source.get("type") in ("url", "file") else [],
+            script, url is not None and source.get("type") == "directory", direct=True))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 
@@ -732,9 +847,11 @@ def _pylock(fichier, lignes, doc, inv):
             index = entree.get("index") if isinstance(entree.get("index"), str) else None
             origine = _source_fichiers(index, urls)
         script = bool(sdist) and not roues
-        paquets.append(Paquet(entree["name"], str(entree.get("version", "")), citer(fichier, lignes, numero),
-                              origine, script, isinstance(repertoire.get("path"), str)
-                              and not any(c in entree for c in ("vcs", "archive", "sdist", "wheels"))))
+        paquets.append(_paquet_verrou(
+            "l'installateur", entree, citer(fichier, lignes, numero), origine,
+            [f.get(c) for f in (archive, sdist, *roues) for c in ("name", "url", "path")], script,
+            isinstance(repertoire.get("path"), str) and not any(c in entree for c in ("vcs", "archive", "sdist", "wheels")),
+            direct="archive" in entree))
     inv.verrous.append(Verrou(ECO, fichier, paquets, {}))
 
 

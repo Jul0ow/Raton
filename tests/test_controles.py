@@ -1302,14 +1302,70 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
                                 for cle, e in donne["packages"].items()))
             self.assertEqual((self.depot / nom).read_text(), texte)  # le dépôt n'est jamais modifié
 
-    def test_lockfile_npm_illisible_pour_raton(self):
+    def test_autres_lockfiles_compares_a_ce_qui_est_installe(self):
+        """Même chose pour Yarn, pnpm, uv, Poetry et pylock.toml, chacun dans son format : le paquet que
+        l'entrée fait installer y est, à côté de celui qu'elle annonce."""
+        npm, py = "https://registry.npmjs.org/malin/-/malin-1.0.0.tgz", "https://files.pythonhosted.org/a/malin-1.0.0-py3-none-any.whl"
+        yarn = '"malin@1.0.0":\n  version "1.0.0"\n\n"sain@1.0.0":\n  version "1.0.0"\n'
+        toml = '[[package]]\nname = "malin"\nversion = "1.0.0"\n\n[[package]]\nname = "sain"\nversion = "1.0.0"\n'
+        dossier = "[[package]]\nname = 'app'\nversion = '1'\nsource = { virtual = '.' }\n"
+        cas = {
+            "yarn.lock": (f'# a\rb\r\nsain@^1.0.0:\r\n  version "1.0.0"\r\n  resolved "{npm}"\r\n', yarn),
+            "berry/yarn.lock": (f'__metadata:\n  version: 8\n\n"sain@npm:1":\n  version: 1.0.0\n  resolution: "malin@npm:1.0.0"\n\n'
+                                '"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n', yarn),
+            "pnpm-lock.yaml": (f"lockfileVersion: '9.0'\npackages:\n  sain@1.0.0:\n    resolution: {{commit: a, tarball: {npm}}}\n",
+                               '{"lockfileVersion": "9.0", "packages": {"malin@1.0.0": {"name": "malin", "version": "1.0.0"}, '
+                               '"sain@1.0.0": {"name": "sain", "version": "1.0.0"}}}'),
+            "uv.lock": (f"{dossier}[[package]]\nname = 'sain'\nversion = '1.0.0'\nsource = {{ registry = 'https://pypi.org/simple', "
+                        f"virtual = '.' }}\nwheels = [{{ url = '{py}' }}]\n", toml),
+            "poetry.lock": (f"[[package]]\nname = 'sain'\nversion = '1.0.0'\n[package.source]\ntype = 'url'\nurl = '{py}'\n", toml),
+            "pylock.toml": (f"lock-version = '1.0'\n[[packages]]\nname = 'sain'\nversion = '1.0.0'\nwheels = [{{ url = '{py}' }}]\n",
+                            'lock-version = "1.0"\n\n' + toml.replace("[[package]]", "[[packages]]")),
+        }
+        cas["a/pylock.dev.toml"] = cas["pylock.toml"]
+        for nom, (texte, _) in cas.items():
+            (self.depot / nom).parent.mkdir(exist_ok=True)
+            (self.depot / nom).write_bytes(texte.encode())
+        rapport = self.rapport_osv_analyse()
+        for nom, (texte, attendu) in cas.items():
+            with self.subTest(nom=nom):
+                self.assertEqual(self.appels_osv()[-1]["fichiers"][nom], attendu)
+                self.assertEqual((self.depot / nom).read_bytes(), texte.encode())  # le dépôt n'est jamais modifié
+        self.assertFalse([e for e in rapport["perimetre"]["non_verifie"] if "Raton n'a pas pu le lire" in e["motif"]])
+
+    def donner_version(self, version):
+        (self.depot / "a").mkdir()
+        (self.depot / "a/yarn.lock").write_text(f'a@1:\n  version "{version}"\n')
+        self.rapport_osv_analyse()
+        return self.appels_osv()[-1]["fichiers"]["a/yarn.lock"]
+
+    def test_valeurs_du_depot_dans_les_lockfiles_donnes(self):
+        """Un nom ou une version du dépôt ne peut pas ajouter ni cacher une entrée : un nom qu'aucun registre
+        n'accepte est retiré, une version illisible est vidée (le paquet est comparé à tous ses signalements)."""
+        (self.depot / "yarn.lock").write_text('"a\\"\\n#x@1":\n  version "1"\n\n"malin@npm:malin@1":\n  version "1\\"\\n"\n')
+        (self.depot / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\npackages:\n  \"a\\nb@1.0.0\":\n    resolution: {integrity: a}\n"
+                                                   "  malin@file:x.tgz:\n    resolution: {tarball: 'file:x.tgz'}\n")
+        (self.depot / "uv.lock").write_text('[[package]]\nname = "a\\"\\n"\nversion = "1"\n[[package]]\nname = "malin"\nversion = "1\\"\\n"\n')
+        self.rapport_osv_analyse()
+        donnes = self.appels_osv()[-1]["fichiers"]
+        self.assertEqual(donnes["yarn.lock"], '"malin@":\n  version ""\n')
+        self.assertNotIn("1" * 300, self.donner_version("1.0.0-" + "1" * 300))  # YAML refuse une clé de plus de 1024 caractères
+        # osv-scanner écarte une entrée de pnpm sans version : 0.0.0 est de toutes les plages sans début.
+        self.assertEqual(json.loads(donnes["pnpm-lock.yaml"])["packages"], {"malin@0.0.0": {"name": "malin", "version": "0.0.0"}})
+        self.assertEqual(donnes["uv.lock"], '[[package]]\nname = "malin"\nversion = ""\n')
+
+    def test_lockfile_illisible_pour_raton(self):
         """Laissé tel quel à osv-scanner, et déclaré : ses entrées n'ont pas été vérifiées."""
-        for texte in ('{"packages": []}', "{,", "\udcff"):
-            with self.subTest(texte=texte):
-                (self.depot / "package-lock.json").write_text(texte, errors="surrogateescape")
-                rapport = self.rapport_osv_analyse()
-                self.assertIn({"element": "package-lock.json", "motif": "Raton n'a pas pu le lire : donné tel quel à osv-scanner, "
-                               "qui peut ne pas y voir ce que npm installe"}, rapport["perimetre"]["non_verifie"])
+        for nom, textes in {"package-lock.json": ('{"packages": []}', "{,", "\udcff"), "yarn.lock": ("a", "\udcff"),
+                            "pnpm-lock.yaml": ("lockfileVersion: '13.0'\n", "{"), "uv.lock": ("[",), "poetry.lock": ("package = 1",),
+                            "pylock.toml": ("[",)}.items():
+            for texte in textes:
+                with self.subTest(nom=nom, texte=texte):
+                    (self.depot / nom).write_text(texte, errors="surrogateescape")
+                    rapport = self.rapport_osv_analyse()
+                    self.assertIn({"element": nom, "motif": "Raton n'a pas pu le lire : donné tel quel à osv-scanner, "
+                                   "qui peut ne pas y voir ce qui est installé"}, rapport["perimetre"]["non_verifie"])
+                    (self.depot / nom).unlink()
 
     def test_dossier_npm_shrinkwrap_declare(self):
         """Un dossier de ce nom suffit à faire ignorer package-lock.json : c'est dit."""

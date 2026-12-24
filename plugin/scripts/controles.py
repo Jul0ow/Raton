@@ -51,6 +51,7 @@ import convertisseur_osv
 import convertisseur_trivy
 import dependances
 import dependances_npm
+import dependances_python
 import qualification
 from dependances_modele import Inventaire
 from raton_formats import ErreurFormat, charger, erreurs_schema
@@ -891,17 +892,20 @@ def _declarer(fichiers: Sequence[str], motif: str) -> list[tuple[str, str]]:
     return declares
 
 
-def _lockfiles_npm(copie: Path) -> list[tuple[str, str]]:
-    """osv-scanner ignore package-lock.json, sans le dire, dès qu'un npm-shrinkwrap.json existe
-    à côté. npm ne tient pas compte d'un npm-shrinkwrap.json vide : il est retiré de la copie.
-    Un dossier de ce nom est laissé, et déclaré. Chaque lockfile de npm est remplacé par la liste
-    de ce que npm installe. Renvoie des (élément, motif) non vérifiés."""
+def _lockfiles(copie: Path) -> list[tuple[str, str]]:
+    """Remplace dans la copie chaque lockfile par la liste de ce que son gestionnaire installe. Lu tel
+    quel, osv-scanner croit le nom et la version annoncés, que le gestionnaire ne vérifie pas toujours,
+    et ne compare pas une entrée au `resolved` ou à la clé inattendus.
+
+    osv-scanner ignore aussi package-lock.json, sans le dire, dès qu'un npm-shrinkwrap.json existe à
+    côté. npm ne tient pas compte d'un npm-shrinkwrap.json vide : il est retiré de la copie. Un dossier
+    de ce nom est laissé, et déclaré. Renvoie des (élément, motif) non vérifiés."""
     vides, masques, illisibles = [], [], []
     for racine, reps, fichiers in os.walk(copie):
         reps.sort()
-        for nom in dependances_npm.VERROUS_NPM:
+        for nom in sorted(fichiers):
             chemin = Path(racine) / nom
-            if nom in fichiers and chemin.stat().st_size and not _lister_paquets_npm(chemin):
+            if _ecrivain(nom) and chemin.stat().st_size and not _lister_paquets(chemin):
                 illisibles.append(chemin.relative_to(copie).as_posix())
         if "package-lock.json" not in fichiers:
             continue
@@ -914,26 +918,49 @@ def _lockfiles_npm(copie: Path) -> list[tuple[str, str]]:
     return (_declarer(vides, "vide : retiré de la copie analysée, sinon osv-scanner ignorerait le package-lock.json "
                              "voisin, que npm installe")
             + _declarer(masques, "non comparé : osv-scanner l'ignore à cause du dossier npm-shrinkwrap.json placé à côté")
-            + _declarer(illisibles, "Raton n'a pas pu le lire : donné tel quel à osv-scanner, qui peut ne pas y voir ce que "
-                                    "npm installe"))
+            + _declarer(illisibles, "Raton n'a pas pu le lire : donné tel quel à osv-scanner, qui peut ne pas y voir ce qui "
+                                    "est installé"))
 
 
-def _lister_paquets_npm(chemin: Path) -> bool:
-    """Remplace un lockfile de npm, dans la copie, par la liste de ce que npm installe. Lu tel quel,
-    osv-scanner ne compare pas une entrée au `resolved` ou à la clé inattendus, et croit le nom et
-    la version annoncés, que npm ignore. Faux si Raton ne sait pas lire le fichier."""
+def _lister_paquets(chemin: Path) -> bool:
+    """Remplace un lockfile, dans la copie, par la liste de ce qu'il installe. Faux si Raton ne sait pas
+    le lire. Les noms et les versions viennent du dépôt : un nom qu'aucun registre n'accepte est retiré
+    (la règle raton:lockfile-trompeur le signale), une version inattendue est vidée."""
     inv = Inventaire()
+    lecteur = dependances_npm if dependances_npm.reconnait(chemin.name) else dependances_python
     try:
         if chemin.stat().st_size > dependances.TAILLE_FICHIER_MAX:
             return False
-        dependances_npm.lire(chemin.name, chemin.read_text(encoding="utf-8-sig"), inv)
+        lecteur.lire(chemin.name, chemin.read_bytes().decode("utf-8").removeprefix("\ufeff"), inv)
     except Exception:  # noqa: BLE001 — un fichier piégé ne doit pas faire tomber le contrôle
         return False
-    paquets = dict.fromkeys(i for v in inv.verrous for p in v.paquets for i in p.installes)
-    # Sous node_modules et sans `resolved`, osv-scanner prend l'entrée pour un paquet du registre.
-    chemin.write_text(json.dumps({"lockfileVersion": 3, "packages": {
-        f"node_modules/{i}": {"name": nom, "version": version} for i, (nom, version) in enumerate(paquets)}}), encoding="utf-8")
+    paquets = dict.fromkeys((nom, version if VERSION_LISTEE.fullmatch(version) else "") for v in inv.verrous
+                            for p in v.paquets for nom, version in p.installes if lecteur.NOM_REGISTRE.fullmatch(nom))
+    chemin.write_text(_ecrivain(chemin.name)(paquets), encoding="utf-8")
     return True
+
+
+VERSION_LISTEE = re.compile(r"[\w.+!-]{0,256}", re.A)
+
+
+def _ecrivain(nom: str):
+    """Fonction qui écrit une liste de paquets dans le format qu'osv-scanner attend sous ce nom ; None
+    si ce n'est pas un lockfile qu'il lit et que Raton relit."""
+    if nom in dependances_npm.VERROUS_NPM:
+        # Sous node_modules et sans `resolved`, osv-scanner prend l'entrée pour un paquet du registre.
+        return lambda paquets: json.dumps({"lockfileVersion": 3, "packages": {
+            f"node_modules/{i}": {"name": n, "version": v} for i, (n, v) in enumerate(paquets)}})
+    if nom == "yarn.lock":
+        return lambda paquets: "\n".join(f'"{n}@{v}":\n  version "{v}"\n' for n, v in paquets)
+    if nom == "pnpm-lock.yaml":  # JSON est du YAML ; sans version, osv-scanner écarterait l'entrée
+        return lambda paquets: json.dumps({"lockfileVersion": "9.0", "packages": {
+            f"{n}@{v}": {"name": n, "version": v} for n, v in ((n, v or "0.0.0") for n, v in paquets)}})
+    if nom in ("uv.lock", "poetry.lock"):
+        return lambda paquets: "\n".join(f'[[package]]\nname = "{n}"\nversion = "{v}"\n' for n, v in paquets)
+    if re.fullmatch(r"pylock(?:\..+)?\.toml", nom):
+        return lambda paquets: "\n".join(['lock-version = "1.0"\n', *(
+            f'[[packages]]\nname = "{n}"\nversion = "{v}"\n' for n, v in paquets)])
+    return None
 
 
 def _erreurs_osv(stderr: bytes, copie: Path) -> tuple[str | None, list[tuple[str, str]]]:
@@ -1010,7 +1037,7 @@ def chaine_osv(depot, commit, travail, contexte):
         ecartes = copier_arbre(depot, copie, sans_dependances=True)
     except ErreurFormat as e:
         return Resultat(controle, "echec", str(e), outil)
-    non_verifies = [(d, dependances.ECARTE) for d in ecartes] + _lockfiles_npm(copie)
+    non_verifies = [(d, dependances.ECARTE) for d in ecartes] + _lockfiles(copie)
     argv = [exe, "scan", "source", "-r", "--offline", "--local-db-path", rep.resolve(), "--no-ignore",
             "--config", config, "--no-call-analysis=all", "--all-vulns", "--all-packages", "--allow-no-lockfiles",
             "--verbosity", "error", "--format", "json", "--output-file", json_osv, copie]
