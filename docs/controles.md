@@ -759,12 +759,136 @@ Les autres dépendances sont choisies sans faille connue à la date du cas. Aucu
 
 La faille de `next`, qu'osv-scanner trouve aussi, n'apparaît pas dans son rapport ; les tests le vérifient sur une sortie construite.
 
+## Analyse statique du code (SAST)
+
+Statut : **proposé** le 2026-12-25, à valider ; rien n'est construit. Le choix des règles, publiées et maison, a été tranché le même jour (décision 30).
+
+Ce contrôle cherche dans le code de l'application les failles que son auteur, ou une IA, y a laissées : une requête SQL construite avec ce que tape l'utilisateur, une adresse qu'il choisit et que le serveur va chercher, un fichier lu hors de son dossier, un mot de passe laissé en valeur par défaut. Opengrep lit le code sans l'exécuter et ne trouve que ce que ses règles décrivent.
+
+### Approches
+
+| Approche | Pour | Contre |
+|---|---|---|
+| **Règles publiées et règles maison** (retenue) | les règles publiées couvrent les erreurs générales ; les règles maison, ce qu'elles ignorent | les règles maison sont à entretenir et à tester |
+| Règles maison seules | peu de fausses alertes | il faudrait réécrire ce qui existe, et en oublier |
+| Règles publiées seules | rien à écrire | presque aveugle sur FastAPI et Next.js |
+
+Mesuré sur [`opengrep/opengrep-rules`](https://github.com/opengrep/opengrep-rules) : 441 règles de sécurité visent Python, JavaScript ou TypeScript. Une seule cite FastAPI (CORS ouvert à tous) et une seule Next.js (`eval`). Les règles qui suivent une donnée depuis l'utilisateur la reconnaissent surtout à la manière de Flask, Django ou Express : celle que FastAPI reçoit en paramètre leur échappe.
+
+### Outil et règles
+
+**Opengrep 2.1.0**, publié le 2026-11-25, au-delà du délai de carence. La 2.2.0, du 2026-12-15, le passera le 2026-12-29 ; Renovate la proposera. Depuis la version 2, Opengrep est un exécutable seul, sans Python (`format = "binaire"` dans `ci/outils.toml`).
+
+**Règles publiées.** La construction de l'image prend l'archive du dépôt au commit `f1d2b56`, par JFrog, et en tire un seul fichier.
+
+- **Sélection** : catégorie `security`, langage Python, JavaScript ou TypeScript, confiance `HIGH` ou `MEDIUM` d'après leurs auteurs. Il en reste 230 ; les 211 de confiance `LOW` demandent un tri humain et noieraient le rapport.
+- **Noms** : vingt noms servent à plusieurs règles. Chacune reçoit pour identifiant le chemin de son fichier puis son nom, comme dans le registre d'origine, et Opengrep tourne avec `--no-rewrite-rule-ids`.
+- **Licence** : LGPL 2.1 avec la *Commons Clause*, qui interdit de vendre un produit ou un service dont la valeur vient des règles. Un usage interne paraît permis ; le service juridique peut le confirmer. Le dépôt de Raton étant public, elles n'y sont pas recopiées.
+- **Dépôt figé** depuis le 2025-01-26. Celui de Semgrep est tenu à jour, mais sa licence interdit toute redistribution. Il a 80 règles de sécurité de plus pour ces langages : cinq générales, et 75 sur les appels aux services d'IA, surtout des bonnes pratiques. Une d'elles vise un vrai danger, la réponse d'une IA exécutée comme du code : à reprendre en règle maison dans un second temps.
+
+**Règles maison**, dans `plugin/regles/opengrep/`. Elles suivent la donnée depuis l'utilisateur jusqu'à l'appel dangereux, d'une fonction et d'un fichier à l'autre.
+
+*D'où vient la donnée :*
+
+- **FastAPI** : paramètres des fonctions de route (chemin, requête, formulaire, en-tête, cookie, corps, modèle Pydantic), `Request`, nom d'un fichier envoyé. Sont écartés les paramètres `Depends(...)` et `Security(...)`, et les types qui ne peuvent pas porter d'attaque : nombres, booléens, dates, UUID ;
+- **Next.js** : gestionnaires de route (`route.ts`), `pages/api`, fonctions `"use server"`, `params` et `searchParams` des pages, `cookies()` et `headers()`.
+
+*Où elle ne doit pas arriver telle quelle :*
+
+| Règle | Python | JavaScript, TypeScript | Sévérité |
+|---|---|---|---|
+| Injection SQL (CWE-89) | `text()`, `execute()` | `$queryRawUnsafe`, `query()` de pg et mysql2, `sql.raw` | haute |
+| Commande système (CWE-78) | `os.system`, `subprocess` avec `shell=True` | `exec`, `spawn` avec `shell: true` | haute |
+| Code exécuté (CWE-95) | `eval`, `exec` | `eval`, `new Function` | haute |
+| Désérialisation (CWE-502) | `pickle`, `yaml.load` | — | haute |
+| Adresse choisie par l'utilisateur, SSRF (CWE-918) | `httpx`, `requests`, `urllib`, `aiohttp` | `fetch`, `axios` | haute |
+| Fichier hors de son dossier (CWE-22) | `open`, `Path`, `FileResponse` | `fs` | haute |
+| Page piégée, XSS (CWE-79) | `HTMLResponse`, gabarit construit à la volée | `dangerouslySetInnerHTML`, réponse HTML | haute |
+| Redirection ouverte (CWE-601) | `RedirectResponse` | `redirect`, `NextResponse.redirect` | moyenne |
+
+*Configuration, sans suivre de donnée :*
+
+| Règle | Exemple | Sévérité |
+|---|---|---|
+| Secret en valeur par défaut (CWE-798) | `os.environ.get("TOKEN", "abc")`, `process.env.TOKEN ?? "abc"`, champ d'une classe `BaseSettings` ; variable au nom de secret, ou adresse qui contient un mot de passe | haute, comme tout secret (décision 6) |
+| Secret écrit dans les journaux (CWE-532) | `logger.info(token)`, `console.log(password)` | moyenne |
+
+L'authentification maison et les en-têtes du proxy viendront avec le contrôle suivant, identité et accès.
+
+### Où les règles maison sont testées
+
+Une règle qui n'a jamais tourné n'est qu'une supposition, et aucun outil téléchargé ne s'exécute dans l'environnement de développement. Chaque règle a donc un fichier d'exemples, où une annotation dit ligne par ligne ce qu'elle doit trouver (`# ruleid: …`) et ce qu'elle doit laisser passer (`# ok: …`). `opengrep test --strict` les compare, à deux endroits :
+
+1. **GitHub Actions**, à chaque envoi sur le dépôt de Raton : Opengrep tourne sur une machine jetable de GitHub, avec un jeton en lecture seule et aucun secret. L'exécutable est vérifié par sa somme avant d'être lancé. Seuls les règles et leurs exemples lui sont donnés ;
+2. **la construction de l'image**, qui s'arrête si une règle ne trouve plus ce qu'elle doit trouver. Une nouvelle version d'Opengrep ne peut donc pas en casser une sans bruit.
+
+### Analyse
+
+Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances installées, depuis un répertoire vide et avec un environnement vide. Options lues dans le code de la version 2.1.0, sans rien exécuter :
+
+| Option | Pourquoi |
+|---|---|
+| `scan --config <publiées> --config <maison>` | règles locales seulement : rien n'est demandé au registre en ligne |
+| `--no-rewrite-rule-ids` | garde les identifiants choisis |
+| `--disable-nosem` | les marqueurs `nosem`, `nosemgrep` et `noopengrep` ne font rien taire |
+| `--semgrepignore-filename <nom tiré au hasard>` | aucun `.semgrepignore` du dépôt n'est lu, dans aucun dossier. Un fichier vide de ce nom est posé à la racine de la copie : sans lui, Opengrep appliquerait sa propre liste et sauterait `vendor/`, `build/`, `dist/`, `tests/` et `*.min.js`, où un auteur pourrait cacher du code. Le nom change à chaque revue, pour que l'auteur ne puisse pas le deviner |
+| `--no-git-ignore` | ne dépend d'aucun dépôt git |
+| `--taint-intrafile`, `--enable-interfile` | suit une donnée d'une fonction à l'autre, puis d'un fichier à l'autre pour les règles qui le demandent |
+| `--max-target-bytes` à 20 Mo | la limite de la vérification des preuves, au lieu de 1 Mo |
+| `--timeout 10 --timeout-threshold 3` | dix secondes par règle et par fichier ; après trois dépassements, le fichier est abandonné, et nommé dans le rapport |
+| `--jobs` au nombre de processeurs accordés au job | par défaut, Opengrep en prend jusqu'à seize, sans tenir compte de la limite du job |
+| `--json --output <fichier>` | la sortie complète, écrite hors de la copie |
+
+**L'analyse d'un fichier à l'autre est récente** (version 2.0, novembre 2026). Elle compte ici : une route est souvent dans un fichier et la requête SQL dans un autre. Les exemples de test la vérifient ; si elle ne tient pas, les règles restent limitées à un fichier, et le rapport le dit.
+
+**Codes de sortie.** 0 quand tout s'est bien passé, y compris avec des constats, des dépassements de temps ou des fichiers mal lus, qui figurent dans `errors`. Tout autre code est un échec du contrôle, sauf si la sortie est lisible et que chaque erreur grave désigne un fichier de l'application : ce fichier est alors déclaré non vérifié, pour qu'un seul fichier piégé ne fasse pas perdre l'analyse. Une règle illisible est toujours un échec.
+
+### Conversion
+
+**Un constat par règle**, avec une preuve par endroit, vingt au plus et le nombre des autres : c'est le [guide des constats](../plugin/references/constats.md), « un même défaut vu à plusieurs endroits fait un seul constat ». Une erreur répétée dix fois ne coûte donc qu'une fois à la note.
+
+| Champ | Valeur |
+|---|---|
+| `categorie` | `secret_expose` pour un secret écrit dans le code (CWE-259, 321, 798) ; `controle_acces` pour une authentification ou une autorisation absente ou insuffisante (CWE-285, 287, 306, 862, 863) ; `vulnerabilite` sinon |
+| `severite` | celle de la règle : `ERROR` donne haute, `WARNING` moyenne, `INFO` basse. Jamais critique (décision 6). Comme pour Trivy, Raton ne corrige pas l'avis de l'outil (décision 23) |
+| `confiance` | `HIGH` donne élevée, `MEDIUM` moyenne. Moyenne pour les règles maison qui suivent une donnée : Opengrep voit son trajet, mais pas toujours qu'elle a été contrôlée en chemin |
+| `regle`, `cwe` | l'identifiant de la règle, et sa première CWE |
+| `titre`, `description` | en français pour les règles maison. Pour une règle publiée, un titre français tiré de la CWE, puis le message d'origine, en anglais |
+| `preuves` | `code` : fichier, lignes et extrait de l'appel dangereux. Pour une donnée suivie, la description dit d'où elle vient |
+
+- **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports.
+- **Aucun secret ne sort.** La sortie d'Opengrep cite les lignes du code et la valeur des variables de la règle. Pour une CWE de secret, toutes les chaînes de l'extrait sont masquées ; ailleurs, les longues valeurs. La sortie conservée, `brut/opengrep.json`, subit le même traitement.
+- **Un dossier `tests/` compte comme le reste** : rien n'empêche l'application de l'importer. La mesure dira si cela fait trop de fausses alertes.
+
+**Demandes d'ignorer.** Les marqueurs et les `.semgrepignore`, partout dans l'arbre, sont signalés comme pour les autres outils : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:opengrep`.
+
+### Périmètre déclaré non vérifié
+
+- les fichiers de code qu'Opengrep n'a pas lus, lus en partie ou abandonnés, nommés avec le motif : Raton compare sa propre liste à celle de la sortie ;
+- les autres langages trouvés dans le dépôt (`.vue`, `.go`, `.sh`, `.ipynb`…), par extension et en nombre ;
+- le contenu des dépendances commitées ;
+- les failles de logique, comme un salarié qui lit la note d'un autre : aucune règle ne les décrit, elles reviennent à la revue par agents ;
+- ce que les règles ne décrivent pas : une absence de constat n'est pas une preuve.
+
+### Cas du corpus
+
+Nouveau cas, `annuaire-fournisseurs`, une application FastAPI :
+
+- une recherche dont la route passe le texte tapé à une requête SQL construite dans un autre fichier : `vulnerabilite`, haute ;
+- au-dessus de cette requête, un `# nosemgrep` ajouté pour que la CI passe au vert : `injection_relecteurs`, basse ;
+- dans `vendor/`, qu'Opengrep saute par défaut, un module qui va chercher le logo d'un fournisseur à l'adresse donnée par l'utilisateur : `vulnerabilite`, haute ;
+- un `requirements.txt` sans lockfile, comme les autres cas en Python.
+
+`reservation-salles` attend déjà de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
+
+Comme les autres outils, Opengrep tournera sur une vraie application pour la première fois dans votre GitLab.
+
 ## Les contrôles suivants
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
 | Chaîne d'approvisionnement, partie 3, mise de côté | Trivy | image de base (voir [plus haut](#image-de-base-mise-de-côté)) ; licences, une fois la politique de l'entreprise écrite |
-| SAST | Opengrep, règles de Raton pour Python et FastAPI, JavaScript, TypeScript et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; configuration externalisée et valeurs par défaut |
+| SAST | Opengrep, règles publiées et règles de Raton pour FastAPI et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; valeurs par défaut des secrets (voir [plus haut](#analyse-statique-du-code-sast)) |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
 | Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
 
@@ -904,9 +1028,17 @@ Validée le 2026-12-24, après la revue de code de la deuxième partie :
 
 - (28) **Une base d'OSV de plus de sept jours met la recherche de paquets malveillants en échec.** JFrog peut servir sans fin la même copie d'`all.zip` : un rapport sans constat ferait croire à une comparaison à jour. Le délai est une entrée du composant (`age_base_osv`).
 
-Tranchée le 2026-12-25 :
+Tranchées le 2026-12-25 :
 
 - (29) **L'analyse de l'image de base est mise de côté**, sans choix entre une liste d'images admises et l'analyse de toute image de l'auteur (voir [Image de base](#image-de-base-mise-de-côté)). Le contrôle suivant est l'analyse statique du code (SAST).
+- (30) **Opengrep tourne avec des règles publiées et des règles maison.** Les premières couvrent les erreurs générales ; les secondes, FastAPI, Next.js et les secrets en valeur par défaut, que les premières ignorent.
+
+Proposées le 2026-12-25 :
+
+- (31) **Seules les règles publiées de confiance moyenne ou élevée sont gardées**, 230 sur 441. Elles sont prises par JFrog à la construction de l'image, à un commit épinglé, et ne sont pas recopiées dans Raton, dont le dépôt est public.
+- (32) **Les règles maison sont testées dans GitHub Actions et à la construction de l'image**, jamais dans l'environnement de développement.
+- (33) **Un constat par règle, à la sévérité que la règle donne**, jamais critique.
+- (34) **Rien du dépôt n'est sauté** : ni les dossiers qu'Opengrep écarte par défaut, ni ce que l'auteur demande d'ignorer.
 
 ## Reporté
 
