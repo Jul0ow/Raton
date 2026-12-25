@@ -209,11 +209,16 @@ Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport
 
 **Archivage.** L'équipe DevOps verse ce répertoire dans son dépôt, à côté de la fiche, par une demande de fusion. L'automatisation de cette étape est reportée : elle demande un jeton en écriture, à tenir hors du job d'analyse.
 
-### Image de base, à venir
+### Image de base, mise de côté
 
-Les failles de l'image de base (le `FROM` du Dockerfile de l'application) ne se voient qu'en la téléchargeant, ce que l'analyse, sans réseau, ne peut pas faire. Un troisième job, après l'analyse, ne recevra que les références des images extraites par l'analyse, contraintes par un schéma, jamais le code ; Trivy les tirera de JFrog et les analysera avec la base de la préparation. Il lui faut JFrog, et GitLab pour l'artefact : c'est le réseau du runner de préparation, et la question de la décision 21 s'y pose de même. Il sera construit avec la troisième partie de la chaîne d'approvisionnement.
+Les failles de l'image de base (le `FROM` du Dockerfile de l'application) ne se voient qu'en la téléchargeant, ce que l'analyse, sans réseau, ne peut pas faire. Cette étape est mise de côté le 2026-12-25, sans choix d'approche (décision 29). D'ici là, le rapport des règles de Raton déclare l'image de base non vérifiée.
 
-La décision 2 prévoyait que ce job interroge aussi JFrog sur les paquets : existent-ils, depuis quand, sont-ils populaires ? Ce filtrage est fait par les processus de l'entreprise, hors de Raton (décision 26).
+L'idée de départ était un troisième job, après l'analyse, qui ne recevrait que les références des images, jamais le code. Elle ne tient pas telle quelle : `needs:artifacts` transmet tous les artefacts d'un job ou aucun, et ce job, relié à JFrog, recevrait donc aussi les rapports, qui citent des extraits du code. Deux approches restent possibles :
+
+- **Une liste d'images admises, tenue par l'équipe DevOps**, comme celle des registres. La préparation analyse ces images avant de voir l'application ; l'analyse lit le `FROM` et reprend le résultat de l'image ; une image hors de la liste est un constat. Aucun job de plus, et rien de l'application ne va vers JFrog, mais la liste est à tenir à jour et une image hors liste n'est pas analysée.
+- **N'importe quelle image de l'auteur.** Un job à part lit les `FROM` et ne dépose que les références, contraintes par un schéma ; un autre tire les images de JFrog et les analyse. Pas de liste à tenir, mais deux jobs de plus, et l'auteur choisit ce que télécharge un job relié à JFrog et à GitLab (la question de la décision 21). Une image piégée mais sans faille connue passerait sans alerte.
+
+La décision 2 prévoyait aussi d'interroger JFrog sur les paquets : existent-ils, depuis quand, sont-ils populaires ? Ce filtrage est fait par les processus de l'entreprise, hors de Raton (décision 26).
 
 ## L'image d'outillage
 
@@ -498,7 +503,7 @@ Ce contrôle vérifie ce que l'application tire de l'extérieur : ses dépendanc
 |---|---|---|---|
 | 1. Analyse, décrite ici | lockfile et versions figées ; dépendances prises hors du registre ; scripts d'installation ; failles connues ; SBOM | aucun | Trivy, sur la base préparée ; règles de Raton |
 | 2. Paquets malveillants connus | paquets signalés comme malveillants dans la base OSV, qui reprend ceux de l'OpenSSF | aucun pendant l'analyse ; base préparée | osv-scanner |
-| 3. Image de base | failles de l'image du `FROM` | JFrog, sans le code ([image de base, à venir](#image-de-base-à-venir)) | Trivy |
+| 3. Image de base | failles de l'image du `FROM` | JFrog, sans le code ([mise de côté](#image-de-base-mise-de-côté)) | Trivy |
 
 **Le filtrage des paquets n'est pas fait par Raton** (décision 26). Les paquets inexistants, très récents ou au nom proche d'un paquet populaire, et les scripts d'installation que le lockfile ne montre pas, sont écartés par les processus de l'entreprise, avant qu'un paquet n'arrive dans JFrog. Le rapport des règles de Raton les déclare non vérifiés, avec ce motif : l'avis dit ce que Raton n'a pas vu lui-même.
 
@@ -758,7 +763,7 @@ La faille de `next`, qu'osv-scanner trouve aussi, n'apparaît pas dans son rappo
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
-| Chaîne d'approvisionnement, partie 3 | Trivy dans un job au réseau limité à JFrog | image de base ; licences, une fois la politique de l'entreprise écrite (voir [plus haut](#contrôle-de-la-chaîne-dapprovisionnement)) |
+| Chaîne d'approvisionnement, partie 3, mise de côté | Trivy | image de base (voir [plus haut](#image-de-base-mise-de-côté)) ; licences, une fois la politique de l'entreprise écrite |
 | SAST | Opengrep, règles de Raton pour Python et FastAPI, JavaScript, TypeScript et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; configuration externalisée et valeurs par défaut |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
 | Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
@@ -899,8 +904,13 @@ Validée le 2026-12-24, après la revue de code de la deuxième partie :
 
 - (28) **Une base d'OSV de plus de sept jours met la recherche de paquets malveillants en échec.** JFrog peut servir sans fin la même copie d'`all.zip` : un rapport sans constat ferait croire à une comparaison à jour. Le délai est une entrée du composant (`age_base_osv`).
 
+Tranchée le 2026-12-25 :
+
+- (29) **L'analyse de l'image de base est mise de côté**, sans choix entre une liste d'images admises et l'analyse de toute image de l'auteur (voir [Image de base](#image-de-base-mise-de-côté)). Le contrôle suivant est l'analyse statique du code (SAST).
+
 ## Reporté
 
+- **Image de base** : décision 29.
 - **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job.
 - **Archivage automatique** des rapports dans le dépôt de l'équipe DevOps, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
