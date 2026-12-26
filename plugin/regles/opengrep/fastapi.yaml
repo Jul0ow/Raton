@@ -90,6 +90,10 @@ rules:
           - focus-metavariable: $REQUETE_SQL
       - patterns:
           - pattern: $BASE.$APPEL($REQUETE_SQL, ...)
+          # text(…) est déjà un appel surveillé, plus haut.
+          - pattern-not: $BASE.$APPEL(sqlalchemy.text(...), ...)
+          - pattern-not: $BASE.$APPEL(sqlalchemy.sql.text(...), ...)
+          - pattern-not: $BASE.$APPEL(sqlmodel.text(...), ...)
           - metavariable-regex:
               metavariable: $APPEL
               regex: ^(execute|executemany|executescript|execute_many|exec_driver_sql|fetch|fetchrow|fetchval|fetch_one|fetch_all|fetch_val|iterate)$
@@ -130,10 +134,6 @@ rules:
           - pattern: sqlalchemy.update(...)
           - pattern: sqlalchemy.delete(...)
           - pattern: sqlmodel.select(...)
-          - pattern: sqlalchemy.text(...)
-          - pattern: sqlalchemy.sql.text(...)
-          - pattern: sqlalchemy.sql.expression.text(...)
-          - pattern: sqlmodel.text(...)
 
   - id: raton-fastapi-commande-systeme
     mode: taint
