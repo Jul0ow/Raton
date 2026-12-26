@@ -10,4 +10,9 @@ async function Page({ params, searchParams }: { params: { id: string }; searchPa
   return <p>{rows.length}</p>;
 }
 
+export async function compter(params: { tri: string }) {
+  // ok: raton-nextjs-injection-sql
+  return pool.query(`SELECT count(*) FROM fournisseur ORDER BY ${params.tri}`);
+}
+
 export default Page;

@@ -101,6 +101,14 @@ rules:
               metavariable: $BASE
               regex: ^(.*[._])?(c|con|conn|connection|connexion|cur|curs|cursor|curseur|pool|db|bdd|bd|base|session|database|engine|moteur|tx|transaction)\w*(\(\))?$
           - focus-metavariable: $REQUETE_SQL
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -263,6 +271,14 @@ rules:
                       metavariable: $SHELL
                       regex: ^(/\S*/)?(ba|da|z|k)?sh$
           - focus-metavariable: $COMMANDE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -393,6 +409,14 @@ rules:
               - pattern: eval($CODE, ...)
               - pattern: exec($CODE, ...)
           - focus-metavariable: $CODE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -544,6 +568,14 @@ rules:
                       metavariable: $CHARGEUR
                       regex: ^(\w+\.)*C?(Unsafe)?Loader$
           - focus-metavariable: $DONNEES
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -727,6 +759,14 @@ rules:
                       metavariable: $APPEL
                       regex: ^(request|stream|build_request)$
           - focus-metavariable: $ADRESSE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -949,6 +989,14 @@ rules:
               metavariable: $APPEL
               regex: ^(read_text|read_bytes|write_text|write_bytes|open|unlink|rmdir|mkdir|iterdir|touch)$
           - focus-metavariable: $CHEMIN
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -1120,6 +1168,14 @@ rules:
                     metavariable: $CLASSE
                     regex: ^(\w+\.)*\w*Response$
           - focus-metavariable: $PAGE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)
@@ -1259,6 +1315,14 @@ rules:
               - pattern: starlette.responses.RedirectResponse($ADRESSE, ...)
               - pattern: starlette.responses.RedirectResponse(..., url=$ADRESSE, ...)
           - focus-metavariable: $ADRESSE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: int(...)

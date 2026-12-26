@@ -93,27 +93,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -174,7 +170,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -312,27 +308,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -405,7 +397,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -538,27 +530,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -607,7 +595,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -741,27 +729,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -817,7 +801,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -1009,27 +993,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -1080,7 +1060,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -1223,27 +1203,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -1297,7 +1273,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
@@ -1438,27 +1414,23 @@ rules:
                   - metavariable-regex:
                       metavariable: $VERBE
                       regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
-              - pattern-inside: |
-                  export default function $PAGE(...) { ... }
-              - pattern-inside: |
-                  export default function (...) { ... }
-              - pattern-inside: |
-                  export default (...) => { ... }
-              # Une page exportée à part, après sa définition.
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
               - patterns:
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      const $PAGE = (...) => { ... }
-              - patterns:
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
-                      ...
-                      export default $PAGE
-                  - pattern-inside: |
-                      function $PAGE(...) { ... }
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
           - pattern-either:
               - patterns:
                   - pattern: params
@@ -1510,7 +1482,7 @@ rules:
       - pattern: parseFloat(...)
       - pattern: Boolean(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern: $TABLE.get($CLE)
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
