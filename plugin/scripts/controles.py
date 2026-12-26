@@ -53,7 +53,7 @@ import dependances
 import dependances_npm
 import dependances_python
 import qualification
-from dependances_modele import Inventaire
+from dependances_modele import JETON_LONG, Inventaire
 from raton_formats import ErreurFormat, charger, erreurs_schema
 
 FORMAT = "raton/execution/v0"
@@ -85,7 +85,6 @@ CHEMIN_MAX = 4096  # longueur d'un chemin sous Linux
 # --- Masquage ----------------------------------------------------------------
 
 PEM = re.compile(r"-----(BEGIN|END)[A-Z0-9 _-]{0,100}-----")
-JETON_LONG = re.compile(r"[A-Za-z0-9+/=_\-]{16,}")
 CHAINE = re.compile(r"('''|\"\"\"|'|\")(.+?)\1")
 
 
