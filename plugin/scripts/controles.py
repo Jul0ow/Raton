@@ -182,7 +182,7 @@ def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bo
             if (rel == Path(".") and r == ".git") or os.path.islink(os.path.join(racine, r)):
                 continue
             if sans_dependances and dependances.dossier_de_dependances(os.path.join(racine, r), r):
-                ecartes.append((rel / r).as_posix() + "/")
+                ecartes.append(os.fsencode((rel / r).as_posix()).decode("utf-8", errors="replace") + "/")
                 continue
             gardes.append(r)
         reps[:] = gardes
@@ -843,7 +843,8 @@ def _charger_objet_json(chemin, maximum=None):
         raise ErreurConversion(f"{chemin.name} absent ou vide")
     if chemin.stat().st_size > maximum:
         raise ErreurConversion(f"sortie de plus de {maximum // 1_000_000} Mo")
-    contenu = json.loads(chemin.read_text(encoding="utf-8"))
+    # Opengrep recopie les octets du dépôt : un fichier en latin-1 ne doit pas faire perdre l'analyse.
+    contenu = json.loads(chemin.read_text(encoding="utf-8", errors="replace"))
     if not isinstance(contenu, dict):
         raise ErreurConversion(f"{chemin.name} : un objet JSON était attendu")
     return contenu
@@ -1142,7 +1143,7 @@ def code_opengrep(depot, commit, travail, contexte):
     try:
         ecartes = copier_arbre(depot, copie, sans_dependances=True)
         attendus, sans_regle = copie_opengrep.code_a_lire(copie)
-        illisibles = copie_opengrep.remplacer_tsconfig(copie)
+        alias_non_suivis = copie_opengrep.remplacer_tsconfig(copie)
     except (ErreurFormat, OSError) as e:
         return Resultat("sast", "echec", f"copie du dépôt : {e}", outil)
     (copie / exclusion).write_text("", encoding="utf-8")
@@ -1167,7 +1168,7 @@ def code_opengrep(depot, commit, travail, contexte):
         if res.returncode and not any(e.get("level") == "error" for e in sortie["errors"]):
             return Resultat("sast", "echec", f"opengrep : {_erreur_outil(res)}", outil)
         non_verifies = ([(d, dependances.ECARTE) for d in ecartes] + _non_lus(attendus, sortie, copie) + sans_regle
-                        + _declarer(illisibles, copie_opengrep.ALIAS_NON_LU))
+                        + [d for motif, elements in alias_non_suivis.items() for d in _declarer(elements, motif)])
         rapport = convertisseur_opengrep.rapport_opengrep(
             depot, commit, outil["version"], sortie, racines=[copie], supplementaires=suppressions(depot, "opengrep"),
             non_verifies=non_verifies, connus=connus)
@@ -1419,6 +1420,8 @@ def _cmd_convertir(args):
         if not args.resultat:
             raise ErreurFormat("convertir opengrep : --resultat est obligatoire")
         sortie = _charger_objet_json(Path(args.resultat), TAILLE_SORTIE_OPENGREP_MAX)
+        if graves := convertisseur_opengrep.erreurs(sortie, [args.depot])[0]:
+            raise ErreurConversion("opengrep : " + " ; ".join(graves[:3]))
         _dump(convertisseur_opengrep.rapport_opengrep(Path(args.depot), args.commit, args.version, sortie,
                                                       racines=[args.depot],
                                                       supplementaires=suppressions(Path(args.depot), "opengrep")))

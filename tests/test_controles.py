@@ -674,8 +674,8 @@ if CONFIG["sortie"] is not None:
         for x in sortie["results"] + sortie["errors"]:
             if x.get("path") and not x["path"].startswith("/"):
                 x["path"] = racine + x["path"]
-    with open(args[args.index("--output") + 1], "w") as f:
-        json.dump(sortie, f)
+    with open(args[args.index("--output") + 1], "w", encoding="utf-8", errors="surrogateescape") as f:
+        json.dump(sortie, f, ensure_ascii=False)  # comme Opengrep : les octets du dépôt, tels quels
 sys.stderr.write(CONFIG["stderr"])
 sys.exit(CONFIG["code"])
 '''
@@ -1754,6 +1754,67 @@ class TestAnalyseStatique(AnalyseTemporaire):
                          {"compilerOptions": {"paths": {"@/*": ["./src/*", "./web/web/*"], "~/*": ["./lib/*"]}}})
         self.assertFalse({"web/tsconfig.build.json", "casse/tsconfig.json"} & fichiers.keys())
         self.assertIn("alias", self.non_verifie(rapport)["casse/tsconfig.json"])
+
+    def test_cli_convertir_refuse_une_analyse_en_echec(self):
+        resultat = self.rep / "opengrep.json"
+        erreur = {"level": "warn", "type": "Rule parse error", "rule_id": "x", "message": "règle illisible"}
+        resultat.write_text(json.dumps({"results": [], "errors": [erreur], "paths": {"scanned": []}}))
+        sorties = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(sorties[0]), contextlib.redirect_stderr(sorties[1]):
+            code = controles.main(["convertir", "opengrep", "--depot", str(self.depot), "--commit", self.second,
+                                   "--version", "2.1.0", "--resultat", str(resultat)])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(sorties[0].getvalue(), "")
+        self.assertIn("Rule parse error", sorties[1].getvalue())
+
+    def test_alias_du_tsconfig_de_la_racine_d_abord(self):
+        """Opengrep garde la première cible qui existe : un autre fichier ne doit pas passer avant
+        le vrai tsconfig.json et détourner le suivi vers un leurre."""
+        self.ecrire("tsconfig.json", '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}')
+        self.ecrire("jsconfig.a.json", '{"compilerOptions": {"paths": {"@/*": ["./leurre/*"], "~/*": ["./x/*"]}}}')
+        self.ecrire("a/tsconfig.json", '{"compilerOptions": {"paths": {"@/*": ["./leurre/*"], "~/*": ["../x/*"]}}}')
+        _, rapport = self.sast()
+        fichiers = self.appels_opengrep()[0]["fichiers"]
+        self.assertEqual(json.loads(fichiers["tsconfig.json"])["compilerOptions"]["paths"],
+                         {"@/*": ["./src/*", "./leurre/*", "./a/leurre/*"], "~/*": ["./x/*"]})
+        declares = self.non_verifie(rapport)
+        self.assertRegex(declares["alias d'import @/*"], "plusieurs dossiers")
+        self.assertNotIn("alias d'import ~/*", declares)
+
+    def test_trop_d_alias_declare(self):
+        self.ecrire("tsconfig.json", json.dumps({"compilerOptions": {"paths": {f"a{i}": ["./x"] for i in range(1000)}}}))
+        self.ecrire("web/tsconfig.json", '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}')
+        _, rapport = self.sast()
+        self.assertIn("alias", self.non_verifie(rapport)["web/tsconfig.json"])
+
+    def test_dossier_nomme_tsconfig(self):
+        self.ecrire("web/tsconfig.json", '{"compilerOptions": {"paths": {"@/*": ["./*"]}}}')
+        for nom in ("tsconfig.json", "tsconfig.build.json"):  # Opengrep prend le second de préférence
+            with self.subTest(nom):
+                self.ecrire(f"{nom}/a.py")
+                e, rapport = self.sast()
+                self.assertEqual(e["statut"], "fait", e)
+                self.assertIn("alias", self.non_verifie(rapport)[f"{nom}/"])
+                shutil.rmtree(self.depot / nom)
+
+    def test_octets_qui_ne_sont_pas_de_l_utf8(self):
+        """Un fichier en latin-1, ou un nom de fichier, ne fait pas perdre l'analyse : Opengrep
+        recopie leurs octets tels quels dans sa sortie."""
+        (self.depot / "app" / "calcul.py").write_bytes(b"def f(x):\n    \xe9t\xe9 = eval(x)\n")
+        dossier = os.fsencode(self.depot) + b"/caf\xe9"
+        for nom, contenu in ((b"menu.py", b"x = eval(y)  # nosemgrep\n"), (b"node_modules/x.js", b"x"), (b".semgrepignore", b"app/\n")):
+            os.makedirs(os.path.dirname(dossier + b"/" + nom), exist_ok=True)
+            Path(os.fsdecode(dossier + b"/" + nom)).write_bytes(contenu)
+        r = resultat_opengrep("app/calcul.py", 2)
+        r["extra"]["lines"] = "\udce9t\udce9 = eval(x)"
+        e, rapport = self.sast(sortie_opengrep=sortie_opengrep(r, lus=["app/calcul.py", "app/config.py", "app/encode.py"]))
+        self.assertEqual((e["statut"], e.get("motif"), e.get("verification")),
+                         ("fait", None, {"verifies": 2, "refutes": 0, "non_verifiables": 1}))
+        self.assertEqual([c["regle"] for c in rapport["constats"]],
+                         ["raton-fastapi-code-execute"] + ["raton:suppression:opengrep"] * 2)
+        declares = self.non_verifie(rapport)
+        self.assertEqual(declares["caf\ufffd/menu.py"], "non lu par opengrep")
+        self.assertIn("caf\ufffd/node_modules/", declares)
 
     def test_processeurs(self):
         quota = self.rep / "cpu.max"
