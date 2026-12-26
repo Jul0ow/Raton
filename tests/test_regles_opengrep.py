@@ -184,6 +184,22 @@ class TestReglesMaison(unittest.TestCase):
         self.assertGreaterEqual(len(listes), 5)
         self.assertEqual(len(set(listes)), 1)
 
+    def test_parties_communes_identiques(self):
+        """Sources, options et premiers nettoyages : recopiés, donc vérifiés d'une règle à l'autre."""
+        for famille in ("fastapi", "nextjs"):
+            chemin = REGLES / f"{famille}.yaml"
+            if not chemin.exists():
+                continue
+            regles = yaml.safe_load(chemin.read_text(encoding="utf-8"))["rules"]
+            with self.subTest(famille=famille):
+                communs = [r["pattern-sanitizers"] for r in regles]
+                n = min(len(c) for c in communs)
+                self.assertGreaterEqual(n, 5)
+                for r in regles:
+                    self.assertEqual(r["pattern-sources"], regles[0]["pattern-sources"], r["id"])
+                    self.assertEqual(r["options"], regles[0]["options"], r["id"])
+                    self.assertEqual(r["pattern-sanitizers"][:n], communs[0][:n], r["id"])
+
     def test_noms_uniques(self):
         noms = [r["id"] for _, r in regles_maison()]
         self.assertEqual(len(noms), len(set(noms)))
