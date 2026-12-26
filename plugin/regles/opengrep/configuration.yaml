@@ -23,9 +23,11 @@ rules:
           - patterns:
               - pattern-either:
                   - pattern: os.environ.get("$NOM", "$VALEUR")
+                  - pattern: os.environ.get("$NOM", default="$VALEUR")
                   - pattern: os.environ.get("$NOM") or "$VALEUR"
                   - pattern: os.environ.setdefault("$NOM", "$VALEUR")
                   - pattern: os.getenv("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", default="$VALEUR")
                   - pattern: os.getenv("$NOM") or "$VALEUR"
               - metavariable-regex:
                   metavariable: $NOM
@@ -33,9 +35,11 @@ rules:
           - patterns:
               - pattern-either:
                   - pattern: os.environ.get("$NOM", "$VALEUR")
+                  - pattern: os.environ.get("$NOM", default="$VALEUR")
                   - pattern: os.environ.get("$NOM") or "$VALEUR"
                   - pattern: os.environ.setdefault("$NOM", "$VALEUR")
                   - pattern: os.getenv("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", default="$VALEUR")
                   - pattern: os.getenv("$NOM") or "$VALEUR"
               - metavariable-regex:
                   metavariable: $VALEUR

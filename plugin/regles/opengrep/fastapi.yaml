@@ -57,7 +57,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -109,15 +109,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       # Une requête construite par SQLAlchemy sépare déjà le texte et les valeurs.
       - exact: true
@@ -185,7 +217,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -239,15 +271,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       - pattern: shlex.quote(...)
       - pattern: shlex.join(...)
@@ -302,7 +366,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -337,15 +401,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
 
   - id: raton-fastapi-deserialisation
@@ -398,7 +494,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -456,15 +552,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
 
   - id: raton-fastapi-adresse-choisie
@@ -518,7 +646,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -554,11 +682,17 @@ rules:
       - patterns:
           - pattern-either:
               - pattern: requests.request($VERBE, $ADRESSE, ...)
+              - pattern: requests.request(..., url=$ADRESSE, ...)
               - pattern: httpx.request($VERBE, $ADRESSE, ...)
+              - pattern: httpx.request(..., url=$ADRESSE, ...)
               - pattern: httpx.stream($VERBE, $ADRESSE, ...)
+              - pattern: httpx.stream(..., url=$ADRESSE, ...)
               - pattern: urllib.request.urlopen($ADRESSE, ...)
+              - pattern: urllib.request.urlopen(..., url=$ADRESSE, ...)
               - pattern: urllib.request.urlretrieve($ADRESSE, ...)
+              - pattern: urllib.request.urlretrieve(..., url=$ADRESSE, ...)
               - pattern: urllib.request.Request($ADRESSE, ...)
+              - pattern: urllib.request.Request(..., url=$ADRESSE, ...)
           - focus-metavariable: $ADRESSE
       - patterns:
           - pattern-either:
@@ -579,12 +713,16 @@ rules:
               regex: ^((httpx\.)?(Async)?Client|(aiohttp\.)?ClientSession|requests\.(Session|session))$
           - pattern-either:
               - patterns:
-                  - pattern: $CLIENT.$APPEL($ADRESSE, ...)
+                  - pattern-either:
+                      - pattern: $CLIENT.$APPEL($ADRESSE, ...)
+                      - pattern: $CLIENT.$APPEL(..., url=$ADRESSE, ...)
                   - metavariable-regex:
                       metavariable: $APPEL
                       regex: ^(get|post|put|patch|delete|head|options|ws_connect)$
               - patterns:
-                  - pattern: $CLIENT.$APPEL($VERBE, $ADRESSE, ...)
+                  - pattern-either:
+                      - pattern: $CLIENT.$APPEL($VERBE, $ADRESSE, ...)
+                      - pattern: $CLIENT.$APPEL(..., url=$ADRESSE, ...)
                   - metavariable-regex:
                       metavariable: $APPEL
                       regex: ^(request|stream|build_request)$
@@ -597,41 +735,115 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^[rbfuRBFU]{0,2}("""|"|')(https?://[^/{}"'%\s]+/|/[\w?#]|\?)
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^([fF]("""|"|')\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:(\d+|\{[^{}]+\}))?/
+          - pattern-either:
+              - pattern-inside: f"{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"http://{$DEBUT}...{$SUITE}..."
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*[fF]?["']/
+          - focus-metavariable: $SUITE
 
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $SERVEUR = urllib.parse.urlparse($VALEUR).$PARTIE
+                  ...
+                  if $SERVEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  $SERVEUR = urllib.parse.urlparse($VALEUR).$PARTIE
+                  ...
+                  if $SERVEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+          - pattern-not-inside: |
               if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
                   ...
-              ...
-          - pattern: $VALEUR
-      - patterns:
-          - pattern-inside: |
-              $SERVEUR = urllib.parse.urlparse($VALEUR).$PARTIE
-              ...
+          - pattern-not-inside: |
               if $SERVEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
 
   - id: raton-fastapi-fichier-hors-dossier
@@ -685,7 +897,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -745,15 +957,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       - pattern: os.path.basename(...)
       - pattern: werkzeug.utils.secure_filename(...)
@@ -829,7 +1073,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -869,7 +1113,12 @@ rules:
               def $ROUTE(...):
                   ...
           - pattern: return $PAGE
-          - pattern-not: return $CLASSE(...)
+          - pattern-not:
+              patterns:
+                - pattern: return $CLASSE(...)
+                - metavariable-regex:
+                    metavariable: $CLASSE
+                    regex: ^(\w+\.)*\w*Response$
           - focus-metavariable: $PAGE
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
@@ -879,15 +1128,47 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       - pattern: html.escape(...)
       - pattern: markupsafe.escape(...)
@@ -949,7 +1230,7 @@ rules:
                 - metavariable-regex:
                     metavariable: $TYPE
                     regex: >-
-                      (?s)^((\w+\.)*Annotated\[.*\b(Depends|Security)\(.*|((\w+\.)*Annotated\[\s*)?(\b(int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None|Optional|Union|list|List|set|Set|tuple|Tuple|Sequence|datetime\.(date|datetime|time|timedelta)|decimal\.Decimal|uuid\.UUID|typing\.\w+)\b|Literal\[[^\]]*\]|[\s\[\]|.,])+(,.*)?|(\w+\.)*(Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|\w*Session|\w*Connection|\w*Dep|\w*Dependency|Current\w+)(\s*\|\s*None)?)$
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
           - focus-metavariable: $DONNEE
       - patterns:
           - pattern-inside: |
@@ -986,24 +1267,79 @@ rules:
       - pattern: len(...)
       - pattern: uuid.UUID(...)
       - patterns:
-          - pattern: $TABLE.get(...)
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
-          - pattern-inside: |
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
               if $VALEUR not in $LISTE:
                   ...
-              ...
           - pattern: $VALEUR
       # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^[rbfuRBFU]{0,2}("""|"|')(https?://[^/{}"'%\s]+/|/[\w?#]|\?)
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^([fF]("""|"|')\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:(\d+|\{[^{}]+\}))?/
+          - pattern-either:
+              - pattern-inside: f"{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"http://{$DEBUT}...{$SUITE}..."
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*[fF]?["']/
+          - focus-metavariable: $SUITE

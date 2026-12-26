@@ -40,12 +40,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -67,11 +97,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -130,17 +178,47 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
       # sql`…` sépare déjà le texte et les valeurs.
       - exact: true
@@ -181,12 +259,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -208,11 +316,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -249,13 +375,21 @@ rules:
                       metavariable: $MODULE
                       regex: ^(child_process|childProcess|cp)$
               - patterns:
-                  - pattern-inside: |
-                      const $LANCER = promisify($EXEC)
-                      ...
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const $LANCER = promisify($EXEC)
+                                  ...
+                              - pattern-inside: |
+                                  const $LANCER = $UTIL.promisify($EXEC)
+                                  ...
+                          - pattern: $LANCER($COMMANDE, ...)
+                      - pattern: promisify($EXEC)($COMMANDE, ...)
+                      - pattern: $UTIL.promisify($EXEC)($COMMANDE, ...)
                   - metavariable-regex:
                       metavariable: $EXEC
-                      regex: ^(\w+\.)?exec$
-                  - pattern: $LANCER($COMMANDE, ...)
+                      regex: ^(\w+\.|require\([^()]*\)\.)?exec$
               - patterns:
                   - pattern-either:
                       - pattern: '$APPEL($COMMANDE, ..., {..., shell: true, ...}, ...)'
@@ -275,17 +409,47 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
 
   - id: raton-nextjs-code-execute
@@ -321,12 +485,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -348,11 +542,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -399,17 +611,47 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
 
   - id: raton-nextjs-adresse-choisie
@@ -446,12 +688,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -473,11 +745,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -531,38 +821,105 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
       # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
       - patterns:
-          - pattern: $TEXTE
+          - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^(`\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:(\d+|\$\{[^{}]+\}))?/
+          - pattern-either:
+              - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`http://${$DEBUT}...${$SUITE}...`"
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*["'`]/
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
 
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.has(new URL($VALEUR).$PARTIE)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.includes(new URL($VALEUR).$PARTIE)) { ... }
+                  if ($TEST) return ...;
                   ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.has(new URL($VALEUR).$PARTIE)"
+                - pattern: "!$LISTE.includes(new URL($VALEUR).$PARTIE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
 
   - id: raton-nextjs-fichier-hors-dossier
@@ -599,12 +956,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -626,11 +1013,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -679,17 +1084,47 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
       - pattern: path.basename(...)
       - pattern: basename(...)
@@ -735,12 +1170,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -762,11 +1227,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -818,17 +1301,47 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
       - pattern: DOMPurify.sanitize(...)
       - pattern: sanitizeHtml(...)
@@ -872,12 +1385,42 @@ rules:
               - pattern: $REQUETE.headers
               - pattern: $REQUETE.cookies
               - pattern: $REQUETE.nextUrl.searchParams
-              - pattern: new URL($REQUETE.url)
               - patterns:
                   - pattern-inside: |
                       const {..., searchParams, ...} = $REQUETE.nextUrl
                       ...
                   - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
           - metavariable-regex:
               metavariable: $REQUETE
               regex: ^_?(req|request|requete)$
@@ -899,11 +1442,29 @@ rules:
                   export default function $PAGE(...) { ... }
               - pattern-inside: |
                   export default function (...) { ... }
-          - pattern-not-inside: |
-              const params = new URLSearchParams(...)
-              ...
+              - pattern-inside: |
+                  export default (...) => { ... }
+              # Une page exportée à part, après sa définition.
+              - patterns:
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      const $PAGE = (...) => { ... }
+              - patterns:
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
+                      ...
+                      export default $PAGE
+                  - pattern-inside: |
+                      function $PAGE(...) { ... }
           - pattern-either:
-              - pattern: params
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
               - pattern: searchParams
               - pattern: $CONTEXTE.params
               - pattern: $CONTEXTE.searchParams
@@ -953,26 +1514,81 @@ rules:
           - metavariable-regex:
               metavariable: $TABLE
               regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
       - patterns:
           - pattern-either:
               - pattern-inside: |
-                  if (!$LISTE.includes($VALEUR)) { ... }
+                  if ($TEST) { ... return ...; }
                   ...
               - pattern-inside: |
-                  if (!$LISTE.has($VALEUR)) { ... }
+                  if ($TEST) return ...;
                   ...
               - pattern-inside: |
-                  if (!($VALEUR in $LISTE)) { ... }
+                  if ($TEST) { ... throw ...; }
                   ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
           - pattern: $VALEUR
       # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
       - patterns:
           - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
       - patterns:
-          - pattern: $TEXTE
+          - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^(`\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:(\d+|\$\{[^{}]+\}))?/
+          - pattern-either:
+              - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`http://${$DEBUT}...${$SUITE}...`"
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*["'`]/
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
