@@ -22,6 +22,7 @@ import re
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
+import constats
 from convertisseur_opengrep import LANGAGE_DE
 
 LUS_PAR_OPENGREP = ("tsconfig.json", "tsconfig.build.json")
@@ -40,8 +41,11 @@ SANS_REGLE = {
     ".r", ".jl", ".ex", ".exs", ".erl", ".hs", ".ml", ".fs", ".vb", ".sol", ".tf",
 }
 COMPILE = {".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib", ".exe", ".node", ".wasm", ".class", ".jar", ".war", ".o", ".a"}
-_JSONC = re.compile(r'("(?:[^"\\]|\\.)*(?:"|\Z))|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
-_VIRGULE = re.compile(r'("(?:[^"\\]|\\.)*(?:"|\Z))|,(?=\s*[}\]])', re.S)
+# Une chaîne, même que rien ne ferme : sans quoi chaque guillemet la ferait relire jusqu'au bout.
+_CHAINE = r'("(?:[^"\\]|\\.)*+(?:"|\\?\Z))'
+_JSONC = re.compile(_CHAINE + r'|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+_VIRGULE = re.compile(_CHAINE + r'|,(?=\s*[}\]])', re.S)
+LIGNE_GEANTE = 200_000  # octets
 
 
 def _nom(chemin, copie):
@@ -68,6 +72,27 @@ def code_a_lire(copie: Path) -> tuple[dict[str, int], list[tuple[str, str]]]:
                  "code compilé : non analysé" if e in COMPILE else "langage sans règle : code non analysé")
                 for e, n in sorted(autres.items()) if n]
     return dict(sorted(attendus.items())), declares
+
+
+def mettre_a_part(copie: Path, dest: Path) -> dict[str, int]:
+    """Déplace dans `dest` les fichiers qui ont une ligne géante, comme un paquet JavaScript
+    compressé. Opengrep recopie la ligne entière dans chacun de ses résultats : un seul de ces
+    fichiers peut faire perdre toute l'analyse. Renvoie {chemin: taille}."""
+    deplaces = {}
+    for racine, _, fichiers in os.walk(copie):
+        for nom in fichiers:
+            chemin = os.path.join(racine, nom)
+            taille = os.path.getsize(chemin)
+            if taille <= LIGNE_GEANTE or taille > constats.TAILLE_FICHIER_MAX:  # trop gros : Opengrep ne le lit pas
+                continue
+            with open(chemin, "rb") as f:
+                if all(len(ligne) <= LIGNE_GEANTE for ligne in f):
+                    continue
+            nouveau = os.path.join(dest, os.path.relpath(chemin, copie))
+            os.makedirs(os.path.dirname(nouveau), exist_ok=True)
+            os.rename(chemin, nouveau)
+            deplaces[_nom(nouveau, dest)] = taille
+    return deplaces
 
 
 def _alias(chemin: Path, dossier: str) -> dict[str, list[str]]:

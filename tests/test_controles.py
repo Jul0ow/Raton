@@ -37,6 +37,7 @@ sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 
 import constats  # noqa: E402
 import controles  # noqa: E402
+import copie_opengrep  # noqa: E402
 import dependances  # noqa: E402
 import raton_formats  # noqa: E402
 
@@ -665,6 +666,9 @@ appel = {"args": args, "cwd": os.getcwd(), "cwd_vide": not os.listdir(os.getcwd(
          "fichiers": {f: open(os.path.join(cible, f), errors="replace").read() if f in petits else None for f in fichiers}}
 with open(CONFIG["journal"], "a") as f:
     f.write(json.dumps(appel) + "\n")
+a_part = "--max-match-per-file" in args
+if a_part and "a_part" in CONFIG:
+    CONFIG.update(CONFIG["a_part"])
 if CONFIG["sortie"] is not None:
     sortie = CONFIG["sortie"]
     if isinstance(sortie, dict):
@@ -736,7 +740,7 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def installer_faux(self, echec=False, trivy=True, sortie_trivy=None, echec_trivy=None, osv=True, sortie_osv=None,
                        code_osv=0, stderr_osv="", sans_sortie_osv=False, opengrep=True, sortie_opengrep=sortie_opengrep(),
-                       code_opengrep=0, stderr_opengrep=""):
+                       code_opengrep=0, stderr_opengrep="", a_part=None):
         exe = self.bin / "betterleaks"
         exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
@@ -759,7 +763,8 @@ class AnalyseTemporaire(DepotTemporaire):
         if opengrep:
             config = self.rep / "faux-opengrep.json"
             config.write_text(json.dumps({"journal": str(self.journal_opengrep), "code": code_opengrep,
-                                          "stderr": stderr_opengrep, "sortie": sortie_opengrep}))
+                                          "stderr": stderr_opengrep, "sortie": sortie_opengrep,
+                                          **({"a_part": a_part} if a_part else {})}))
             exe = self.bin / "opengrep"
             exe.write_text(FAUX_OPENGREP.replace("@CONFIG@", repr(str(config))))
             exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
@@ -1573,8 +1578,9 @@ class TestAnalyseStatique(AnalyseTemporaire):
         self.assertEqual(args, [
             "scan", "--config", str(self.publiees), "--config", str(RACINE / "plugin" / "regles" / "opengrep"),
             "--no-rewrite-rule-ids", "--disable-nosem", "--semgrepignore-filename", nom, "--no-git-ignore",
-            "--taint-intrafile", "--enable-interfile", "--max-target-bytes", "20000000", "--timeout", "10",
-            "--timeout-threshold", "3", "--jobs", "3", "--json", "--output", sortie, appel["cible"]])
+            "--include", "*", "--taint-intrafile", "--enable-interfile", "--interfile-timeout", "120",
+            "--max-target-bytes", "20000000", "--timeout", "10", "--timeout-threshold", "3", "--jobs", "3", "--json",
+            "--output", sortie, appel["cible"]])
         self.assertFalse(sortie.startswith(appel["cible"] + "/"))
 
     def test_environnement_et_repertoire_vides(self):
@@ -1724,6 +1730,58 @@ class TestAnalyseStatique(AnalyseTemporaire):
             controles.suppressions(self.depot, "opengrep")
             self.assertLess(time.monotonic() - debut, 10)
 
+    def test_demande_au_nom_hors_du_format(self):
+        """Un nom de fichier que le rapport n'admet pas ne fait pas perdre l'analyse."""
+        self.ecrire("c:x.py", "x = 1  # nosemgrep\n")
+        self.ecrire("/".join(["d" * 200] * 3) + "/.semgrepignore", "*\n")
+        self.ecrire("app/calcul.py", "def f(x):\n    return eval(x)\n")
+        e, rapport = self.sast(sortie_opengrep=sortie_opengrep(resultat_opengrep("app/calcul.py", 2)))
+        self.assertEqual(e["statut"], "fait", e)
+        self.assertEqual([(c["regle"], c["preuves"][0]["type"]) for c in rapport["constats"]],
+                         [("raton-fastapi-code-execute", "code"), ("raton:suppression:opengrep", "absence")])
+        self.assertIn("ignorer 1 ligne", rapport["constats"][1]["titre"])
+        self.assertIn("constat écarté : raton:suppression:opengrep", self.non_verifie(rapport))
+        self.ecrire("a.py", "x = 1  # nosemgrep\n")
+        _, rapport = self.sast()
+        c, = rapport["constats"]
+        self.assertIn("ignorer 2 ligne", c["titre"])
+        self.assertEqual([p["fichier"] for p in c["preuves"]], ["a.py"])
+
+    def geant(self, *resultats, **options):
+        """Un fichier d'une ligne de 400 ko, à côté du code de l'application."""
+        self.ecrire("dist/paquet.js", "f(1);" * 80_000 + "eval(x);\n")
+        self.ecrire("app/calcul.py", "def f(x):\n    return eval(x)\n")
+        ligne = "f(1);" * 80_000 + "eval(x);"
+        for r in resultats:
+            r["start"]["col"] = 400_001
+            r["extra"]["lines"] = ligne
+        return self.sast(sortie_opengrep=sortie_opengrep(resultat_opengrep("app/calcul.py", 2)),
+                         a_part={"sortie": sortie_opengrep(*resultats), "code": 0, "stderr": "", **options})
+
+    def test_ligne_geante_analysee_a_part(self):
+        """Opengrep recopie toute la ligne dans chaque résultat : 600 résultats font 240 Mo."""
+        e, rapport = self.geant(*(resultat_opengrep("dist/paquet.js", 1, X="eval(x)") for _ in range(600)))
+        self.assertEqual(e["statut"], "fait", e)
+        principal, a_part = self.appels_opengrep()
+        self.assertNotIn("dist/paquet.js", principal["fichiers"])
+        self.assertEqual({f for f in a_part["fichiers"] if not f.startswith(".")}, {"dist/paquet.js"})
+        i = a_part["args"].index("--max-match-per-file")
+        self.assertEqual(a_part["args"][i + 1], "1249")  # 500 Mo de sortie au plus
+        self.assertEqual({p["fichier"] for c in rapport["constats"] for p in c["preuves"]}, {"app/calcul.py", "dist/paquet.js"})
+        self.assertIn("eval(x);", rapport["constats"][0]["preuves"][1]["extrait"])
+        self.assertEqual(self.non_verifie(rapport)["dist/paquet.js"],
+                         "ligne de plus de 200 ko : analysé à part, sans suivi d'un fichier à l'autre")
+
+    def test_analyse_a_part_en_echec(self):
+        """Un seul fichier ne fait pas perdre l'analyse des autres."""
+        for options, motif in (({"code": 137, "sortie": None}, "code de sortie 137"), ({"sortie": []}, "un objet JSON était attendu")):
+            e, rapport = self.geant(**options)
+            self.assertEqual(e["statut"], "fait", e)
+            self.assertEqual([p["fichier"] for c in rapport["constats"] for p in c["preuves"]], ["app/calcul.py"])
+            declare = self.non_verifie(rapport)["dist/paquet.js"]
+            self.assertIn("ligne de plus de 200 ko : non analysé", declare)
+            self.assertIn(motif, declare)
+
     def test_regles_absentes(self):
         self.publiees.unlink()
         e, _ = self.sast()
@@ -1768,6 +1826,28 @@ class TestAnalyseStatique(AnalyseTemporaire):
                          {"compilerOptions": {"paths": {"@/*": ["./src/*", "./web/web/*"], "~/*": ["./lib/*"]}}})
         self.assertFalse({"web/tsconfig.build.json", "casse/tsconfig.json"} & fichiers.keys())
         self.assertIn("alias", self.non_verifie(rapport)["casse/tsconfig.json"])
+
+    def test_tsconfig_piege(self):
+        """Une chaîne que rien ne ferme : le motif des commentaires y repassait pour chaque guillemet."""
+        for texte in ('"' + '\\"' * 200_000 + "\\", '{"a": ' + ",\n" * 200_000, "/*" * 200_000, '"' * 200_001 + "\\"):
+            self.ecrire("tsconfig.json", texte)
+            debut = time.monotonic()
+            copie_opengrep.remplacer_tsconfig(self.depot)
+            self.assertLess(time.monotonic() - debut, 5)
+
+    def test_sortie_aux_lignes_geantes(self):
+        """Les lignes recopiées par Opengrep ne sont pas gardées quand elles sont trop longues."""
+        chemin = self.rep / "sortie.json"
+        ligne = 'f("\\u00e9\\"lines\\":\\"x");' * 40_000
+        chemin.write_text(json.dumps({"results": [{"extra": {"lines": l, "message": "m"}} for l in (ligne, "courte", ligne)]},
+                                     separators=(",", ":")), encoding="utf-8")
+        with mock.patch.object(controles, "TAILLE_SORTIE_OPENGREP_MAX", 1000):
+            sortie = controles.lire_sortie_opengrep(chemin)
+        self.assertEqual([r["extra"] for r in sortie["results"]], [
+            {"lines": "", "lignes_coupees": True, "message": "m"}, {"lines": "courte", "message": "m"},
+            {"lines": "", "lignes_coupees": True, "message": "m"}])
+        with mock.patch.object(controles, "TAILLE_SORTIE_OPENGREP_MAX", 100), self.assertRaisesRegex(controles.ErreurConversion, "sortie de plus de"):
+            controles.lire_sortie_opengrep(chemin)
 
     def test_cli_convertir_refuse_une_analyse_en_echec(self):
         resultat = self.rep / "opengrep.json"

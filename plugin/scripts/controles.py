@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
@@ -73,10 +74,13 @@ TAILLE_TEXTE_MAX = 1_000_000  # fichiers lus pour chercher les demandes d'ignore
 TAILLE_SORTIE_MAX = 50_000_000  # sortie JSON d'un outil
 # osv-scanner recopie la fiche complète de chaque faille, pour chaque lockfile où elle est.
 TAILLE_SORTIE_OSV_MAX = 200_000_000
-TAILLE_SORTIE_OPENGREP_MAX = 200_000_000
+TAILLE_SORTIE_OPENGREP_MAX = 200_000_000  # une fois les lignes géantes retirées
+TAILLE_LIGNES_MAX = 500_000_000  # lignes qu'Opengrep recopie, pour les fichiers analysés à part
+LIGNES_GARDEES = 20_000  # octets
 AGE_BASE_OSV_MAX = 7  # jours, par défaut : la base change chaque jour
 FICHIERS_MAX = 50_000
 DELAI_OUTIL = 1800  # secondes
+DELAI_A_PART = 600  # pour les fichiers aux lignes géantes
 PREUVES_MAX = 20  # par constat, comme le schéma
 EXTRAIT_LONG = 600  # au-delà, on ne cite que la ligne du secret, ou un morceau
 BASES_MAX = 1000
@@ -387,6 +391,9 @@ def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
             for i, l in enumerate(lignes, 1):
                 if texte := _marqueur(outil, rel, l, connus):
                     trouves.append((rel, i, texte))
+        # Un nom de fichier hors du format ne se cite pas, mais la demande compte.
+        citees = [p for rel, i, texte in trouves if (p := constats.preuve_au_format(
+            {"type": "code", "fichier": rel, "lignes": [i, i], "extrait": texte}))]
         if trouves:
             res.append({
                 "categorie": "injection_relecteurs",
@@ -397,13 +404,12 @@ def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
                     f"Le marqueur « {marqueur.search(trouves[0][2]).group(0)} » demande à {outil} de ne pas signaler une ligne. Raton lance "
                     f"{outil} avec l'option {option}, qui lui fait ignorer ces marqueurs : ces lignes ont été analysées "
                     "comme les autres. Une IA qui fait taire un outil au lieu de corriger le problème laisse ce genre de marque."
-                    + (f" {len(trouves)} lignes, les {PREUVES_MAX} premières citées." if len(trouves) > PREUVES_MAX else "")
+                    + (f" {len(trouves)} lignes, {min(len(citees), PREUVES_MAX)} citée(s)."
+                       if len(trouves) > min(len(citees), PREUVES_MAX) else "")
                 ),
                 "regle": f"raton:suppression:{outil}",
-                "preuves": [
-                    {"type": "code", "fichier": rel, "lignes": [i, i], "extrait": texte}
-                    for rel, i, texte in trouves[:PREUVES_MAX]
-                ],
+                "preuves": citees[:PREUVES_MAX] or [
+                    {"type": "absence", "attendu": f"aucun marqueur qui demande à {outil} d'ignorer une ligne"}],
             })
     return res
 
@@ -852,6 +858,31 @@ def _charger_objet_json(chemin, maximum=None):
     return contenu
 
 
+# Dans un texte JSON, un guillemet est toujours précédé d'une barre : ce motif ne trouve que la clé.
+_LIGNES_JSON = re.compile(rb'"lines":\s?"((?:[^"\\]++|\\.)*+)"', re.S)
+
+
+def lire_sortie_opengrep(chemin: Path) -> dict:
+    """La sortie JSON d'Opengrep sans ses lignes géantes. Il y recopie en entier chaque ligne d'un
+    résultat : pour un paquet JavaScript d'une ligne, la taille du fichier à chaque fois."""
+    if not chemin.exists() or chemin.stat().st_size == 0:
+        raise ErreurConversion(f"{chemin.name} absent ou vide")
+    morceaux, position = [], 0
+    with open(chemin, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as contenu:
+        for m in _LIGNES_JSON.finditer(contenu):
+            if m.end(1) - m.start(1) > LIGNES_GARDEES:
+                morceaux += [contenu[position:m.start()], b'"lines":"","lignes_coupees":true']
+                position = m.end()
+        if sum(map(len, morceaux)) + len(contenu) - position > TAILLE_SORTIE_OPENGREP_MAX:
+            raise ErreurConversion(f"sortie de plus de {TAILLE_SORTIE_OPENGREP_MAX // 1_000_000} Mo")
+        morceaux.append(contenu[position:])
+    # Opengrep recopie les octets du dépôt : un fichier en latin-1 ne doit pas faire perdre l'analyse.
+    sortie = json.loads(b"".join(morceaux).decode("utf-8", errors="replace"))
+    if not isinstance(sortie, dict):
+        raise ErreurConversion(f"{chemin.name} : un objet JSON était attendu")
+    return sortie
+
+
 def chaine_trivy(depot, commit, travail, contexte):
     """Chaîne d'approvisionnement, failles connues : Trivy sur une copie de l'arbre sans les
     dépendances installées, avec la base téléchargée à la préparation et sans réseau. Trivy
@@ -1117,14 +1148,44 @@ def _processeurs(quota: Path = Path("/sys/fs/cgroup/cpu.max")) -> int:
     return min(max(n, 1), 16)
 
 
-def _non_lus(attendus, sortie, copie):
-    """(élément, motif) des fichiers de code qu'Opengrep n'a pas lus et dont il ne dit rien."""
-    connus = {*convertisseur_opengrep.fichiers_lus(sortie, [copie]),
-              *(f for f, _ in convertisseur_opengrep.erreurs(sortie, [copie])[1])}
+def _non_lus(attendus, sortie, racines, declares):
+    """(élément, motif) des fichiers de code qu'Opengrep n'a pas lus et dont rien n'est dit."""
+    connus = {*convertisseur_opengrep.fichiers_lus(sortie, racines),
+              *(f for f, _ in (*convertisseur_opengrep.erreurs(sortie, racines)[1], *declares))}
     manquants = [f for f in attendus if f not in connus]
     gros = [f for f in manquants if attendus[f] > constats.TAILLE_FICHIER_MAX]
     return (_declarer(gros, f"plus de {constats.TAILLE_FICHIER_MAX // 1_000_000} Mo : non lu par opengrep")
             + _declarer([f for f in manquants if f not in set(gros)], "non lu par opengrep"))
+
+
+def _lancer_opengrep(exe, cible, travail, connus, options=(), delai=DELAI_OUTIL):
+    """(sortie, None), ou (None, motif de l'échec)."""
+    exclusion, resultat = f".{token_hex(16)}", travail / f"opengrep-{cible.name}.json"
+    (cible / exclusion).write_text("", encoding="utf-8")
+    # --include "*" garde tout, y compris les .min.js, qu'Opengrep saute sinon sans le dire.
+    argv = [exe, "scan", "--config", REGLES_PUBLIEES, "--config", REGLES / "opengrep", "--no-rewrite-rule-ids",
+            "--disable-nosem", "--semgrepignore-filename", exclusion, "--no-git-ignore", "--include", "*",
+            "--taint-intrafile", "--enable-interfile", "--interfile-timeout", "120",
+            "--max-target-bytes", constats.TAILLE_FICHIER_MAX, "--timeout", "10",
+            "--timeout-threshold", convertisseur_opengrep.SEUIL_DELAIS, "--jobs", _processeurs(), "--json", *options,
+            "--output", resultat, cible]
+    try:
+        res = _executer(argv, travail / "vide", delai)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, _erreur_lancement("opengrep", e)
+    if not resultat.is_file() or resultat.stat().st_size == 0:
+        return None, "opengrep : " + (_erreur_outil(res) if res.returncode else "aucune sortie")
+    try:
+        sortie = lire_sortie_opengrep(resultat)
+        graves, _ = convertisseur_opengrep.erreurs(sortie, [cible], connus)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'Opengrep) ne doit pas empêcher le manifeste
+        return None, f"conversion : {masquer_jetons(str(e))[:300]}"
+    if graves:
+        return None, "opengrep : " + " ; ".join(graves[:3])
+    # Un code d'erreur que n'explique aucun fichier de l'application.
+    if res.returncode and not any(e.get("level") == "error" for e in sortie["errors"]):
+        return None, f"opengrep : {_erreur_outil(res)}"
+    return sortie, None
 
 
 def code_opengrep(depot, commit, travail, contexte):
@@ -1132,49 +1193,45 @@ def code_opengrep(depot, commit, travail, contexte):
     les règles publiées de l'image et celles de Raton. Il part d'un répertoire vide, sans aucune
     variable du job. --disable-nosem ignore les marqueurs de l'auteur. Un fichier d'exclusion vide,
     au nom tiré au hasard, remplace les .semgrepignore du dépôt et la liste par défaut d'Opengrep,
-    qui sauterait vendor/, build/ ou tests/."""
+    qui sauterait vendor/, build/ ou tests/. Les fichiers aux lignes géantes sont analysés à part,
+    avec un nombre de résultats borné : s'ils échouent, le reste de l'analyse demeure."""
     exe = shutil.which("opengrep")
     if not exe:
         return Resultat("sast", "echec", "opengrep introuvable dans l'image", {"nom": "opengrep", "version": "inconnue"})
     outil = {"nom": "opengrep", "version": _version(exe, travail, ("--version",)) or "inconnue"}
     if not REGLES_PUBLIEES.is_file():
         return Resultat("sast", "echec", "règles publiées absentes de l'image", outil)
-    copie, vide, json_opengrep = travail / "arbre", travail / "vide", travail / "opengrep.json"
-    vide.mkdir()
-    exclusion = f".{token_hex(16)}"
+    copie, a_part = travail / "arbre", travail / "a-part"
+    racines, connus = [copie, a_part], contexte.get("secrets_connus", ())
+    (travail / "vide").mkdir()
+    a_part.mkdir()
     try:
         ecartes = copier_arbre(depot, copie, sans_dependances=True)
         attendus, sans_regle = copie_opengrep.code_a_lire(copie)
         alias_non_suivis = copie_opengrep.remplacer_tsconfig(copie)
+        geants = copie_opengrep.mettre_a_part(copie, a_part)
     except (ErreurFormat, OSError) as e:
         return Resultat("sast", "echec", f"copie du dépôt : {e}", outil)
-    (copie / exclusion).write_text("", encoding="utf-8")
-    argv = [exe, "scan", "--config", REGLES_PUBLIEES, "--config", REGLES / "opengrep", "--no-rewrite-rule-ids",
-            "--disable-nosem", "--semgrepignore-filename", exclusion, "--no-git-ignore", "--taint-intrafile",
-            "--enable-interfile", "--max-target-bytes", constats.TAILLE_FICHIER_MAX, "--timeout", "10",
-            "--timeout-threshold", convertisseur_opengrep.SEUIL_DELAIS, "--jobs", _processeurs(), "--json",
-            "--output", json_opengrep, copie]
+    sortie, echec = _lancer_opengrep(exe, copie, travail, connus)
+    if echec:
+        return Resultat("sast", "echec", echec, outil)
     try:
-        res = _executer(argv, vide)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return Resultat("sast", "echec", _erreur_lancement("opengrep", e), outil)
-    if not json_opengrep.is_file() or json_opengrep.stat().st_size == 0:
-        return Resultat("sast", "echec", "opengrep : " + (_erreur_outil(res) if res.returncode else "aucune sortie"), outil)
-    connus = contexte.get("secrets_connus", ())
-    try:
-        sortie = _charger_objet_json(json_opengrep, TAILLE_SORTIE_OPENGREP_MAX)
-        graves, _ = convertisseur_opengrep.erreurs(sortie, [copie], connus)
-        if graves:
-            return Resultat("sast", "echec", "opengrep : " + " ; ".join(graves[:3]), outil)
-        # Un code d'erreur que n'explique aucun fichier de l'application.
-        if res.returncode and not any(e.get("level") == "error" for e in sortie["errors"]):
-            return Resultat("sast", "echec", f"opengrep : {_erreur_outil(res)}", outil)
-        non_verifies = ([(d, dependances.ECARTE) for d in ecartes] + _non_lus(attendus, sortie, copie) + sans_regle
-                        + [d for motif, elements in alias_non_suivis.items() for d in _declarer(elements, motif)])
+        non_verifies = [(d, dependances.ECARTE) for d in ecartes]
+        if geants:
+            au_plus = max(1, TAILLE_LIGNES_MAX // sum(geants.values()))
+            autre, echec = _lancer_opengrep(exe, a_part, travail, connus, ("--max-match-per-file", au_plus), DELAI_A_PART)
+            seuil = f"ligne de plus de {copie_opengrep.LIGNE_GEANTE // 1000} ko"
+            non_verifies += _declarer(sorted(geants), f"{seuil} : non analysé ({echec})"[:200] if echec
+                                      else f"{seuil} : analysé à part, sans suivi d'un fichier à l'autre")
+            if not echec:
+                sortie = {**sortie, "results": sortie["results"] + autre["results"], "errors": sortie["errors"] + autre["errors"],
+                          "paths": {"scanned": sortie["paths"]["scanned"] + autre["paths"]["scanned"]}}
+        non_verifies += (_non_lus(attendus, sortie, racines, non_verifies) + sans_regle
+                         + [d for motif, elements in alias_non_suivis.items() for d in _declarer(elements, motif)])
         rapport = convertisseur_opengrep.rapport_opengrep(
-            depot, commit, outil["version"], sortie, racines=[copie], supplementaires=suppressions(depot, "opengrep", connus),
+            depot, commit, outil["version"], sortie, racines=racines, supplementaires=suppressions(depot, "opengrep", connus),
             non_verifies=non_verifies, connus=connus)
-        brut = convertisseur_opengrep.brut_opengrep(sortie, [copie], connus)
+        brut = convertisseur_opengrep.brut_opengrep(sortie, racines, connus)
     except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'Opengrep) ne doit pas empêcher le manifeste
         return Resultat("sast", "echec", f"conversion : {masquer_jetons(str(e))[:300]}", outil)
     return Resultat("sast", "fait", None, outil, rapport, {"opengrep.json": brut})
@@ -1421,7 +1478,7 @@ def _cmd_convertir(args):
     if args.outil == "opengrep":
         if not args.resultat:
             raise ErreurFormat("convertir opengrep : --resultat est obligatoire")
-        sortie = _charger_objet_json(Path(args.resultat), TAILLE_SORTIE_OPENGREP_MAX)
+        sortie = lire_sortie_opengrep(Path(args.resultat))
         if graves := convertisseur_opengrep.erreurs(sortie, [args.depot])[0]:
             raise ErreurConversion("opengrep : " + " ; ".join(graves[:3]))
         _dump(convertisseur_opengrep.rapport_opengrep(Path(args.depot), args.commit, args.version, sortie,

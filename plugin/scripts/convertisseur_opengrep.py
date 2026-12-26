@@ -112,6 +112,7 @@ EXTRAIT_LONG = 1500
 FENETRE = (80, 200)  # caractères cités avant et après le début d'un appel, dans une très longue ligne
 MESSAGE_MAX = 1200
 SECRET_CONNU_MIN = 8  # en deçà, une valeur se retrouve partout
+RECHERCHE_MAX = 50_000_000  # nombre de valeurs x longueur du texte : au-delà, tout le texte est masqué
 
 FIXES = [
     ("failles de logique métier et d'autorisation propres à l'application",
@@ -130,8 +131,10 @@ MOTIFS = {
     "PartialParsing": "lu en partie : syntaxe non reconnue",
     "Out of memory": "abandonné : mémoire insuffisante",
     "Stack overflow": "abandonné : code trop imbriqué",
-    "Too many matches": "lu en partie : trop de résultats",
+    "Too many matches": "trop de résultats : aucun n'est donné",
 }
+# Une règle qui suit les données d'un fichier à l'autre, arrêtée : l'erreur ne désigne aucun fichier.
+ARRETS = {"Timeout": "délai dépassé", "Out of memory": "mémoire insuffisante", "Stack overflow": "code trop imbriqué"}
 SEUIL_DELAIS = 3  # --timeout-threshold
 SUIVI = "suivi d'une donnée d'un fichier à l'autre"
 _CWE = re.compile(r"CWE-[0-9]{1,5}(?![0-9])")
@@ -234,6 +237,8 @@ def secrets_connus(connus):
 def _morceaux(texte, secret, connus=(), valeurs=(), prose=False):
     """Morceaux à masquer, triés et disjoints. `valeurs` : ce que la même alerte a montré être
     peut-être un secret, à masquer où que ce soit. `prose` : un message, pas du code."""
+    if len(valeurs) * len(texte) > RECHERCHE_MAX:
+        return [[0, len(texte)]]
     chaines = _chaines(texte)
     res = [m.span() for m in _ETOILES.finditer(texte)]
     res += [(m.end(1), m.end() - 1) for m in _IDENTIFIANTS.finditer(texte)]
@@ -301,7 +306,9 @@ def _contenus(texte, morceaux=None):
 
 def _valeurs_a_cacher(extra, secret):
     """Valeurs que la règle a recopiées dans son message : les chaînes de l'alerte, quand elles
-    peuvent être un secret, citées seules ou entre guillemets."""
+    peuvent être un secret, citées seules ou entre guillemets. Sans la ligne, trop longue pour
+    être gardée, on ne sait plus à quel nom une valeur était donnée : toutes sont cachées."""
+    secret = secret or extra["lignes_coupees"]
     textes = [v for m in extra["metavars"].values() if isinstance(v := m.get("abstract_content"), str)]
     res = set()
     for t in textes:
@@ -356,6 +363,7 @@ def _extra(r):
         "metadata": metadata,
         "cwe": numeros,
         "lines": e["lines"] if isinstance(e.get("lines"), str) else "",
+        "lignes_coupees": bool(e.get("lignes_coupees")),
         "metavars": {str(k): v for k, v in metavars.items() if isinstance(v, dict)},
         "trajet": e["dataflow_trace"] if isinstance(e.get("dataflow_trace"), list) else [],
     }
@@ -390,6 +398,8 @@ def erreurs(sortie: dict, racines: Sequence[str], connus: Collection[str] = ()) 
         fichier = _chemin_du_depot(e["path"], racines) if isinstance(e.get("path"), str) else None
         if type_ in ERREURS_DE_REGLE:
             graves.append(f"{type_} ({e.get('rule_id') or 'règle inconnue'}) : {message}"[:300])
+        elif type_ in ARRETS and e.get("path") is None and isinstance(e.get("rule_id"), str):
+            non_verifies.setdefault((SUIVI, f"{ARRETS[type_]} : règle {e['rule_id']} non appliquée"[:200]), None)
         elif "interfile" in f"{type_} {message}".lower():
             non_verifies.setdefault((SUIVI, message[:200] or type_), None)
         elif fichier is not None and type_ == "Timeout":
@@ -599,7 +609,11 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
         else:
             ecartes.append(_masquer_message(regle, connus))
     trouves.sort(key=lambda c: (-RANG_RATON[c["severite"]], not c["regle"].startswith(PREFIXE_MAISON), c["regle"]))
-    trouves += [dict(c) for c in supplementaires]
+    for c in supplementaires:  # bâtis sur des chemins et des extraits du dépôt
+        if constats.constat_au_format(c):
+            trouves.append(dict(c))
+        else:
+            ecartes.append(c["regle"])
     lus = fichiers_lus(sortie, racines)
     declares = [*erreurs(sortie, racines, connus)[1], *non_verifies]
     return {

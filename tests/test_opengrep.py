@@ -92,7 +92,7 @@ class Base(unittest.TestCase):
         format_, trouvees, _ = constats.valider_document(r)
         self.assertEqual((format_, trouvees), ("raton/rapport/v0", []))
         for c in r["constats"]:
-            for p in c["preuves"]:
+            for p in (p for p in c["preuves"] if p["type"] == "code"):
                 self.assertEqual(constats._verifier_code(self.depot, p), (True, None), p)
         return r
 
@@ -206,6 +206,14 @@ class TestExtraits(Base):
         self.assertNotIn("x9x9", extrait)
         self.assertLess(time.monotonic() - debut, 20)
 
+    def test_supplementaire_hors_du_format(self):
+        bon = {"categorie": "injection_relecteurs", "severite": "basse", "confiance": "elevee", "titre": "t", "description": "d",
+               "regle": "raton:suppression:opengrep", "preuves": [{"type": "absence", "attendu": "rien"}]}
+        mauvais = {**bon, "preuves": [{"type": "code", "fichier": "c:x.py", "lignes": [1, 1], "extrait": "# nosemgrep"}]}
+        r = self.rapport(supplementaires=[mauvais, bon])
+        self.assertEqual([c["preuves"][0]["type"] for c in r["constats"]], ["absence"])
+        self.assertIn("constat écarté : raton:suppression:opengrep", [n["element"] for n in r["perimetre"]["non_verifie"]])
+
     def test_ligne_piegee(self):
         for motif in ("\\'", "'\"", "token", "token(", "password=", "***", "`", "://", "(", "password=\\\n", "\n"):
             self.ecrire("web/a.js", motif * (1_000_000 // len(motif)) + "\n")
@@ -314,6 +322,21 @@ class TestMasques(Base):
         self.assertEqual(masquer_extrait('password = lire()\nnom = "Durand"', False), 'password = lire()\nnom = "Durand"')
         self.assertEqual(masquer_extrait('def f(password: str):\n    nom = "Durand"', False), 'def f(password: str):\n    nom = "Durand"')
 
+    def test_message_d_une_ligne_coupee(self):
+        """Une ligne trop longue n'est pas gardée : elle ne dit plus si la valeur est un mot de passe."""
+        r = resultat(message='Valeur rosebud-bis trouvée', variables={"$X": "'rosebud-bis'"})
+        r["extra"]["lignes_coupees"] = True
+        self.assertNotIn("rosebud", self.constat(r)["description"])
+
+    def test_beaucoup_de_valeurs(self):
+        """Chaque valeur était cherchée à part dans tout le texte."""
+        texte = "[" + ", ".join(f'"valeur-{i}"' for i in range(40_000)) + "]"
+        r = resultat("publiee", message=f"Voir {texte}", cwe=("CWE-798: x",), variables={"$X": texte}, lignes=texte)
+        debut = time.monotonic()
+        self.rapport(r)
+        self.assertNotIn("valeur-1", json.dumps(brut_opengrep(sortie(r), [COPIE])))
+        self.assertLess(time.monotonic() - debut, 5)
+
     def test_plus_de_dix_masques(self):
         self.ecrire("app/x.py", "liste = [" + ", ".join(f'"v{i}"' for i in range(30)) + "]\n")
         extrait = self.constat(resultat(SECRET, fichier="app/x.py", ligne=1, cwe=("CWE-798: x",)))["preuves"][0]["extrait"]
@@ -365,7 +388,7 @@ class TestErreurs(unittest.TestCase):
             ("AST builder error", "error", syntaxe), ("Syntax error", "warn", syntaxe), ("Other syntax error", "warn", syntaxe),
             ("Lexical error", "warn", syntaxe), ("Fatal error", "error", interne), ("Internal matching error", "error", interne),
             ("Out of memory", "warn", "abandonné : mémoire insuffisante"), ("Stack overflow", "warn", "abandonné : code trop imbriqué"),
-            ("Too many matches", "warn", "lu en partie : trop de résultats"), ("Nouveau", "warn", "analyse incomplète : Nouveau")]:
+            ("Too many matches", "warn", "trop de résultats : aucun n'est donné"), ("Nouveau", "warn", "analyse incomplète : Nouveau")]:
             self.assertEqual(self.erreurs(erreur(type_, niveau=niveau)), ([], [("app/piege.py", motif)]), type_)
         self.assertEqual(self.erreurs(erreur(["PartialParsing", [{"path": "x"}]])), ([], [("app/piege.py", "lu en partie : syntaxe non reconnue")]))
 
@@ -393,6 +416,9 @@ class TestErreurs(unittest.TestCase):
 
     def test_analyse_entre_fichiers(self):
         suivi = "suivi d'une donnée d'un fichier à l'autre"
+        # Une règle arrêtée par --interfile-timeout ou par la mémoire : l'erreur ne désigne aucun fichier.
+        for type_, motif in (("Timeout", "délai dépassé"), ("Out of memory", "mémoire insuffisante"), ("Stack overflow", "code trop imbriqué")):
+            self.assertEqual(self.erreurs(erreur(type_, None, regle="raton-x")), ([], [(suivi, f"{motif} : règle raton-x non appliquée")]))
         for type_ in ("Timeout during interfile analysis", "OOM during interfile analysis"):
             self.assertEqual(self.erreurs(erreur(type_, None, "error"))[0], [], type_)
             self.assertEqual([f for f, _ in self.erreurs(erreur(type_, None, "error"))[1]], [suivi], type_)
