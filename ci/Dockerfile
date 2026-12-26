@@ -30,7 +30,7 @@ RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     mkdir -p /opt/raton/bin; \
     python3 -I /tmp/raton/telecharger.py verifier --manifeste /tmp/raton/outils.toml; \
-    for outil in betterleaks trivy osv-scanner; do \
+    for outil in betterleaks trivy osv-scanner opengrep; do \
       python3 -I /tmp/raton/telecharger.py "$outil" "$arch" "/opt/raton/bin/$outil" \
         --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"; \
     done
@@ -73,6 +73,14 @@ COPY plugin/references/ /opt/raton/references/
 RUN find /opt/raton -name __pycache__ -prune -exec rm -rf {} + \
  && chmod 0755 /opt/raton/scripts/*.py \
  && useradd --uid "$UID_RATON" --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin raton
+
+# Les règles maison d'Opengrep, testées sur leurs exemples par l'Opengrep de l'image : une
+# nouvelle version ne peut pas en casser une sans arrêter la construction.
+COPY tests/regles/ /tmp/raton/exemples/
+COPY ci/tester_regles.py /tmp/raton/
+RUN python3 -I /tmp/raton/tester_regles.py --opengrep opengrep \
+      --regles /opt/raton/regles/opengrep --exemples /tmp/raton/exemples \
+ && rm -rf /tmp/raton
 
 ENV PATH=/opt/raton/scripts:$PATH \
     PYTHONDONTWRITEBYTECODE=1

@@ -1599,6 +1599,11 @@ class TestImageEtPipeline(unittest.TestCase):
             "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64",
         )
         self.assertEqual(self.manifeste["outils"]["osv-scanner"]["format"], "binaire")
+        self.assertEqual(  # publié seul aussi ; le fichier opengrep_linux_x86 a été vu le 2026-12-25
+            telecharger.adresse(self.manifeste["outils"]["opengrep"], "amd64", "https://github.com"),
+            "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+        )
+        self.assertEqual(self.manifeste["outils"]["opengrep"]["format"], "binaire")
 
     def test_image_lit_le_manifeste(self):
         self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
@@ -1608,6 +1613,14 @@ class TestImageEtPipeline(unittest.TestCase):
         sommes = re.findall(r"[0-9a-f]{64}", self.dockerfile)
         self.assertEqual(len(sommes), 1)  # le digest de l'image de base
         self.assertIn("--require-hashes", self.dockerfile)
+
+    def test_image_teste_les_regles_d_opengrep(self):
+        """La construction s'arrête si une règle maison ne trouve plus ce qu'elle doit trouver."""
+        finale = self.dockerfile.split("# --- Image finale")[1]
+        self.assertIn("COPY tests/regles/ /tmp/raton/exemples/", finale)
+        self.assertRegex(finale, r"python3 -I /tmp/raton/tester_regles\.py --opengrep opengrep \\\n"
+                                 r"\s+--regles /opt/raton/regles/opengrep --exemples /tmp/raton/exemples")
+        self.assertLess(finale.index("tester_regles.py --opengrep"), finale.index("\nUSER "))
 
     def test_utilisateur_au_dessus_de_10000(self):
         uid = int(re.search(r"ARG UID_RATON=(\d+)", self.dockerfile).group(1))
