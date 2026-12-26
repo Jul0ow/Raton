@@ -857,12 +857,13 @@ rules:
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
-      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
       - patterns:
           - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:(\d+|\$\{[^{}]+\}))?/
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:\d+)?/
           - pattern-either:
               - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
               - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
@@ -882,7 +883,7 @@ rules:
           - pattern-not: $A ?? $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}(:(\d+|\$\{\s*(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?\s*\}))?/|\s*\+\s*["'`]/)
 
       - patterns:
           - pattern-either:
@@ -1538,12 +1539,13 @@ rules:
           - metavariable-regex:
               metavariable: $TEXTE
               regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
-      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
       - patterns:
           - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:(\d+|\$\{[^{}]+\}))?/
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:\d+)?/
           - pattern-either:
               - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
               - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
@@ -1563,4 +1565,4 @@ rules:
           - pattern-not: $A ?? $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}/|\s*\+\s*["'`]/)
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}(:(\d+|\$\{\s*(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?\s*\}))?/|\s*\+\s*["'`]/)

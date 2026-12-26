@@ -1838,6 +1838,12 @@ class TestAnalyseStatique(AnalyseTemporaire):
         self.assertFalse({"web/tsconfig.build.json", "casse/tsconfig.json"} & fichiers.keys())
         self.assertIn("alias", self.non_verifie(rapport)["casse/tsconfig.json"])
 
+    def test_tsconfig_de_raton_jamais_mis_a_part(self):
+        self.ecrire("tsconfig.json", json.dumps({"compilerOptions": {"paths": {"@" + "a" * 250_000 + "/*": ["./src/*"]}}}))
+        self.sast()
+        appel, = self.appels_opengrep()
+        self.assertIn("tsconfig.json", appel["fichiers"])
+
     def test_tsconfig_piege(self):
         """Une chaîne que rien ne ferme : le motif des commentaires y repassait pour chaque guillemet."""
         for texte in ('"' + '\\"' * 200_000 + "\\", '{"a": ' + ",\n" * 200_000, "/*" * 200_000, '"' * 200_001 + "\\"):

@@ -81,6 +81,8 @@ def mettre_a_part(copie: Path, dest: Path) -> dict[str, int]:
     deplaces = {}
     for racine, _, fichiers in os.walk(copie):
         for nom in fichiers:
+            if nom in LUS_PAR_OPENGREP:  # celui de Raton : ceux de l'auteur sont déjà retirés
+                continue
             chemin = os.path.join(racine, nom)
             taille = os.path.getsize(chemin)
             if taille <= LIGNE_GEANTE or taille > constats.TAILLE_FICHIER_MAX:  # trop gros : Opengrep ne le lit pas

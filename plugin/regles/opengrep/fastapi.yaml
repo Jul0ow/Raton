@@ -833,13 +833,14 @@ rules:
           - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
-      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}(:(\d+|\{\s*((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)\s*\}))?/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
       - patterns:
           - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:(\d+|\{[^{}]+\}))?/
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:\d+)?/
           - pattern-either:
               - pattern-inside: f"{$DEBUT}...{$SUITE}..."
               - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
@@ -1389,13 +1390,14 @@ rules:
           - pattern-not: $A and $B
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}/|\s*\+\s*[fF]?["']/)
-      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie.
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}(:(\d+|\{\s*((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)\s*\}))?/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
       - patterns:
           - pattern-inside: $TEXTE
           - metavariable-regex:
               metavariable: $TEXTE
-              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:(\d+|\{[^{}]+\}))?/
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:\d+)?/
           - pattern-either:
               - pattern-inside: f"{$DEBUT}...{$SUITE}..."
               - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
