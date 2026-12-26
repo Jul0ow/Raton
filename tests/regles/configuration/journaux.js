@@ -8,6 +8,10 @@ export function connexion(password, session, tokenCount, logger, erreur) {
   // ruleid: raton-configuration-secret-journalise-js
   logger.debug(`jeton ${session.accessToken}`);
   // ruleid: raton-configuration-secret-journalise-js
+  logger.debug(`jeton ${session.accessToken} reçu`);
+  // ruleid: raton-configuration-secret-journalise-js
+  logger.info(`${password}`);
+  // ruleid: raton-configuration-secret-journalise-js
   console.error("mdp " + password);
 
   // ok: raton-configuration-secret-journalise-js

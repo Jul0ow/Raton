@@ -149,7 +149,7 @@ def regles_maison():
 def annotations(dossier):
     """(genre, identifiant) de chaque annotation des exemples d'un fichier de règles."""
     for f in sorted(dossier.rglob("*")):
-        if f.is_file():
+        if f.is_file() and "__pycache__" not in f.parts:
             for ligne in f.read_text(encoding="utf-8").splitlines():
                 for m in ANNOTATION.finditer(ligne):
                     for i in m.group(2).split(","):

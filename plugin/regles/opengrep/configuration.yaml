@@ -144,7 +144,7 @@ rules:
           - pattern: print(..., f"...{$SECRET}...", ...)
       - metavariable-regex:
           metavariable: $SECRET
-          regex: (?i)^(?!.*(next|page|continuation)_?token)[a-z_][\w.]*?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)(\.get_secret_value\(\))?$
+          regex: (?i)^(?!.*(next|page|continuation)_?token)([a-z_][\w.]*?)?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)(\.get_secret_value\(\))?$
 
   - id: raton-configuration-secret-journalise-js
     languages: [javascript, typescript]
@@ -163,6 +163,7 @@ rules:
       - pattern-either:
           - pattern: $JOURNAL.$NIVEAU(..., $SECRET, ...)
           - pattern: $JOURNAL.$NIVEAU(..., `...${$SECRET}...`, ...)
+          - pattern: $JOURNAL.$NIVEAU(..., `...${$SECRET}`, ...)
           - pattern: $JOURNAL.$NIVEAU(..., $TEXTE + $SECRET, ...)
       - metavariable-regex:
           metavariable: $JOURNAL
@@ -172,4 +173,4 @@ rules:
           regex: ^(trace|debug|info|warn|error|fatal|log)$
       - metavariable-regex:
           metavariable: $SECRET
-          regex: (?i)^(?!.*(next|page|continuation)_?token)[a-z_$][\w.$]*?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          regex: (?i)^(?!.*(next|page|continuation)_?token)([a-z_$][\w.$]*?)?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
