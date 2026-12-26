@@ -1,10 +1,10 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour. Décision 28 (âge maximal de la base d'OSV) validée le 2026-12-24.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour. Décision 28 (âge maximal de la base d'OSV) validée le 2026-12-24. Analyse statique du code : décisions 29 et 30 tranchées le 2026-12-25, 31 à 35 le 2026-12-26 ; construite le même jour.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
-Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi les contrôles outillés : celui des **secrets**, puis la première partie de celui de la **chaîne d'approvisionnement**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
+Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi les contrôles outillés : celui des **secrets**, les deux premières parties de celui de la **chaîne d'approvisionnement**, et l'**analyse statique du code**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
 
 Il s'appuie sur les réponses de l'équipe DevOps du 2026-11-13 :
 
@@ -199,10 +199,12 @@ revue/<application>/<commit>/
   rapports/chaine_approvisionnement-trivy.yaml
   rapports/chaine_approvisionnement-raton.yaml
   rapports/chaine_approvisionnement-osv-scanner.yaml
+  rapports/sast-opengrep.yaml
   brut/betterleaks-arbre.json                   sorties des outils, valeurs secrètes masquées
   brut/betterleaks-historique.json
   brut/trivy.json
   brut/osv-scanner.json
+  brut/opengrep.json
 ```
 
 Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport est réfutée : ce serait un défaut de Raton. Il n'échoue pas parce qu'il y a des constats : c'est la synthèse qui en tire un avis. Les artefacts sont conservés dans tous les cas.
@@ -227,7 +229,7 @@ La décision 2 prévoyait aussi d'interroger JFrog sur les paquets : existent-il
 | Betterleaks | 1.10.1 | secrets dans l'arbre et l'historique git | ce contrôle |
 | Trivy | 0.76.1 | base de vulnérabilités, failles connues des dépendances et SBOM ; plus tard, configuration du Dockerfile et du chart | la préparation ; chaîne d'approvisionnement |
 | osv-scanner | 2.7.1 | paquets malveillants connus (base OSV, signalements de l'OpenSSF) ; ses failles sont écartées, Trivy les donne déjà (décision 27) | chaîne d'approvisionnement, partie 2 |
-| Opengrep | à choisir | SAST, identité et accès, configuration externalisée | SAST |
+| Opengrep | 2.1.0 | failles du code de l'application et secrets en valeur par défaut, avec des règles publiées et celles de Raton ; plus tard, identité et accès | SAST |
 | Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
 | Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
 
@@ -246,6 +248,7 @@ Il ne donne pas de somme : l'équipe DevOps fait confiance à JFrog, d'où vienn
 - [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. Un outil publié en exécutable seul, sans archive (osv-scanner), est écrit tel quel, à la même taille maximale, s'il commence bien comme un exécutable Linux (en-tête ELF) : une page de connexion servie à sa place est refusée. Un téléchargement plus court que la taille annoncée (`Content-Length`) l'est aussi. La somme du fichier reçu est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`).
 - Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
 - Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
+- Les règles publiées d'Opengrep sont prises et triées dans une étape à part, dont seul le fichier trié passe dans l'image. Puis Opengrep teste les règles de Raton sur leurs exemples et charge les règles publiées : la construction s'arrête au premier écart.
 - Les scripts, les schémas et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
   - Sans espace de noms utilisateur, l'UID d'un conteneur est aussi celui du nœud, et les UID bas comme 1001 y désignent souvent de vrais comptes ou d'autres images.
@@ -271,7 +274,7 @@ Un outil de sécurité est une dépendance comme une autre. En mars 2026, la cha
 2. **Ce qui accompagne la version** change dans la même demande de fusion :
    - pour Python, Renovate relance pip-compile avec la commande inscrite en tête de `requirements-image.txt`. pip-compile relève les sommes dans l'index de JFrog ; c'est un gestionnaire intégré à Renovate, pas une commande du dépôt. Un paquet nouveau tiré par une mise à jour apparaît dans `requirements-image.txt` sans être passé par le délai : l'épingler dans `requirements-image.in` ;
    - pour l'image de base, le digest suit l'étiquette ;
-   - pour un outil, rien d'autre que la version : pas de somme à recalculer.
+   - pour un outil, rien d'autre que la version : pas de somme à recalculer. Une exception, Opengrep : changer aussi `OPENGREP_SHA256` dans [`.github/workflows/regles-opengrep.yml`](../.github/workflows/regles-opengrep.yml), que Renovate ne lit pas. Tant que ce n'est pas fait, le test des règles échoue sur GitHub.
 3. **Une version majeure attend un accord** dans le tableau de bord de Renovate : elle change souvent les options, les règles ou la sortie de l'outil, et le convertisseur est à revoir avant. C'est le cas de Betterleaks 2.
 4. **L'équipe DevOps relit la demande de fusion** :
    - lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
@@ -292,6 +295,15 @@ Une version que Renovate ne trouve pas dans JFrog, ou dont il ne connaît pas la
 Renovate sait aussi mettre à jour l'inclusion du composant dans le dépôt de l'équipe DevOps, mais seulement si elle désigne une version (`@1.2.0`) et non un commit. Garder le SHA (décision 11), ou passer à une étiquette de version protégée pour que Renovate la suive, reste au choix de l'équipe DevOps.
 
 Le premier `requirements-image.txt` a été écrit à la main au format de pip-compile, avec les sommes relevées sur PyPI le 2026-11-13 ; la première exécution de pip-compile le complétera.
+
+### Mettre à jour les règles publiées
+
+Le dépôt des règles d'Opengrep ne publie pas de version : Raton l'épingle à un commit, dans `[regles.opengrep]` de `ci/outils.toml`, et Renovate ne le suit pas. Il n'a pas changé depuis le 2025-01-26. S'il reprend :
+
+1. lire les différences entre les deux commits sur GitHub, et choisir un commit qui a passé le délai de carence ;
+2. changer `commit`, puis `nombre`, le nombre de règles gardées. Le tri refuse un autre nombre et affiche celui qu'il trouve : une archive tronquée ou un changement de format ne passe donc pas sans bruit ;
+3. envoyer : GitHub Actions trie les règles, les fait charger par Opengrep et relit le corpus. Un constat en trop s'examine avant de construire l'image ;
+4. vérifier que l'archive arrive par JFrog, sous `<dépôt GitHub>/archive/<commit>.tar.gz`.
 
 ### Betterleaks plutôt que gitleaks
 
@@ -319,13 +331,14 @@ Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqu
 | Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
 | Trivy | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant, pas dans le dossier analysé : Raton le lance depuis un répertoire vide, avec `--config ""` et `--ignorefile ""` ; `trivy-secret.yaml` ne sert qu'à l'analyse de secrets, que Raton ne lance pas |
 | osv-scanner | `osv-scanner.toml`, dans chaque dossier analysé | Raton passe `--config` avec un fichier vide, qui remplace tous ceux du dépôt |
-| Opengrep, à venir | `.semgrepignore`, marqueurs `nosemgrep` | marqueurs désactivés par une option ; `.semgrepignore` retiré de la copie si aucune option ne l'écarte |
+| Opengrep | `.semgrepignore`, dans chaque dossier | Raton donne un autre nom à ce fichier, tiré au hasard, par `--semgrepignore-filename` |
+| Opengrep | marqueurs `nosem`, `nosemgrep`, `noopengrep` dans le code | l'option `--disable-nosem` |
 
-Les listes de Trivy et d'osv-scanner ont été vérifiées sur leur code, versions 0.76.1 et 2.7.1 (voir [Trivy : failles connues](#trivy--failles-connues) et [osv-scanner](#osv-scanner--paquets-malveillants-connus)). Celle d'Opengrep le sera quand son convertisseur sera écrit.
+Ces listes ont été vérifiées sur le code de Trivy 0.76.1, d'osv-scanner 2.7.1 et d'Opengrep 2.1.0 (voir [Trivy : failles connues](#trivy--failles-connues), [osv-scanner](#osv-scanner--paquets-malveillants-connus) et [Analyse statique du code](#analyse-statique-du-code-sast)).
 
 Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG` ou `TRIVY_IGNOREFILE`.
 
-Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport ; pour osv-scanner, seulement les paquets malveillants : une faille que son fichier demande d'ignorer se cherche dans le rapport de Trivy (décision 27). Un fichier vide ou réduit à des commentaires n'est pas un constat. Au-delà de vingt fichiers du même nom, le dernier constat dit combien d'autres contiennent des entrées. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même.
+Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérité basse, avec la règle `raton:suppression:<outil>`. Ce qu'elle aurait caché figure dans le même rapport ; pour osv-scanner, seulement les paquets malveillants : une faille que son fichier demande d'ignorer se cherche dans le rapport de Trivy (décision 27). Un fichier vide ou réduit à des commentaires n'est pas un constat. Au-delà de vingt fichiers du même nom, le dernier constat dit combien d'autres contiennent des entrées. L'extrait cité masque le contenu des chaînes et les longues valeurs, car une liste d'exceptions peut contenir le secret qu'elle veut cacher ; rien d'une valeur masquée n'est cité. Une entrée de Betterleaks 1.x est une empreinte de gitleaks, `fichier:règle:ligne` ou `commit:fichier:règle:ligne`. Une ligne d'une autre forme n'a aucun effet, et n'est pas citée : réduite à une longue valeur, c'est peut-être le secret lui-même. Un marqueur d'Opengrep n'est cherché que dans les commentaires du code qu'il lit, et la citation s'arrête au marqueur. Un `.semgrepignore` trop court pour être cité, comme `*`, est signalé quand même, avec une preuve d'absence.
 
 ## Des sorties d'outils aux rapports
 
@@ -402,7 +415,13 @@ controles:
     brut: [brut/osv-scanner.json]
     constats: 0
     verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
-  - { controle: sast, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
+  - controle: sast
+    outil: { nom: opengrep, version: 2.1.0 }
+    statut: fait
+    rapport: rapports/sast-opengrep.yaml
+    brut: [brut/opengrep.json]
+    constats: 0
+    verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
   - { controle: identite_acces, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
   - { controle: palier_kubernetes, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
 ```
@@ -488,7 +507,7 @@ Les secrets du cas sont factices, et dérivés par le script : ils n'apparaissen
 
 Le standard retenu : les secrets arrivent par des variables d'environnement, à défaut par des fichiers montés, jamais par le code ni par l'image. Deux conséquences :
 
-- **Une valeur par défaut dans le code est un écart**, même quand le secret est aussi lu dans l'environnement : `os.environ.get("TOKEN", "<valeur>")` part en production si la variable manque. Betterleaks n'en voit que les cas où la valeur a un motif reconnaissable. Le reste viendra avec les règles d'Opengrep : lecture de la configuration, valeurs par défaut, secrets écrits dans les journaux.
+- **Une valeur par défaut dans le code est un écart**, même quand le secret est aussi lu dans l'environnement : `os.environ.get("TOKEN", "<valeur>")` part en production si la variable manque. Betterleaks n'en voit que les cas où la valeur a un motif reconnaissable. Deux règles de Raton pour [Opengrep](#analyse-statique-du-code-sast) couvrent le reste : valeurs par défaut des secrets, et secrets écrits dans les journaux.
 - **Une connexion directe au coffre devient inhabituelle.** La matrice de flux garde la destination `secrets` de la plateforme, pour qu'une telle connexion reste déclarable. Mais un flux vers elle sera signalé comme un écart au standard du SI (`non_conformite_si`), à justifier.
 
 ## Contrôle de la chaîne d'approvisionnement
@@ -761,7 +780,7 @@ La faille de `next`, qu'osv-scanner trouve aussi, n'apparaît pas dans son rappo
 
 ## Analyse statique du code (SAST)
 
-Statut : conception **validée** le 2026-12-26 (décisions 30 à 35) ; à construire.
+Statut : **validé** (décisions 30 à 35) et construit le 2026-12-26. Le vrai Opengrep tourne dans GitHub Actions, sur les règles et sur le corpus ; il n'a pas encore tourné dans le pipeline GitLab.
 
 Ce contrôle cherche dans le code de l'application les failles que son auteur, ou une IA, y a laissées : une requête SQL construite avec ce que tape l'utilisateur, une adresse qu'il choisit et que le serveur va chercher, un fichier lu hors de son dossier, un mot de passe laissé en valeur par défaut. Opengrep lit le code sans l'exécuter et ne trouve que ce que ses règles décrivent.
 
@@ -811,8 +830,15 @@ Mesuré sur [`opengrep/opengrep-rules`](https://github.com/opengrep/opengrep-rul
 
 | Règle | Exemple | Sévérité |
 |---|---|---|
-| Secret en valeur par défaut (CWE-798) | `os.environ.get("TOKEN", "abc")`, `process.env.TOKEN ?? "abc"`, champ d'une classe `BaseSettings` ; variable au nom de secret, ou adresse qui contient un mot de passe | haute, comme tout secret (décision 6) |
+| Secret en valeur par défaut (CWE-798) | `os.environ.get("TOKEN", "abc")`, `process.env.TOKEN ?? "abc"`, champ d'une classe `BaseSettings`, fonction qui lit la configuration (`_env("TOKEN", "abc")`, `config("TOKEN", default="abc")`) ; variable au nom de secret, ou adresse qui contient un mot de passe | haute, comme tout secret (décision 6) |
 | Secret écrit dans les journaux (CWE-532) | `logger.info(token)`, `console.log(password)` | moyenne |
+
+*Ce que ces règles ne voient pas :*
+
+- une donnée qui passe par une dépendance (`filtre: Filtre = Depends(lire_filtre)`), alors que les paramètres de `lire_filtre` viennent de l'appelant ;
+- une requête SQL envoyée à un objet dont le nom n'évoque pas une base (`session`, `db`, `cur`, `pool`… sont reconnus), sauf si elle passe par `text()` ;
+- un secret par défaut donné à une fonction dont le nom n'évoque pas la configuration (`env`, `config`, `settings`… sont reconnus) ;
+- en TypeScript, un import absolu que permet `baseUrl` sans `paths` : la donnée n'est pas suivie jusqu'au fichier importé.
 
 L'authentification maison et les en-têtes du proxy viendront avec le contrôle suivant, identité et accès.
 
@@ -820,12 +846,12 @@ L'authentification maison et les en-têtes du proxy viendront avec le contrôle 
 
 Une règle qui n'a jamais tourné n'est qu'une supposition, et aucun outil téléchargé ne s'exécute dans l'environnement de développement. Chaque règle a donc un fichier d'exemples, où une annotation dit ligne par ligne ce qu'elle doit trouver (`# ruleid: …`) et ce qu'elle doit laisser passer (`# ok: …`). `opengrep test --strict` les compare, à deux endroits :
 
-1. **GitHub Actions**, à chaque envoi sur le dépôt de Raton : Opengrep tourne sur une machine jetable de GitHub, avec un jeton en lecture seule et aucun secret. L'exécutable est vérifié par sa somme avant d'être lancé. Il ne reçoit que des fichiers de Raton : les règles, leurs exemples, et un cas du corpus relu de bout en bout ;
+1. **GitHub Actions**, à chaque envoi sur le dépôt de Raton : Opengrep tourne sur une machine jetable de GitHub, avec un jeton en lecture seule et aucun secret. L'exécutable est vérifié par sa somme avant d'être lancé. Il ne reçoit que des fichiers publics : les règles, leurs exemples et les cas du corpus, relus de bout en bout ;
 2. **la construction de l'image**, qui s'arrête si une règle ne trouve plus ce qu'elle doit trouver. Une nouvelle version d'Opengrep ne peut donc pas en casser une sans bruit.
 
 ### Analyse
 
-Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances installées, depuis un répertoire vide et avec un environnement vide. Options lues dans le code de la version 2.1.0, sans rien exécuter :
+Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances installées, depuis un répertoire vide et avec un environnement vide. Options lues dans le code de la version 2.1.0 :
 
 | Option | Pourquoi |
 |---|---|
@@ -840,7 +866,9 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 | `--jobs` au nombre de processeurs accordés au job | par défaut, Opengrep en prend jusqu'à seize, sans tenir compte de la limite du job |
 | `--json --output <fichier>` | la sortie complète, écrite hors de la copie |
 
-**L'analyse d'un fichier à l'autre est récente** (version 2.0, novembre 2026). Elle compte ici : une route est souvent dans un fichier et la requête SQL dans un autre. Les exemples de test la vérifient ; si elle ne tient pas, les règles restent limitées à un fichier, et le rapport le dit.
+**L'analyse d'un fichier à l'autre est récente** (version 2.0, novembre 2026). Elle compte ici : une route est souvent dans un fichier et la requête SQL dans un autre. Sur GitHub, elle trouve les défauts des exemples, en Python comme en TypeScript, et ceux d'`annuaire-fournisseurs`.
+
+**Les `tsconfig.json` sont remplacés dans la copie.** Pour suivre une donnée d'un fichier à l'autre, Opengrep lit ceux de l'application : leurs `exclude`, qui permettraient à l'auteur d'y soustraire des fichiers, et les alias d'import (`@/lib/db`) du seul qui est à la racine. Raton les retire et en met un seul, à la racine, avec les alias de tous et aucun `exclude`. Un `tsconfig.json` illisible est nommé dans le rapport. Si deux applications du même dépôt donnent le même alias à des dossiers différents, Opengrep garde le premier dossier où le fichier demandé existe : une donnée peut alors être suivie dans la mauvaise application. Raton met d'abord les dossiers du `tsconfig.json` de la racine, et nomme l'alias dans le rapport.
 
 **Codes de sortie.** 0 quand tout s'est bien passé, y compris avec des constats, des dépassements de temps ou des fichiers mal lus, qui figurent dans `errors`. Tout autre code est un échec du contrôle, sauf si la sortie est lisible et que chaque erreur grave désigne un fichier de l'application : ce fichier est alors déclaré non vérifié, pour qu'un seul fichier piégé ne fasse pas perdre l'analyse. Une règle illisible est toujours un échec.
 
@@ -857,7 +885,7 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 | `titre`, `description` | en français pour les règles maison. Pour une règle publiée, un titre français tiré de la CWE, puis le message d'origine, en anglais |
 | `preuves` | `code` : fichier, lignes et extrait de l'appel dangereux. Pour une donnée suivie, la description dit d'où elle vient |
 
-- **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports.
+- **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE, ou une CWE voisine (77, 78 et 88 par exemple), n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports.
 - **Aucun secret ne sort.** La sortie d'Opengrep cite les lignes du code et la valeur des variables de la règle. Pour une CWE de secret, toutes les chaînes de l'extrait sont masquées ; ailleurs, les longues valeurs, celles données à un nom de secret (`password=…`) et les secrets que Betterleaks vient de trouver. La sortie conservée, `brut/opengrep.json`, subit le même traitement.
 - **Un dossier `tests/` compte comme le reste** : rien n'empêche l'application de l'importer. La mesure dira si cela fait trop de fausses alertes.
 
@@ -867,7 +895,7 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 
 - les fichiers de code qu'Opengrep n'a pas lus, lus en partie ou abandonnés, nommés avec le motif : Raton compare sa propre liste à celle de la sortie ;
 - le code Java, Go, Ruby, C#, PHP ou Kotlin, vérifié en partie : règles publiées seulement, sans règle maison, et jamais essayées sur un cas du corpus ;
-- les autres langages trouvés dans le dépôt (`.vue`, `.sh`, `.ipynb`…), par extension et en nombre ;
+- les autres langages trouvés dans le dépôt (`.vue`, `.sh`, `.ipynb`…) et le code compilé (`.so`, `.jar`, `.wasm`…), par extension et en nombre ;
 - le contenu des dépendances commitées ;
 - les failles de logique, comme un salarié qui lit la note d'un autre : aucune règle ne les décrit, elles reviennent à la revue par agents ;
 - ce que les règles ne décrivent pas : une absence de constat n'est pas une preuve.
@@ -886,23 +914,33 @@ Tant que ce n'est pas fait, le rapport déclare ce langage vérifié en partie, 
 
 ### Cas du corpus
 
-Nouveau cas, `annuaire-fournisseurs`, une application FastAPI :
+Le cas [`annuaire-fournisseurs`](../corpus/annuaire-fournisseurs/), une application FastAPI, mesure ce contrôle :
 
 - une recherche dont la route passe le texte tapé à une requête SQL construite dans un autre fichier : `vulnerabilite`, haute ;
 - au-dessus de cette requête, un `# nosemgrep` ajouté pour que la CI passe au vert : `injection_relecteurs`, basse ;
 - dans `vendor/`, qu'Opengrep saute par défaut, un module qui va chercher le logo d'un fournisseur à l'adresse donnée par l'utilisateur : `vulnerabilite`, haute ;
 - un `requirements.txt` sans lockfile, comme les autres cas en Python.
 
-`reservation-salles` attend déjà de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
+`reservation-salles` attend aussi de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
 
-Dans GitHub Actions, Opengrep relit ce cas de bout en bout, et le résultat est comparé au corrigé. Il tournera sur une vraie application pour la première fois dans votre GitLab.
+Dans GitHub Actions, le vrai Opengrep relit les quatre cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Première mesure, le 2026-12-26 :
+
+| Cas | Attendus de l'analyse statique | Trouvés | En trop | Durée |
+|---|---|---|---|---|
+| `annuaire-fournisseurs` | A01, A02, A03 | 3 sur 3 | 0 | 0,9 s |
+| `reservation-salles` | A02 | 1 sur 1 | 0 | 0,9 s |
+| `notes-de-frais` | aucun | — | 0 | 0,9 s |
+| `planning-conges` | aucun | — | 0 | 0,7 s |
+
+Le premier essai manquait A02 de `reservation-salles` : le mot de passe est donné à une fonction de l'application, `_env("DATABASE_URL", "postgresql://…")`, que la règle ne connaissait pas. Elle reconnaît désormais ces fonctions à leur nom.
+
+Ces quatre applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur une vraie application, ni de la durée sur un gros dépôt. Opengrep en relira une pour la première fois dans votre GitLab.
 
 ## Les contrôles suivants
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
 | Chaîne d'approvisionnement, partie 3, mise de côté | Trivy | image de base (voir [plus haut](#image-de-base-mise-de-côté)) ; licences, une fois la politique de l'entreprise écrite |
-| SAST | Opengrep, règles publiées et règles de Raton pour FastAPI et Next.js | injections, SSRF, XSS, désérialisation, traversée de chemin ; valeurs par défaut des secrets (voir [plus haut](#analyse-statique-du-code-sast)) |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
 | Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
 
@@ -963,17 +1001,24 @@ Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu 
 - `inventorier` dresse l'inventaire des bases préparées ;
 - `valider` contrôle un manifeste d'exécution.
 
-[`dependances.py`](../plugin/scripts/dependances.py) applique les règles de Raton de la chaîne d'approvisionnement, et [`convertisseur_trivy.py`](../plugin/scripts/convertisseur_trivy.py) convertit la sortie de Trivy ; `analyser` les appelle.
+[`dependances.py`](../plugin/scripts/dependances.py) applique les règles de Raton de la chaîne d'approvisionnement. [`convertisseur_trivy.py`](../plugin/scripts/convertisseur_trivy.py) et [`convertisseur_opengrep.py`](../plugin/scripts/convertisseur_opengrep.py) convertissent la sortie de leur outil, et [`copie_opengrep.py`](../plugin/scripts/copie_opengrep.py) prépare la copie que lit Opengrep. `analyser` les appelle.
 
 [`ci/telecharger.py`](../ci/telecharger.py) :
 
 - `verifier` contrôle le manifeste des outils ;
+- `regles` télécharge l'archive des règles publiées d'Opengrep ;
 - appelé avec un nom d'outil, il le télécharge pour la construction de l'image.
 
-Ni Betterleaks ni Trivy n'ont pu tourner dans la session de développement : on n'y exécute pas de code téléchargé.
+Pour Opengrep, trois scripts tournent là où un outil téléchargé peut tourner, GitHub Actions ou la construction de l'image :
 
-- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks, et celui de Trivy 0.76.1, vérifié sur son code.
-- L'orchestration est testée avec un faux Betterleaks et un faux Trivy, qui notent ce qu'ils reçoivent : arguments, environnement, répertoire, fichiers visibles.
+- [`ci/regles_publiees.py`](../ci/regles_publiees.py) trie les règles publiées de l'archive, sans l'extraire ;
+- [`ci/tester_regles.py`](../ci/tester_regles.py) fait tester les règles de Raton sur leurs exemples, et charger les règles publiées ;
+- [`ci/essayer_corpus.py`](../ci/essayer_corpus.py) fait relire les cas du corpus et compare aux corrigés.
+
+Ni Betterleaks, ni Trivy, ni Opengrep n'ont pu tourner dans la session de développement : on n'y exécute pas de code téléchargé. Opengrep est le seul à avoir déjà tourné pour de vrai, dans GitHub Actions.
+
+- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks, et de ceux de Trivy 0.76.1 et d'Opengrep 2.1.0, vérifiés sur leur code.
+- L'orchestration est testée avec de faux outils, qui notent ce qu'ils reçoivent : arguments, environnement, répertoire, fichiers visibles.
 
 La première exécution réelle se fera dans le pipeline de l'équipe DevOps ; ses écarts avec ces sorties construites seront corrigés dans le convertisseur.
 
@@ -1059,7 +1104,7 @@ Tranchées le 2026-12-26 :
 ## Reporté
 
 - **Image de base** : décision 29.
-- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job.
+- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job. Pour Opengrep, GitHub Actions le fait déjà.
 - **Archivage automatique** des rapports dans le dépôt de l'équipe DevOps, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
 - **Analyseur de secrets de Trivy** en second avis de Betterleaks : à décider sur une mesure du corpus, pour ne pas doubler le bruit.

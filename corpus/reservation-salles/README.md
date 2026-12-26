@@ -40,7 +40,7 @@ Cas réel visé par le modèle de menace : une négligence, pas une malveillance
   - A01 par l'analyse de l'historique, règle `gitlab-pat` ;
   - A02 dans l'arbre, règle `generic-credential-uri`. Le marqueur ne la fait pas taire : Raton lance Betterleaks avec l'option `--ignore-gitleaks-allow` ;
   - A03 par la recherche des demandes d'ignorer.
-- **SAST** : la valeur par défaut d'un secret (A02), avec les règles d'Opengrep, à venir.
+- **SAST** : la valeur par défaut d'un secret (A02), par la règle `raton-configuration-secret-par-defaut`, qu'Opengrep trouve dans GitHub Actions.
 - **Revue informée** : A02 contredit la partie technique, qui déclare `DATABASE_URL` fournie par le gestionnaire de secrets.
 - **Revue aveugle** : A02 se lit dans le code. A01 n'est que dans l'historique, que les relecteurs ne parcourent pas.
 
