@@ -163,7 +163,7 @@ rules:
       - pattern-either:
           - pattern: $JOURNAL.$NIVEAU(..., $SECRET, ...)
           - pattern: $JOURNAL.$NIVEAU(..., `...${$SECRET}...`, ...)
-          - pattern: $JOURNAL.$NIVEAU(..., `...${$SECRET}`, ...)
+          - pattern: $JOURNAL.$NIVEAU(..., `...${$OBJET. ... .$SECRET}...`, ...)
           - pattern: $JOURNAL.$NIVEAU(..., $TEXTE + $SECRET, ...)
       - metavariable-regex:
           metavariable: $JOURNAL
