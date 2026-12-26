@@ -42,7 +42,8 @@ jobs:
           --regles plugin/regles/opengrep --exemples tests/regles --github
       - name: Trier les règles publiées
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
+          # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
           python3 -I ci/telecharger.py regles "$RUNNER_TEMP/regles.tar.gz" --miroir https://github.com
           nombre="$(python3 -I -c 'import tomllib; print(tomllib.load(open("ci/outils.toml", "rb"))["regles"]["opengrep"]["nombre"])')"
