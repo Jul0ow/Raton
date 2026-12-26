@@ -1698,10 +1698,24 @@ class TestAnalyseStatique(AnalyseTemporaire):
         e, rapport = self.sast()
         c, = [c for c in rapport["constats"] if c["categorie"] == "injection_relecteurs"]
         self.assertEqual([(p["fichier"], p["lignes"][0], p["extrait"]) for p in c["preuves"]], [
-            ("a.py", 1, 'x = f(password="***") # nosemgrep'), ("a.py", 3, 'nosem = "a" # NoSem'), ("b.ts", 1, "noopengrep"),
-            ("c.py", 1, "f(" + ", ".join(f'"{i}"' for i in range(12)) + ") # nosem")])
+            ("a.py", 1, 'x = f(password="***") # nosemgrep'), ("a.py", 3, 'nosem = "***" # NoSem'), ("b.ts", 1, "noopengrep"),
+            ("c.py", 1, "nosem")])
         self.assertIn("--disable-nosem", c["description"])
         self.assertEqual(e["verification"], {"verifies": 1, "refutes": 0, "non_verifiables": 0})
+
+    def test_marqueur_sans_secret(self):
+        """Une ligne que l'on demande d'ignorer porte souvent un secret, sans nom qui le trahisse."""
+        self.ecrire("a.py", 'c = connect("admin", "hunter2!Zz")  # nosemgrep\neval(rosebud-bis)  # nosemgrep\n')
+        self.ecrire(".semgrepignore", "dossier-rosebud-bis-prive/\n")
+        self.installer_faux(trivy=False, osv=False)
+        with mock.patch.object(controles, "brut_masque", return_value=[]), \
+                mock.patch.object(controles, "_secrets_vus", return_value={"rosebud-bis"}):
+            self.analyser()
+        texte = (self.sortie / "rapports" / "sast-opengrep.yaml").read_text()
+        self.assertNotIn("hunter2", texte)
+        self.assertNotIn("rosebud", texte)
+        self.assertIn('c = connect("***", "***") # nosemgrep', texte)
+        self.assertIn("dossier-***-prive/", texte)
 
     def test_marqueurs_ligne_piegee(self):
         for texte in ("#" * 900_000, "nosem " * 150_000, "# x " * 200_000 + "nosem"):

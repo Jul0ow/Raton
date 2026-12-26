@@ -207,8 +207,9 @@ class TestExtraits(Base):
         self.assertLess(time.monotonic() - debut, 20)
 
     def test_ligne_piegee(self):
-        for motif in ("\\'", "'\"", "token", "token(", "password=", "***", "`", "://", "("):
+        for motif in ("\\'", "'\"", "token", "token(", "password=", "***", "`", "://", "(", "password=\\\n", "\n"):
             self.ecrire("web/a.js", motif * (1_000_000 // len(motif)) + "\n")
+            masquer_extrait("password=" + motif * (300_000 // len(motif)), False)
             debut = time.monotonic()
             for cwe in ("CWE-89: x", "CWE-798: x"):
                 rapport_opengrep(self.depot, COMMIT, "2.1.0", sortie(resultat(fichier="web/a.js", ligne=1, col=500_000, cwe=(cwe,))),
@@ -301,6 +302,17 @@ class TestMasques(Base):
                 obtenu = masquer_extrait(texte, secret)
                 self.assertEqual(obtenu, attendu)
                 self.assertTrue(constats.extrait_present(obtenu, texte))
+
+    def test_valeur_a_la_ligne_suivante(self):
+        for code in ('password:\n    "vT7!k#9z$Q2@mB4&x"', 'password = \\\n    "vT7!k#9z$Q2@mB4&x"',
+                     'const password =\n  "vT7!k#9z$Q2@mB4&x";', 'const password = // celui de la base\n  "vT7!k#9z$Q2@mB4&x";',
+                     '"password":\r\n    "vT7!k#9z$Q2@mB4&x",', 'password = "un" +\n  "vT7!k#9z$Q2@mB4&x"',
+                     'const password = lire()\n  ?? "vT7!k#9z$Q2@mB4&x"', 'password = lire() or \\\n  "vT7!k#9z$Q2@mB4&x"',
+                     'const password = test\n  ? lire()\n  : "vT7!k#9z$Q2@mB4&x"'):
+            self.assertNotIn("vT7", masquer_extrait(code, False), code)
+        # Une instruction finie ne cache pas la suivante.
+        self.assertEqual(masquer_extrait('password = lire()\nnom = "Durand"', False), 'password = lire()\nnom = "Durand"')
+        self.assertEqual(masquer_extrait('def f(password: str):\n    nom = "Durand"', False), 'def f(password: str):\n    nom = "Durand"')
 
     def test_plus_de_dix_masques(self):
         self.ecrire("app/x.py", "liste = [" + ", ".join(f'"v{i}"' for i in range(30)) + "]\n")

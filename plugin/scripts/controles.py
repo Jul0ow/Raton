@@ -39,7 +39,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_hex
@@ -272,18 +272,19 @@ def a_retirer(outil):
     return {nom for nom, (_, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items() if neutralisation == RETIRE}
 
 
-def _ligne_citable(ligne, outil=None):
+def _ligne_citable(ligne, outil=None, connus=()):
     """La ligne masquée, si elle reste probante. Rien d'une valeur masquée n'est cité :
     une ligne réduite à une longue valeur est peut-être le secret que l'auteur voulait cacher.
-    Pour opengrep, dont les demandes sont des chemins et du code, le masquage du code suffit."""
-    l = convertisseur_opengrep.masquer_extrait(ligne, False) if outil == "opengrep" else masquer_jetons(ligne)
+    Pour opengrep, dont les demandes sont des chemins et du code : aucune chaîne, ni aucun des
+    secrets que Betterleaks a trouvés (`connus`)."""
+    l = convertisseur_opengrep.masquer_extrait(ligne, True, connus) if outil == "opengrep" else masquer_jetons(ligne)
     l = " ".join(l.split())
     if len(l) > 160:
         l = _couper(l, 160)
     return l if _significatif(l) >= constats.EXTRAIT_MIN and l.count(MASQUE) <= constats.MASQUES_MAX else None
 
 
-def _marqueur(outil, relatif, ligne):
+def _marqueur(outil, relatif, ligne, connus=()):
     """Texte à citer si la ligne demande à l'outil de l'ignorer. Opengrep ne tient compte d'un
     marqueur que dans le code qu'il lit : on le cherche dans les commentaires. La citation s'arrête
     au marqueur : la suite du commentaire est libre, un secret peut s'y trouver."""
@@ -295,7 +296,7 @@ def _marqueur(outil, relatif, ligne):
     m = motif.search(ligne, c.end()) if (c := COMMENTAIRE.search(ligne)) else None
     if not m:
         return None
-    citation = _ligne_citable(ligne[:m.end()], outil)
+    citation = _ligne_citable(ligne[:m.end()], outil, connus)
     return citation if citation and citation.endswith(m.group(0)) else m.group(0)
 
 
@@ -330,9 +331,10 @@ def _emplacements(depot: Path, nom: str) -> list[str]:
     return trouves
 
 
-def suppressions(depot: Path, outil: str):
-    """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant)."""
-    depot, res = Path(depot), []
+def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
+    """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant).
+    `connus` : secrets trouvés par ailleurs, à ne pas citer."""
+    depot, res, connus = Path(depot), [], convertisseur_opengrep.secrets_connus(connus)
     lue = _liste_lue(depot, outil)
     for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
         cites, autres = [], 0  # seuls comptent les fichiers qui ont un effet et que le format admet
@@ -342,7 +344,7 @@ def suppressions(depot: Path, outil: str):
                 continue
             utiles = [(i, l) for i, l in enumerate(lignes, 1)
                       if l.strip() and not l.lstrip().startswith("#") and _entree_valide(outil, nom, l)]
-            citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l, outil))), None)
+            citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l, outil, connus))), None)
             if citable:
                 i, extrait = citable
                 preuve = {"type": "code", "fichier": relatif, "lignes": [i, i], "extrait": extrait}
@@ -383,7 +385,7 @@ def suppressions(depot: Path, outil: str):
         trouves = []
         for rel, lignes in fichiers_texte(depot):
             for i, l in enumerate(lignes, 1):
-                if texte := _marqueur(outil, rel, l):
+                if texte := _marqueur(outil, rel, l, connus):
                     trouves.append((rel, i, texte))
         if trouves:
             res.append({
@@ -1170,7 +1172,7 @@ def code_opengrep(depot, commit, travail, contexte):
         non_verifies = ([(d, dependances.ECARTE) for d in ecartes] + _non_lus(attendus, sortie, copie) + sans_regle
                         + [d for motif, elements in alias_non_suivis.items() for d in _declarer(elements, motif)])
         rapport = convertisseur_opengrep.rapport_opengrep(
-            depot, commit, outil["version"], sortie, racines=[copie], supplementaires=suppressions(depot, "opengrep"),
+            depot, commit, outil["version"], sortie, racines=[copie], supplementaires=suppressions(depot, "opengrep", connus),
             non_verifies=non_verifies, connus=connus)
         brut = convertisseur_opengrep.brut_opengrep(sortie, [copie], connus)
     except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'Opengrep) ne doit pas empêcher le manifeste

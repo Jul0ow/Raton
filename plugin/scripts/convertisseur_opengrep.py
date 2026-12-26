@@ -153,6 +153,11 @@ _NOM_SECRET = re.compile(
     r"access[_-]?key|credential|identifiants|auth(?!or|eu)|authori|bearer|signature)[\w-]{0,40}"
     r"(?:[\"'`][\])]?\s{0,5}(?:[=:!,]|\|\||\?\?|or\b)|\s{0,5}(?:[=:!]|\|\||\?\?|or\b)|(?=\())")
 _VALEUR_EN_LIGNE = re.compile(r"\s?['\"]?([^\s;&,'\"`]{1,300})")
+# La valeur continue à la ligne suivante : rien encore après « = » ou « : », un opérateur en fin de
+# ligne, ou un opérateur au début de la suivante.
+_COMMENTAIRE_FINAL = re.compile(r"(?:#|//).*", re.S)
+_ATTEND_LA_SUITE = ("=", "\\", "+", "?", "&", "|", ">")
+_SUITE = re.compile(r"\s{1,200}(?:[?:.+|&]|or\b|and\b)")
 _ETOILES = re.compile(r"\*{3,}")
 _IDENTIFIANT = re.compile(r"[A-Za-z_$][\w$.]*")
 
@@ -181,29 +186,37 @@ def _chaines(texte):
 
 def _valeurs_nommees(texte, chaines):
     """Morceaux donnés à un nom de secret : les chaînes de password=…, de auth=(…), de
-    "token": …, et la valeur de « Password=… » à l'intérieur d'une chaîne."""
+    "token": …, et la valeur de « Password=… » à l'intérieur d'une chaîne. Une valeur peut
+    commencer, ou continuer, à la ligne qui suit son nom."""
     evenements = [(m.start(), 1, m.group(0)) for m in _PONCTUATION.finditer(texte)]
     evenements += [(debut, 2, fin) for debut, fin in chaines]
     evenements += [(m.end(), 0, None) for m in _NOM_SECRET.finditer(texte)]
     evenements.sort(key=lambda e: e[:2])
     res, profondeur, actif, fin_chaine = [], 0, None, -1
+    depart, commencee = 0, False  # début de ce que la ligne donne au nom ; la valeur a-t-elle commencé
     for position, genre, valeur in evenements:
         if genre == 2:
             fin_chaine = valeur
             if actif is not None:
                 res.append((position, valeur))
+                commencee = True
         elif position < fin_chaine:  # dans une chaîne
             if genre == 0 and actif is None and (m := _VALEUR_EN_LIGNE.match(texte, position, fin_chaine)):
                 res.append(m.span(1))
         elif genre == 0:
-            actif = profondeur if actif is None else actif
+            if actif is None:
+                actif, depart, commencee = profondeur, position, False
         elif valeur in "([{":
             profondeur += 1
         elif valeur in ")]}":
             profondeur -= 1
             actif = None if actif is not None and profondeur < actif else actif
         elif actif is not None and profondeur <= actif:
-            actif = None
+            reste = _COMMENTAIRE_FINAL.sub("", texte[max(depart, fin_chaine + 1):position]).strip()
+            commencee = commencee or bool(reste)
+            if valeur != "\n" or (commencee and not reste.endswith(_ATTEND_LA_SUITE) and not _SUITE.match(texte, position)):
+                actif = None
+            depart = position + 1
     return res
 
 
@@ -211,7 +224,7 @@ class _Connus(tuple):
     """Secrets trouvés par ailleurs, prêts à être cherchés dans chaque texte."""
 
 
-def _connus(connus):
+def secrets_connus(connus):
     """Les secrets assez longs pour être cherchés, et chaque ligne d'un secret qui en a plusieurs."""
     if isinstance(connus, _Connus):
         return connus
@@ -234,7 +247,7 @@ def _morceaux(texte, secret, connus=(), valeurs=(), prose=False):
         dans_une_chaine = not prose and i < len(chaines) and chaines[i][0] <= m.start()
         if dans_une_chaine or re.search(r"[0-9]", m.group(0)):
             res.append(m.span())
-    for v in {*valeurs, *_connus(connus)}:
+    for v in {*valeurs, *secrets_connus(connus)}:
         i = texte.find(v) if v else -1
         while i >= 0:
             res.append((i, i + len(v)))
@@ -365,7 +378,7 @@ def erreurs(sortie: dict, racines: Sequence[str], connus: Collection[str] = ()) 
     """Erreurs graves, qui mettent le contrôle en échec, puis (fichier, motif) non vérifiés.
     Une erreur est grave si elle vise une règle, ou si son niveau l'est et qu'elle ne désigne
     aucun fichier de l'application."""
-    racines, connus = _prefixes(racines), _connus(connus)
+    racines, connus = _prefixes(racines), secrets_connus(connus)
     graves, delais, non_verifies = [], {}, {}
     for e in _valider(sortie)["errors"]:
         type_ = e.get("type")
@@ -575,7 +588,7 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
     identifiant ajoutés à la fin ; `non_verifies` : (élément, motif) qu'Opengrep n'a pas vus ;
     `connus` : secrets trouvés par ailleurs, à masquer."""
     _valider(sortie)
-    prefixes, connus = _prefixes(racines), _connus(connus)
+    prefixes, connus = _prefixes(racines), secrets_connus(connus)
     groupes, ignores = _groupes(sortie["results"], prefixes)
     fichiers = _Fichiers(depot, connus)
     trouves, ecartes = [], []
@@ -607,7 +620,7 @@ def brut_opengrep(sortie: dict, racines: Sequence[str], connus: Collection[str] 
     """Copie de la sortie sans secret ni chemin du job. Les textes des variables d'une règle ne
     disent pas à quel nom ils étaient donnés : toutes leurs chaînes sont masquées."""
     _valider(sortie)
-    prefixes, connus = _prefixes(racines), _connus(connus)
+    prefixes, connus = _prefixes(racines), secrets_connus(connus)
 
     def chemin(p):
         return _chemin_du_depot(p, prefixes) or "(hors du dépôt)"
