@@ -12,6 +12,14 @@ export function connexion(password, session, tokenCount, logger, erreur) {
   // ruleid: raton-configuration-secret-journalise-js
   logger.info(`${password}`);
   // ruleid: raton-configuration-secret-journalise-js
+  logger.info(`mdp ${password}`);
+  // ruleid: raton-configuration-secret-journalise-js
+  logger.debug(password);
+  // ruleid: raton-configuration-secret-journalise-js
+  logger.info(`${session.accessToken}`);
+  // ruleid: raton-configuration-secret-journalise-js
+  logger.info(`mdp ${password} reçu`);
+  // ruleid: raton-configuration-secret-journalise-js
   console.error("mdp " + password);
 
   // ok: raton-configuration-secret-journalise-js
