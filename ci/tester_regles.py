@@ -8,6 +8,9 @@ d'annotations) et à la construction de l'image, qui s'arrête au premier écart
 de plugin/regles/opengrep/x.yaml sont dans <exemples>/x/, à toute profondeur ; ils sont
 analysés ensemble, ce qui teste aussi le passage d'une donnée d'un fichier à l'autre.
 
+Opengrep lit une copie des exemples : pour suivre une donnée entre deux fichiers, `opengrep
+test` ignore d'office ce qui se trouve sous un dossier nommé tests/.
+
 Seule la bibliothèque standard est utilisée. Format lu : `opengrep test --json` 2.1.0.
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,12 +91,15 @@ def main(argv=None) -> int:
     parser.add_argument("--github", action="store_true", help="écrire aussi les écarts en annotations de GitHub Actions")
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="raton-regles-") as maison:
+        copie = Path(maison).resolve() / "exemples"
+        shutil.copytree(args.exemples, copie, ignore=shutil.ignore_patterns("__pycache__"))
         env = {"PATH": os.environ.get("PATH", ""), "HOME": maison, "TMPDIR": maison, "LANG": "C.UTF-8"}
-        res = subprocess.run(commande(args.opengrep, args.regles, args.exemples), env=env, stdin=subprocess.DEVNULL,
-                             capture_output=True, timeout=DELAI, check=False)
-    journal = "\n".join(res.stderr.decode("utf-8", errors="replace").strip().splitlines()[-40:])
+        res = subprocess.run(commande(args.opengrep, Path(args.regles).resolve(), copie), env=env, cwd=copie.parent,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=DELAI, check=False)
+    rendu, erreurs = (f.decode("utf-8", errors="replace").replace(str(copie), str(args.exemples)) for f in (res.stdout, res.stderr))
+    journal = "\n".join(erreurs.strip().splitlines()[-40:])
     try:
-        sortie = json.loads(res.stdout)
+        sortie = json.loads(rendu)
         trouves = ecarts(sortie)
         testees = sum(len(c["checks"]) for c in sortie["results"].values())
     except (ValueError, KeyError, TypeError, AttributeError) as e:

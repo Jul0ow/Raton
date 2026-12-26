@@ -48,9 +48,11 @@ SORTIE_VIDE = {"results": {}, "fixtest_results": {}, "config_missing_tests": [],
                "config_with_errors": []}
 
 FAUX_OPENGREP = """#!/usr/bin/env python3
-import json, os, sys
-json.dump({{"args": sys.argv[1:], "env": sorted(os.environ)}}, open({journal!r}, "w"))
-sys.stdout.write({sortie!r})
+import json, os, pathlib, sys
+exemples = pathlib.Path(sys.argv[-1])
+json.dump({{"args": sys.argv[1:], "env": sorted(os.environ), "dossier": os.getcwd(),
+           "lus": sorted(str(f.relative_to(exemples)) for f in exemples.rglob("*") if f.is_file())}}, open({journal!r}, "w"))
+sys.stdout.write({sortie!r}.replace("COPIE", sys.argv[-1]))
 sys.stderr.write({erreur!r})
 sys.exit({code})
 """
@@ -61,6 +63,9 @@ class TestTesterRegles(unittest.TestCase):
         self._rep = tempfile.TemporaryDirectory()
         self.rep = Path(self._rep.name)
         self.addCleanup(self._rep.cleanup)
+        self.exemples = self.rep / "tests" / "regles"
+        (self.exemples / "x").mkdir(parents=True)
+        (self.exemples / "x" / "ex.py").write_text("1\n")
 
     def lancer(self, sortie, *options, code=0, erreur=""):
         exe, journal = self.rep / "opengrep", self.rep / "journal.json"
@@ -69,15 +74,25 @@ class TestTesterRegles(unittest.TestCase):
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         lu = io.StringIO()
         with contextlib.redirect_stdout(lu):
-            rendu = tester_regles.main(["--opengrep", str(exe), "--regles", "regles", "--exemples", "exemples", *options])
+            rendu = tester_regles.main(["--opengrep", str(exe), "--regles", "regles", "--exemples", str(self.exemples), *options])
         return rendu, lu.getvalue(), json.loads(journal.read_text())
 
     def test_commande(self):
         rendu, _, journal = self.lancer(resultat("configuration.yaml", "raton-x", {"ex.py": ([2], [2])}, passe=True))
         self.assertEqual(rendu, 0)
-        self.assertEqual(journal["args"], ["test", "--strict", "--json", "--enable-interfile", "--taint-intrafile",
-                                           "--config", "regles", "exemples"])
+        self.assertEqual(journal["args"][:-1], ["test", "--strict", "--json", "--enable-interfile", "--taint-intrafile",
+                                                "--config", str(Path.cwd() / "regles")])
         self.assertFalse([v for v in journal["env"] if v.startswith(("SEMGREP", "OPENGREP", "GITHUB"))])
+
+    def test_exemples_hors_d_un_dossier_tests(self):
+        """Entre fichiers, Opengrep ignore d'office tout ce qui est sous tests/ : il lit une copie."""
+        _, ecrit, journal = self.lancer(resultat("r.yaml", "raton-x", {"COPIE/x/ex.py": ([1], [])}), code=1)
+        copie = Path(journal["args"][-1])
+        self.assertTrue(copie.is_absolute())
+        self.assertNotIn("tests", copie.parts)
+        self.assertEqual(journal["lus"], ["x/ex.py"])
+        self.assertEqual(Path(journal["dossier"]).resolve(), copie.parent.resolve())
+        self.assertIn(f"{self.exemples}/x/ex.py:1 : raton-x", ecrit)
 
     def test_lignes_manquees_et_en_trop(self):
         sortie = resultat("configuration.yaml", "raton-x", {"ex.py": ([2, 5], [2, 9])})
