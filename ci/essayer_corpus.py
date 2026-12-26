@@ -11,6 +11,10 @@ et recherche des demandes d'ignorer comprises.
 Sort avec le code 1 si un constat attendu de l'analyse statique manque ou n'a pas la bonne
 sévérité, si un constat est en trop, si une preuve ne se vérifie pas, ou si un fichier de code
 n'a pas été lu.
+
+--temoin fait relire en plus un petit dépôt écrit ici, où un défaut est posé dans chaque endroit
+qu'Opengrep saute par défaut, à côté d'un fichier dont la seule ligne fait 1 Mo. Tous doivent
+être signalés : rien dans le dépôt n'est ignoré (décision 34 de docs/controles.md).
 """
 
 from __future__ import annotations
@@ -30,6 +34,14 @@ import controles  # noqa: E402
 import raton_formats  # noqa: E402
 
 COMMIT_SANS_DOSSIER = "0" * 40
+SECRET_PY = 'import os\n\nJETON = os.environ.get("API_TOKEN", "abc123")\n'
+SECRET_JS = 'export const jeton = process.env.API_TOKEN ?? "abc123";\n'
+TEMOIN = {
+    "app/config.py": SECRET_PY, "build/config.py": SECRET_PY, "dist/config.js": SECRET_JS, "tests/config.py": SECRET_PY,
+    "test/config.js": SECRET_JS, "vendor/config.py": SECRET_PY, ".cache/config.py": SECRET_PY, "web/outils.min.js": SECRET_JS,
+    # Une seule ligne de 1 Mo et 300 défauts : Opengrep la recopie dans chacun de ses résultats.
+    "dist/paquet.js": "f(1);" * 200_000 + "console.log(password);" * 300 + "\n",
+}
 
 
 def _depot(cas: Path, travail: Path) -> Path:
@@ -78,23 +90,54 @@ def essayer(cas: Path) -> tuple[list[str], list[str], float]:
     return ecarts, sorted(d["attendu"] for d in res["detectes"]), duree
 
 
+def essayer_temoin() -> tuple[list[str], int, float]:
+    """(écarts, fichiers signalés, durée en secondes) de l'analyse du dépôt témoin."""
+    with tempfile.TemporaryDirectory() as rep:
+        depot, travail = Path(rep) / "depot", Path(rep) / "travail"
+        travail.mkdir()
+        for relatif, contenu in TEMOIN.items():
+            (depot / relatif).parent.mkdir(parents=True, exist_ok=True)
+            (depot / relatif).write_text(contenu, encoding="utf-8")
+        debut = time.monotonic()
+        resultat = controles.code_opengrep(depot, COMMIT_SANS_DOSSIER, travail, {})
+        duree = time.monotonic() - debut
+    if resultat.statut != "fait":
+        return [f"analyse en échec : {resultat.motif}"], 0, duree
+    signales = {p.get("fichier") for c in resultat.rapport["constats"] for p in c["preuves"]}
+    motifs = {n["element"]: n["motif"] for n in resultat.rapport["perimetre"]["non_verifie"]}
+    ecarts = [f"{f} : le défaut n'est pas signalé ({motifs.get(f, 'rien dans le rapport ne le dit')})" for f in TEMOIN if f not in signales]
+    return ecarts, len(TEMOIN) - len(ecarts), duree
+
+
+def _fin(ecarts, duree):
+    return f"{f'{len(ecarts)} écart(s)' if ecarts else 'aucun écart'}, en {f'{duree:.1f}'.replace('.', ',')} s"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="essayer_corpus.py", description=__doc__.split("\n\n")[0])
     parser.add_argument("cas", nargs="+", type=Path, help="dossier d'un cas du corpus")
     parser.add_argument("--publiees", type=Path, required=True, help="règles publiées, triées par regles_publiees.py")
+    parser.add_argument("--temoin", action="store_true", help="fait relire aussi le dépôt témoin")
     parser.add_argument("--github", action="store_true", help="écrit les écarts sous forme d'annotations de GitHub")
     args = parser.parse_args(argv)
     controles.REGLES_PUBLIEES = args.publiees.resolve()
     code = 0
+
+    def signaler(nom, ecarts):
+        for ecart in ecarts:
+            print(f"{'::error::' if args.github else ''}{nom} : {ecart}")
+        return 1 if ecarts else code
+
     for cas in args.cas:
         nom = cas.resolve().name
         ecarts, trouves, duree = essayer(cas)
-        for ecart in ecarts:
-            print(f"{'::error::' if args.github else ''}{nom} : {ecart}")
-            code = 1
+        code = signaler(nom, ecarts)
         noms = f" ({', '.join(trouves)})" if trouves else ""
-        print(f"{nom} : {len(trouves)} constat(s) attendu(s) trouvé(s){noms}, "
-              f"{f'{len(ecarts)} écart(s)' if ecarts else 'aucun écart'}, en {f'{duree:.1f}'.replace('.', ',')} s")
+        print(f"{nom} : {len(trouves)} constat(s) attendu(s) trouvé(s){noms}, {_fin(ecarts, duree)}")
+    if args.temoin:
+        ecarts, n, duree = essayer_temoin()
+        code = signaler("témoin", ecarts)
+        print(f"témoin : {n} fichier(s) signalé(s) sur {len(TEMOIN)}, {_fin(ecarts, duree)}")
     return code
 
 

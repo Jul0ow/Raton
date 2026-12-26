@@ -41,12 +41,17 @@ jobs:
       - name: Télécharger Opengrep, sans le lancer
         run: python3 -I ci/telecharger.py opengrep amd64 "$RUNNER_TEMP/opengrep" --miroir https://github.com
       - name: Vérifier sa somme
+        id: somme
         run: echo "$OPENGREP_SHA256  $RUNNER_TEMP/opengrep" | sha256sum -c -
       - name: Tester les règles maison sur leurs exemples
         run: >-
           python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep"
           --regles plugin/regles/opengrep --exemples tests/regles --github
+      # La suite tourne même si un exemple est en écart, pour tout montrer en une fois ; jamais si
+      # la somme d'Opengrep est fausse.
       - name: Trier les règles publiées
+        id: tri
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' }}
         run: |
           # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
           "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
@@ -55,8 +60,10 @@ jobs:
           nombre="$(python3 -I -c 'import tomllib; print(tomllib.load(open("ci/outils.toml", "rb"))["regles"]["opengrep"]["nombre"])')"
           "$RUNNER_TEMP/venv/bin/python3" -I ci/regles_publiees.py "$RUNNER_TEMP/regles.tar.gz" "$RUNNER_TEMP/publiees.yaml" --nombre "$nombre"
       - name: Charger les règles publiées
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' && steps.tri.outcome == 'success' }}
         run: python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep" --publiees "$RUNNER_TEMP/publiees.yaml" --github
       - name: Relire le corpus
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' && steps.tri.outcome == 'success' }}
         run: >-
           PATH="$RUNNER_TEMP:$PATH" "$RUNNER_TEMP/venv/bin/python3" -I ci/essayer_corpus.py
-          --publiees "$RUNNER_TEMP/publiees.yaml" --github corpus/*/
+          --publiees "$RUNNER_TEMP/publiees.yaml" --temoin --github corpus/*/

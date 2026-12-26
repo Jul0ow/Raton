@@ -32,7 +32,16 @@ if args == ["--version"]:
     print("2.1.0"); sys.exit(0)
 copie = args[-1]
 sortie = json.loads(open({sortie!r}).read().replace({depot!r}, copie))
-if os.path.isdir(copie + "/vendor/logos"):
+if os.path.isdir(copie + "/web"):  # le dépôt témoin : un défaut par fichier lu
+    sortie["results"], lus = [], [os.path.join(r, f) for r, _, fs in os.walk(copie) for f in fs]
+    for f in lus:
+        texte = open(f).read()
+        if len(texte) < 1000 and texte and not f.endswith({ignore!r}):
+            n = texte.count("\\n")
+            sortie["results"].append({{"check_id": "raton-configuration-secret-par-defaut", "path": f, "start": {{"line": n, "col": 1}},
+                                      "end": {{"line": n, "col": 9}}, "extra": {{"message": "m", "severity": "ERROR", "lines": texte,
+                                      "metadata": {{"cwe": ["CWE-798: x"], "confidence": "HIGH"}}, "metavars": {{}}}}}})
+elif os.path.isdir(copie + "/vendor/logos"):
     lus = sortie["paths"]["scanned"]
 else:  # un autre cas : tout est lu, rien n'est trouvé
     sortie["results"], lus = [], [os.path.join(r, f) for r, _, fs in os.walk(copie) for f in fs]
@@ -123,6 +132,15 @@ class TestEssayerCorpus(unittest.TestCase):
         self.assertIn("reservation-salles : A02 n'est pas trouvé", texte)
         self.assertRegex(texte, "notes-de-frais : 0 constat")
         self.assertEqual(depot.exists(), avant)
+
+    def test_temoin(self):
+        """Un défaut dans chaque endroit qu'Opengrep saute par défaut : le rapport dit lequel manque."""
+        self.installer(ignore="outils.min.js")
+        code, texte = self.lancer("--temoin", cas=[CORPUS / "notes-de-frais"])
+        self.assertEqual(code, 1)
+        self.assertIn("témoin : web/outils.min.js : le défaut n'est pas signalé (non lu par opengrep)", texte)
+        self.assertNotIn("témoin : vendor/config.py", texte)
+        self.assertRegex(texte, r"témoin : 7 fichier\(s\) signalé\(s\) sur 9, 2 écart\(s\)")  # et paquet.js, que le faux ne signale pas
 
     def test_regles_publiees_absentes(self):
         self.installer()

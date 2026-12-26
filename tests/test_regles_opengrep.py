@@ -280,6 +280,10 @@ class TestGitHubActions(unittest.TestCase):
         self.assertTrue(lance)
         self.assertLess(somme, min(lance))
         self.assertRegex(self.workflow["jobs"]["regles"]["env"]["OPENGREP_SHA256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(self.etapes[somme]["id"], "somme")
+        for etape in self.etapes[somme + 1:]:  # une étape qui tourne après un échec exige quand même la somme
+            if "if" in etape:
+                self.assertIn("steps.somme.outcome == 'success'", etape["if"], etape["name"])
 
     def test_chemins_surveilles_existent(self):
         for motif in self.workflow[True]["push"]["paths"]:
