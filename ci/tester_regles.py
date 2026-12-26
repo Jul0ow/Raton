@@ -9,7 +9,8 @@ de plugin/regles/opengrep/x.yaml sont dans <exemples>/x/, à toute profondeur ; 
 analysés ensemble, ce qui teste aussi le passage d'une donnée d'un fichier à l'autre.
 
 Opengrep lit une copie des exemples : pour suivre une donnée entre deux fichiers, `opengrep
-test` ignore d'office ce qui se trouve sous un dossier nommé tests/.
+test` ignore d'office ce qui se trouve sous un dossier nommé tests/. Il est lancé dans cette
+copie, où il lit le tsconfig.json des exemples.
 
 Seule la bibliothèque standard est utilisée. Format lu : `opengrep test --json` 2.1.0.
 """
@@ -94,7 +95,7 @@ def main(argv=None) -> int:
         copie = Path(maison).resolve() / "exemples"
         shutil.copytree(args.exemples, copie, ignore=shutil.ignore_patterns("__pycache__"))
         env = {"PATH": os.environ.get("PATH", ""), "HOME": maison, "TMPDIR": maison, "LANG": "C.UTF-8"}
-        res = subprocess.run(commande(args.opengrep, Path(args.regles).resolve(), copie), env=env, cwd=copie.parent,
+        res = subprocess.run(commande(args.opengrep, Path(args.regles).resolve(), copie), env=env, cwd=copie,
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=DELAI, check=False)
     rendu, erreurs = (f.decode("utf-8", errors="replace").replace(str(copie), str(args.exemples)) for f in (res.stdout, res.stderr))
     journal = "\n".join(erreurs.strip().splitlines()[-40:])

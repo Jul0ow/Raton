@@ -91,7 +91,7 @@ class TestTesterRegles(unittest.TestCase):
         self.assertTrue(copie.is_absolute())
         self.assertNotIn("tests", copie.parts)
         self.assertEqual(journal["lus"], ["x/ex.py"])
-        self.assertEqual(Path(journal["dossier"]).resolve(), copie.parent.resolve())
+        self.assertEqual(Path(journal["dossier"]).resolve(), copie.resolve())  # racine du projet : tsconfig.json y est lu
         self.assertIn(f"{self.exemples}/x/ex.py:1 : raton-x", ecrit)
 
     def test_lignes_manquees_et_en_trop(self):

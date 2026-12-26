@@ -658,25 +658,16 @@ rules:
       - patterns:
           - pattern-either:
               - patterns:
-                  - pattern-either:
-                      - pattern: $MODULE.$APPEL($CHEMIN, ...)
-                      - pattern: $MODULE.$APPEL($AUTRE, $CHEMIN, ...)
+                  - pattern: $APPEL($CHEMIN, ...)
                   - metavariable-regex:
-                      metavariable: $MODULE
-                      regex: ^(fs|fsp|fse|fsPromises|promises|fs\.promises)$
-              - pattern: $APPEL($CHEMIN, ...)
-          - metavariable-regex:
-              metavariable: $APPEL
-              regex: ^(readFile|readdir|createReadStream|createWriteStream|unlink|rm|rmdir|mkdir|open|opendir|copyFile|rename|writeFile|appendFile|truncate|stat|lstat|access)(Sync)?$
+                      metavariable: $APPEL
+                      regex: ^((fs|fsp|fse|fsPromises|promises|fs\.promises)\.)?(readFile|readdir|createReadStream|createWriteStream|unlink|rm|rmdir|mkdir|open|opendir|copyFile|cp|rename|writeFile|appendFile|truncate|stat|lstat|access)(Sync)?$
+              - patterns:
+                  - pattern: $APPEL($AUTRE, $CHEMIN, ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^((fs|fsp|fse|fsPromises|promises|fs\.promises)\.)?(copyFile|cp|rename|link|symlink)(Sync)?$
           - focus-metavariable: $CHEMIN
-          # Le contenu d'un fichier écrit n'est pas un chemin.
-          - pattern-not-inside:
-              patterns:
-                - pattern: $MODULE.$ECRIRE($FICHIER, $CHEMIN, ...)
-                - metavariable-regex:
-                    metavariable: $ECRIRE
-                    regex: ^(writeFile|appendFile|truncate|readFile|readdir|createReadStream|createWriteStream|mkdir|open|opendir|rm|stat|lstat|access)(Sync)?$
-                - focus-metavariable: $CHEMIN
     pattern-sanitizers:
       # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
       - pattern: Number(...)

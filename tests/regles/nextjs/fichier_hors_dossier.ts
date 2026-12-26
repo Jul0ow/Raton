@@ -15,6 +15,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ nom:
   await fs.promises.unlink(path.join("documents", nom));
   // ruleid: raton-nextjs-fichier-hors-dossier
   fs.createReadStream("documents/" + nom);
+  // ruleid: raton-nextjs-fichier-hors-dossier
+  fs.renameSync("documents/brouillon", `documents/${nom}`);
   lire(nom);
 
   // ok: raton-nextjs-fichier-hors-dossier
