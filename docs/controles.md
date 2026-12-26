@@ -761,7 +761,7 @@ La faille de `next`, qu'osv-scanner trouve aussi, n'apparaît pas dans son rappo
 
 ## Analyse statique du code (SAST)
 
-Statut : **proposé** le 2026-12-25, à valider ; rien n'est construit. Le choix des règles, publiées et maison, a été tranché le même jour (décision 30).
+Statut : conception **validée** le 2026-12-26 (décisions 30 à 35) ; à construire.
 
 Ce contrôle cherche dans le code de l'application les failles que son auteur, ou une IA, y a laissées : une requête SQL construite avec ce que tape l'utilisateur, une adresse qu'il choisit et que le serveur va chercher, un fichier lu hors de son dossier, un mot de passe laissé en valeur par défaut. Opengrep lit le code sans l'exécuter et ne trouve que ce que ses règles décrivent.
 
@@ -781,7 +781,8 @@ Mesuré sur [`opengrep/opengrep-rules`](https://github.com/opengrep/opengrep-rul
 
 **Règles publiées.** La construction de l'image prend l'archive du dépôt au commit `f1d2b56`, par JFrog, et en tire un seul fichier.
 
-- **Sélection** : catégorie `security`, langage Python, JavaScript ou TypeScript, confiance `HIGH` ou `MEDIUM` d'après leurs auteurs. Il en reste 230 ; les 211 de confiance `LOW` demandent un tri humain et noieraient le rapport.
+- **Sélection** : catégorie `security`, confiance `HIGH` ou `MEDIUM` d'après leurs auteurs. Pour Python, JavaScript et TypeScript, il en reste 230 ; les 211 de confiance `LOW` demandent un tri humain et noieraient le rapport.
+- **Autres langages** : le même tri garde aussi les règles de Java (72), Go (50), Ruby (48), C# (27), PHP (22) et Kotlin (10), soit 456 règles en tout, certaines valant pour plusieurs langages. Une règle ne s'applique qu'aux fichiers de son langage : rien ne change pour les applications Python et JavaScript, et une application Java a une première vérification dès le premier jour.
 - **Noms** : vingt noms servent à plusieurs règles. Chacune reçoit pour identifiant le chemin de son fichier puis son nom, comme dans le registre d'origine, et Opengrep tourne avec `--no-rewrite-rule-ids`.
 - **Licence** : LGPL 2.1 avec la *Commons Clause*, qui interdit de vendre un produit ou un service dont la valeur vient des règles. Un usage interne paraît permis ; le service juridique peut le confirmer. Le dépôt de Raton étant public, elles n'y sont pas recopiées.
 - **Dépôt figé** depuis le 2025-01-26. Celui de Semgrep est tenu à jour, mais sa licence interdit toute redistribution. Il a 80 règles de sécurité de plus pour ces langages : cinq générales, et 75 sur les appels aux services d'IA, surtout des bonnes pratiques. Une d'elles vise un vrai danger, la réponse d'une IA exécutée comme du code : à reprendre en règle maison dans un second temps.
@@ -819,7 +820,7 @@ L'authentification maison et les en-têtes du proxy viendront avec le contrôle 
 
 Une règle qui n'a jamais tourné n'est qu'une supposition, et aucun outil téléchargé ne s'exécute dans l'environnement de développement. Chaque règle a donc un fichier d'exemples, où une annotation dit ligne par ligne ce qu'elle doit trouver (`# ruleid: …`) et ce qu'elle doit laisser passer (`# ok: …`). `opengrep test --strict` les compare, à deux endroits :
 
-1. **GitHub Actions**, à chaque envoi sur le dépôt de Raton : Opengrep tourne sur une machine jetable de GitHub, avec un jeton en lecture seule et aucun secret. L'exécutable est vérifié par sa somme avant d'être lancé. Seuls les règles et leurs exemples lui sont donnés ;
+1. **GitHub Actions**, à chaque envoi sur le dépôt de Raton : Opengrep tourne sur une machine jetable de GitHub, avec un jeton en lecture seule et aucun secret. L'exécutable est vérifié par sa somme avant d'être lancé. Il ne reçoit que des fichiers de Raton : les règles, leurs exemples, et un cas du corpus relu de bout en bout ;
 2. **la construction de l'image**, qui s'arrête si une règle ne trouve plus ce qu'elle doit trouver. Une nouvelle version d'Opengrep ne peut donc pas en casser une sans bruit.
 
 ### Analyse
@@ -857,7 +858,7 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 | `preuves` | `code` : fichier, lignes et extrait de l'appel dangereux. Pour une donnée suivie, la description dit d'où elle vient |
 
 - **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports.
-- **Aucun secret ne sort.** La sortie d'Opengrep cite les lignes du code et la valeur des variables de la règle. Pour une CWE de secret, toutes les chaînes de l'extrait sont masquées ; ailleurs, les longues valeurs. La sortie conservée, `brut/opengrep.json`, subit le même traitement.
+- **Aucun secret ne sort.** La sortie d'Opengrep cite les lignes du code et la valeur des variables de la règle. Pour une CWE de secret, toutes les chaînes de l'extrait sont masquées ; ailleurs, les longues valeurs, celles données à un nom de secret (`password=…`) et les secrets que Betterleaks vient de trouver. La sortie conservée, `brut/opengrep.json`, subit le même traitement.
 - **Un dossier `tests/` compte comme le reste** : rien n'empêche l'application de l'importer. La mesure dira si cela fait trop de fausses alertes.
 
 **Demandes d'ignorer.** Les marqueurs et les `.semgrepignore`, partout dans l'arbre, sont signalés comme pour les autres outils : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:opengrep`.
@@ -865,10 +866,23 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 ### Périmètre déclaré non vérifié
 
 - les fichiers de code qu'Opengrep n'a pas lus, lus en partie ou abandonnés, nommés avec le motif : Raton compare sa propre liste à celle de la sortie ;
-- les autres langages trouvés dans le dépôt (`.vue`, `.go`, `.sh`, `.ipynb`…), par extension et en nombre ;
+- le code Java, Go, Ruby, C#, PHP ou Kotlin, vérifié en partie : règles publiées seulement, sans règle maison, et jamais essayées sur un cas du corpus ;
+- les autres langages trouvés dans le dépôt (`.vue`, `.sh`, `.ipynb`…), par extension et en nombre ;
 - le contenu des dépendances commitées ;
 - les failles de logique, comme un salarié qui lit la note d'un autre : aucune règle ne les décrit, elles reviennent à la revue par agents ;
 - ce que les règles ne décrivent pas : une absence de constat n'est pas une preuve.
+
+### Ajouter un langage
+
+Le contrôle des secrets ne dépend pas du langage, et Trivy lit déjà les lockfiles des langages courants. Pour le reste :
+
+1. l'ajouter à la liste des langages gardés parmi les règles publiées, s'il n'y est pas ;
+2. écrire les règles maison de son framework (Spring, Rails…), avec leurs exemples : d'où vient la donnée, où elle ne doit pas arriver ;
+3. ajouter sa base à celles d'OSV pour les paquets malveillants (`ECOSYSTEMES_OSV`) ;
+4. faire lire ses manifestes et ses lockfiles par les règles de Raton sur la chaîne d'approvisionnement ;
+5. ajouter un cas au corpus.
+
+Tant que ce n'est pas fait, le rapport déclare ce langage vérifié en partie, ou non vérifié.
 
 ### Cas du corpus
 
@@ -881,7 +895,7 @@ Nouveau cas, `annuaire-fournisseurs`, une application FastAPI :
 
 `reservation-salles` attend déjà de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
 
-Comme les autres outils, Opengrep tournera sur une vraie application pour la première fois dans votre GitLab.
+Dans GitHub Actions, Opengrep relit ce cas de bout en bout, et le résultat est comparé au corrigé. Il tournera sur une vraie application pour la première fois dans votre GitLab.
 
 ## Les contrôles suivants
 
@@ -1033,12 +1047,13 @@ Tranchées le 2026-12-25 :
 - (29) **L'analyse de l'image de base est mise de côté**, sans choix entre une liste d'images admises et l'analyse de toute image de l'auteur (voir [Image de base](#image-de-base-mise-de-côté)). Le contrôle suivant est l'analyse statique du code (SAST).
 - (30) **Opengrep tourne avec des règles publiées et des règles maison.** Les premières couvrent les erreurs générales ; les secondes, FastAPI, Next.js et les secrets en valeur par défaut, que les premières ignorent.
 
-Proposées le 2026-12-25 :
+Tranchées le 2026-12-26 :
 
-- (31) **Seules les règles publiées de confiance moyenne ou élevée sont gardées**, 230 sur 441. Elles sont prises par JFrog à la construction de l'image, à un commit épinglé, et ne sont pas recopiées dans Raton, dont le dépôt est public.
+- (31) **Seules les règles publiées de confiance moyenne ou élevée sont gardées**, 230 sur 441 pour Python, JavaScript et TypeScript. Elles sont prises par JFrog à la construction de l'image, à un commit épinglé, et ne sont pas recopiées dans Raton, dont le dépôt est public.
 - (32) **Les règles maison sont testées dans GitHub Actions et à la construction de l'image**, jamais dans l'environnement de développement.
 - (33) **Un constat par règle, à la sévérité que la règle donne**, jamais critique.
 - (34) **Rien du dépôt n'est sauté** : ni les dossiers qu'Opengrep écarte par défaut, ni ce que l'auteur demande d'ignorer.
+- (35) **Les règles publiées des autres langages courants sont gardées dès maintenant** (Java, Go, Ruby, C#, PHP, Kotlin). Le rapport les dit vérifiés en partie, faute de règles maison.
 
 ## Reporté
 
