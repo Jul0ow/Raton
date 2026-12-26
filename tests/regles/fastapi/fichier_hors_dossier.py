@@ -65,6 +65,15 @@ def f(nom: str):
     return FileResponse(chemin)
 
 
+@app.get("/g")
+def g(nom: str):
+    chemin = DOSSIER / nom
+    if not chemin.is_relative_to(DOSSIER):  # sans resolve(), ../ passe
+        raise HTTPException(status_code=404)
+    # ruleid: raton-fastapi-fichier-hors-dossier
+    return FileResponse(chemin)
+
+
 @app.post("/e")
 async def e(contenu: str):
     # ok: raton-fastapi-fichier-hors-dossier

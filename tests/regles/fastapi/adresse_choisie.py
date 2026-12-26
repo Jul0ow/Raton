@@ -12,6 +12,7 @@ from .reglages import reglages
 
 app = FastAPI()
 SIRH = "https://sirh.example.com"
+CLIENT = httpx.AsyncClient(timeout=5)
 
 
 @app.get("/a")
@@ -37,6 +38,12 @@ async def b(url: str):
         # ruleid: raton-fastapi-adresse-choisie
         await session.get(url)
     return reponse.text
+
+
+@app.get("/h")
+async def h(url: str):
+    # ruleid: raton-fastapi-adresse-choisie
+    return (await CLIENT.get(url)).text
 
 
 def telecharger(adresse):

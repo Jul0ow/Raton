@@ -112,7 +112,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -242,7 +242,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -340,7 +340,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -459,7 +459,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -600,7 +600,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -748,7 +748,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -771,6 +771,8 @@ rules:
       - pattern: pathlib.Path(...).suffix
       - patterns:
           - pattern-inside: |
+              $VALEUR = $CHEMIN_DEMANDE.resolve(...)
+              ...
               if not $VALEUR.is_relative_to(...):
                   ...
               ...
@@ -880,7 +882,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
@@ -987,7 +989,7 @@ rules:
           - pattern: $TABLE.get(...)
           - metavariable-regex:
               metavariable: $TABLE
-              regex: ^(\w+\.)*[A-Z][A-Z0-9_]*$
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
       - patterns:
           - pattern-inside: |
               if $VALEUR not in $LISTE:
