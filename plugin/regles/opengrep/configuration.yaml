@@ -80,7 +80,7 @@ rules:
                   - pattern: $LIRE("$VARIABLE") or "$VALEUR"
               - metavariable-regex:
                   metavariable: $LIRE
-                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
               - metavariable-regex:
                   metavariable: $VARIABLE
                   regex: ^[A-Z][A-Z0-9_]*$
@@ -94,7 +94,7 @@ rules:
                   - pattern: $LIRE("$VARIABLE") or "$VALEUR"
               - metavariable-regex:
                   metavariable: $LIRE
-                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
               - metavariable-regex:
                   metavariable: $VARIABLE
                   regex: ^[A-Z][A-Z0-9_]*$
@@ -147,7 +147,7 @@ rules:
                   - pattern: $LIRE("$VARIABLE") || "$VALEUR"
               - metavariable-regex:
                   metavariable: $LIRE
-                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
               - metavariable-regex:
                   metavariable: $VARIABLE
                   regex: ^[A-Z][A-Z0-9_]*$
@@ -161,7 +161,7 @@ rules:
                   - pattern: $LIRE("$VARIABLE") || "$VALEUR"
               - metavariable-regex:
                   metavariable: $LIRE
-                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
               - metavariable-regex:
                   metavariable: $VARIABLE
                   regex: ^[A-Z][A-Z0-9_]*$

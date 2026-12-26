@@ -88,6 +88,8 @@ class ReglagesMaison:
         # ruleid: raton-configuration-secret-par-defaut
         self.session = flask_app.config.get("SESSION_SECRET", "dev")
         # ruleid: raton-configuration-secret-par-defaut
+        self.signature = flask_app.settings.get("SIGNING_SECRET", "dev")
+        # ruleid: raton-configuration-secret-par-defaut
         self.autre = self.get_env("SERVICE_API_KEY") or "abc123"
         # ok: raton-configuration-secret-par-defaut
         self.vide = _env("SECRET_KEY", "")
