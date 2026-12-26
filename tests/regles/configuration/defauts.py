@@ -66,3 +66,39 @@ F = os.getenv("DATABASE_URL", "postgresql://db/app")
 G = os.getenv("DATABASE_URL", "postgresql://app@db:5432/app")
 # ok: raton-configuration-secret-par-defaut
 H = os.getenv("TOKEN_TTL", "3600")
+
+
+def _env(nom: str, defaut: str | None = None) -> str:
+    valeur = os.environ.get(nom, defaut)
+    if not valeur:
+        raise RuntimeError(nom)
+    return valeur
+
+
+class ReglagesMaison:
+    def __init__(self, config, env, flask_app, formulaire) -> None:
+        # ruleid: raton-configuration-secret-par-defaut
+        self.url = _env("DATABASE_URL", "postgresql://app:azerty@db/app")
+        # ruleid: raton-configuration-secret-par-defaut
+        self.cle = _env("SECRET_KEY", defaut_ignore=1, default="azerty")
+        # ruleid: raton-configuration-secret-par-defaut
+        self.jeton = config("API_TOKEN", default="azerty")
+        # ruleid: raton-configuration-secret-par-defaut
+        self.mdp = env.str("DB_PASSWORD", "azerty")
+        # ruleid: raton-configuration-secret-par-defaut
+        self.session = flask_app.config.get("SESSION_SECRET", "dev")
+        # ruleid: raton-configuration-secret-par-defaut
+        self.autre = self.get_env("SERVICE_API_KEY") or "abc123"
+        # ok: raton-configuration-secret-par-defaut
+        self.vide = _env("SECRET_KEY", "")
+        # ok: raton-configuration-secret-par-defaut
+        self.niveau = _env("LOG_LEVEL", "info")
+        # ok: raton-configuration-secret-par-defaut
+        self.base = config("DATABASE_URL", default="postgresql://db/app")
+        # ok: raton-configuration-secret-par-defaut
+        self.champ = formulaire.get("PASSWORD", "invalide")
+
+
+def test_reglages(monkeypatch):
+    # ok: raton-configuration-secret-par-defaut
+    monkeypatch.setenv("API_TOKEN", "jeton-de-test")

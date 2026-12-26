@@ -71,6 +71,36 @@ rules:
               - metavariable-regex:
                   metavariable: $VALEUR
                   regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+          # Une fonction de l'application, ou d'une bibliothèque, qui lit une variable d'environnement :
+          # _env("NOM", "valeur"), config("NOM", default="valeur"). Reconnue à son nom.
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE", ..., default="$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE", ..., default="$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
       - metavariable-regex:
           metavariable: $VALEUR
           regex: ^.+
@@ -105,6 +135,36 @@ rules:
                   - pattern: process.env.$NOM || "$VALEUR"
                   - pattern: process.env["$NOM"] ?? "$VALEUR"
                   - pattern: process.env["$NOM"] || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+          # Une fonction de l'application, ou d'une bibliothèque, qui lit une variable d'environnement :
+          # _env("NOM", "valeur"), config("NOM", default="valeur"). Reconnue à son nom.
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") ?? "$VALEUR"
+                  - pattern: $LIRE("$VARIABLE") || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") ?? "$VALEUR"
+                  - pattern: $LIRE("$VARIABLE") || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|setting|variable)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
               - metavariable-regex:
                   metavariable: $VALEUR
                   regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
