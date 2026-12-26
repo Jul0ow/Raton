@@ -1,4 +1,5 @@
-# Teste les règles maison d'Opengrep avec le vrai Opengrep, sur une machine jetable de GitHub.
+# Teste les règles maison d'Opengrep avec le vrai Opengrep, puis lui fait relire le corpus, sur
+# une machine jetable de GitHub.
 #
 # Aucun outil téléchargé ne s'exécute dans l'environnement de développement de Raton
 # (docs/controles.md, « Où les règles maison sont testées »). Ce fichier n'a accès à aucun
@@ -10,11 +11,16 @@ on:
   push:
     paths:
       - .github/workflows/regles-opengrep.yml
+      - ci/essayer_corpus.py
       - ci/outils.toml
       - ci/regles_publiees.py
+      - ci/requirements-image.txt
       - ci/telecharger.py
       - ci/tester_regles.py
+      - corpus/**
       - plugin/regles/opengrep/**
+      - plugin/schemas/**
+      - plugin/scripts/**
       - tests/regles/**
   workflow_dispatch:
 
@@ -50,3 +56,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/python3" -I ci/regles_publiees.py "$RUNNER_TEMP/regles.tar.gz" "$RUNNER_TEMP/publiees.yaml" --nombre "$nombre"
       - name: Charger les règles publiées
         run: python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep" --publiees "$RUNNER_TEMP/publiees.yaml" --github
+      - name: Relire le corpus
+        run: >-
+          PATH="$RUNNER_TEMP:$PATH" "$RUNNER_TEMP/venv/bin/python3" -I ci/essayer_corpus.py
+          --publiees "$RUNNER_TEMP/publiees.yaml" --github corpus/*/

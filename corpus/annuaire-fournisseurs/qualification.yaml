@@ -1,0 +1,65 @@
+format: raton/qualification/v0
+
+application:
+  code: annuaire-fournisseurs
+  nom: Annuaire des fournisseurs
+  objet: >
+    Les salariés cherchent un fournisseur et consultent sa fiche ; les
+    acheteurs tiennent les fiches et consultent les conditions négociées.
+  porteur: { nom: Karim Benali, entite: Direction des achats }
+  depot: https://git.example.com/achats/annuaire-fournisseurs
+
+exposition: interne
+
+utilisateurs:
+  populations: [interne]
+  effectif: 1200
+
+interconnexions:
+  - id: I01
+    systeme: Médiathèque de la Communication
+    usage: télécharger les logos des fournisseurs
+    zone: interne
+    nature: api
+    acces: lecture
+    sensible: non
+
+donnees_personnelles:
+  niveau: oui
+  personnes: [contacts des fournisseurs]
+  volume: 900
+
+dicp:
+  disponibilite:
+    niveau: 1
+    motif: sans l'application, les acheteurs renseignent leurs collègues pendant quelques jours
+  integrite:
+    niveau: 2
+    motif: une fiche fausse se corrige, au prix d'une commande mal adressée
+  confidentialite:
+    niveau: 2
+    motif: les conditions négociées sont réservées aux acheteurs
+  preuve:
+    niveau: 1
+    motif: aucun besoin de retrouver qui a modifié une fiche
+
+exigences:
+  palier: 2
+  controles:
+    - dat
+    - matrice_flux
+    - exploitation
+    - palier_kubernetes
+    - chaine_approvisionnement
+    - secrets
+    - identite_acces
+    - sast
+    - revue_informee
+    - juge
+    - revue_aveugle
+
+validation:
+  version: 1
+  renseigne_par: { nom: Karim Benali, entite: Direction des achats }
+  valide_par: { nom: Paul Lefèvre, entite: DevOps }
+  date: 2026-12-09

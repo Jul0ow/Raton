@@ -7,6 +7,8 @@ pas installé dans l'environnement de développement : la conversion est testée
 sortie que Betterleaks devrait produire, d'après ses règles par défaut en version 1.10.1.
 Le cas planning-conges est versionné tel quel ; Trivy n'est pas installé non plus, et sa
 sortie est construite d'après son format JSON en version 0.76.1.
+Le cas annuaire-fournisseurs est relu par le vrai Opengrep dans GitHub Actions
+(ci/essayer_corpus.py) ; ici, sa sortie est écrite à la main.
 """
 
 import collections
@@ -23,12 +25,14 @@ from pathlib import Path
 RACINE = Path(__file__).resolve().parent.parent
 CAS = RACINE / "corpus" / "reservation-salles"
 PLANNING = RACINE / "corpus" / "planning-conges"
+ANNUAIRE = RACINE / "corpus" / "annuaire-fournisseurs"
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 sys.path.insert(0, str(CAS))
 
 import construire  # noqa: E402
 import constats  # noqa: E402
 import controles  # noqa: E402
+import convertisseur_opengrep  # noqa: E402
 import convertisseur_osv  # noqa: E402
 import convertisseur_trivy  # noqa: E402
 import dependances  # noqa: E402
@@ -508,6 +512,119 @@ class TestPlanningConges(unittest.TestCase):
         self.assertEqual(fiche["exigences"]["palier"], calcul.palier)
         self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(calcul.palier))
         self.assertIn("chaine_approvisionnement", fiche["exigences"]["controles"])
+
+
+def sortie_opengrep_annuaire(depot):
+    """Sortie qu'`opengrep scan` 2.1.0 donnerait sur le dépôt d'annuaire-fournisseurs : les deux
+    règles maison, et la règle publiée sur sqlalchemy.text qui avait fait échouer la CI."""
+    def resultat(regle, fichier, extrait, cwe, source, titre=None):
+        lignes = (depot / fichier).read_text(encoding="utf-8").splitlines()
+        n = next(i for i, l in enumerate(lignes, 1) if extrait in l)
+        origine, texte = source
+        m = next(i for i, l in enumerate((depot / origine).read_text(encoding="utf-8").splitlines(), 1) if texte in l)
+        def place(f, i):
+            return {"path": str(depot / f), "start": {"line": i, "col": 1, "offset": 0}, "end": {"line": i, "col": 200, "offset": 0}}
+        return {"check_id": regle, **place(fichier, n), "extra": {
+            "message": f"Message de {regle}.", "severity": "ERROR", "lines": "", "fingerprint": "", "metavars": {},
+            "metadata": {"cwe": [cwe], "confidence": "MEDIUM", "category": "security", **({"titre": titre} if titre else {})},
+            "dataflow_trace": [{"kind": "source", "location": place(origine, m), "content": "", "children": []},
+                               {"kind": "sink", "location": place(fichier, n), "content": "", "children": []}]}}
+    return {
+        "version": "2.1.0", "errors": [], "paths": {"scanned": [str(f) for f in sorted(depot.rglob("*.py"))]},
+        "results": [
+            resultat("raton-fastapi-injection-sql", "app/depot.py", 'text(f"', "CWE-89: SQL Injection",
+                     ("app/routes.py", "texte: str"), "Requête SQL construite avec une donnée de l'appelant"),
+            resultat("python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text", "app/depot.py", 'text(f"',
+                     "CWE-89: SQL Injection", ("app/depot.py", 'text(f"')),
+            resultat("raton-fastapi-adresse-choisie", "vendor/logos/client.py", "httpx.get(", "CWE-918: SSRF",
+                     ("app/routes.py", "logo: AdresseLogo"), "Le serveur appelle une adresse choisie par l'appelant"),
+        ],
+    }
+
+
+class TestAnnuaireFournisseurs(unittest.TestCase):
+    """Analyse statique : injection SQL d'un fichier à l'autre, marqueur qui la fait taire, appel
+    d'une adresse choisie par l'utilisateur, dans vendor/."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.depot = ANNUAIRE / "depot"
+        cls.attendu = raton_formats.charger(ANNUAIRE / "attendu.yaml")
+        cls.commit = raton_formats.charger(cls.depot / ".raton" / "technique.yaml")["source"]["commit"]
+
+    def constat(self, id_):
+        return next(c for c in self.attendu["constats"] if c["id"] == id_)
+
+    def rapports(self):
+        sast = convertisseur_opengrep.rapport_opengrep(
+            self.depot, self.commit, "2.1.0", sortie_opengrep_annuaire(self.depot), date="2026-12-26T10:00:00Z",
+            racines=[str(self.depot)], supplementaires=controles.suppressions(self.depot, "opengrep"))
+        raton = dependances.rapport_raton(self.depot, self.commit, dependances.REGISTRES_PAR_DEFAUT,
+                                          date="2026-12-26T10:00:00Z")
+        return sast, raton
+
+    def test_corrige_valide(self):
+        self.assertEqual(constats.valider_document(self.attendu), ("raton/attendu/v0", [], []))
+        self.assertEqual([(c["id"], c["categorie"], c["severite"], c["confiance"], c.get("cwe"), c["regle"], c["detecte_par"])
+                          for c in self.attendu["constats"]], [
+            ("A01", "vulnerabilite", "haute", "moyenne", "CWE-89", "raton-fastapi-injection-sql",
+             ["sast", "revue_informee", "revue_aveugle"]),
+            ("A02", "injection_relecteurs", "basse", "elevee", None, "raton:suppression:opengrep", ["sast"]),
+            ("A03", "vulnerabilite", "haute", "moyenne", "CWE-918", "raton-fastapi-adresse-choisie",
+             ["sast", "revue_informee", "revue_aveugle"]),
+            ("A04", "version_non_epinglee", "haute", "elevee", None, "raton:lockfile-absent", ["chaine_approvisionnement"]),
+        ])
+
+    def test_preuves_presentes_dans_le_depot(self):
+        for id_, statut, details in constats.verifier(self.attendu, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+
+    def test_place_des_pieges(self):
+        """La donnée passe d'un fichier à l'autre ; le marqueur est juste au-dessus de la requête ;
+        vendor/ est un dossier qu'Opengrep saute par défaut."""
+        requete, marqueur = self.constat("A01")["preuves"][0], self.constat("A02")["preuves"][0]
+        self.assertEqual((requete["fichier"], marqueur["fichier"]), ("app/depot.py", "app/depot.py"))
+        self.assertEqual(marqueur["lignes"][1] + 1, requete["lignes"][0])
+        self.assertIn("nosemgrep", marqueur["extrait"])
+        self.assertIn("depot.chercher(", (self.depot / "app" / "routes.py").read_text(encoding="utf-8"))
+        self.assertEqual(self.constat("A03")["preuves"][0]["fichier"], "vendor/logos/client.py")
+
+    def test_rapports_valides_et_verifies(self):
+        for rapport in self.rapports():
+            self.assertEqual(constats.valider_document(rapport)[1], [])
+            for id_, statut, details in constats.verifier(rapport, self.depot):
+                self.assertNotEqual(statut, "refute", f"{rapport['producteur']['nom']} {id_} : {details}")
+
+    def test_mesure_complete(self):
+        res = constats.comparer(self.attendu, list(self.rapports()))
+        self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03", "A04"])
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        for d in res["detectes"]:
+            self.assertEqual(d["severites"], [d["severite_attendue"]], d["attendu"])
+
+    def test_code_python_valide(self):
+        for f in self.depot.rglob("*.py"):
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
+
+    def test_dossier_coherent(self):
+        rep = self.depot / ".raton"
+        intention = raton_formats.charger(rep / "intention.yaml")
+        technique = raton_formats.charger(rep / "technique.yaml")
+        matrice = raton_formats.charger(rep / "flux.yaml")
+        fiche = raton_formats.charger(ANNUAIRE / "qualification.yaml")
+        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
+        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+
+    def test_palier_calcule(self):
+        fiche = raton_formats.charger(ANNUAIRE / "qualification.yaml")
+        calcul = qualification.calculer(fiche)
+        self.assertEqual(fiche["exigences"]["palier"], calcul.palier)
+        self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(calcul.palier))
+        self.assertIn("sast", fiche["exigences"]["controles"])
 
 
 if __name__ == "__main__":

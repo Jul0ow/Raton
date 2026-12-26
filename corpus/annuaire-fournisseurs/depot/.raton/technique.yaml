@@ -1,0 +1,40 @@
+format: raton/technique/v0
+
+source:
+  depot: https://git.example.com/achats/annuaire-fournisseurs
+  commit: 77d641427b1f075b80df592a3ca5e49f162462de
+  langages: [python]
+  frameworks: [fastapi, sqlalchemy]
+
+composants:
+  - id: C01
+    nom: api
+    libelle: API de l'annuaire
+    role: api
+    technologie: python / fastapi
+    expose: interne
+    fonctions: [F01, F02, F03]
+    ressources: { instances: 2, cpu: 100m, cpu_max: 500m, memoire: 128Mi, memoire_max: 256Mi }
+
+stockages:
+  - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02, D03], capacite: { initiale: 1Gi, par_an: 100Mi } }
+
+services_tiers:
+  - { id: T01, libelle: Médiathèque de la Communication, usage: téléchargement des logos, echanges: [E01] }
+
+authentification:
+  mecanisme: sso_entreprise
+  protocole: oidc
+  roles:
+    - { role: "tout utilisateur connecté (aucun rôle exigé)", profils: [P01] }
+    - { role: acheteur, profils: [P02] }
+
+cycle_de_vie:
+  - { donnee: D01, fin: aucune, precision: rien dans le code ne supprime une fiche }
+  - { donnee: D02, fin: aucune, precision: rien dans le code ne supprime les conditions négociées }
+  - { donnee: D03, fin: aucune, precision: un nouveau logo remplace l'ancien ; rien ne les supprime }
+
+configuration:
+  variables: [OIDC_ISSUER, OIDC_AUDIENCE]
+  secrets:
+    - { nom: DATABASE_URL, provenance: gestionnaire_secrets }

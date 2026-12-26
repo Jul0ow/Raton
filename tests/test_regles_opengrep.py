@@ -293,6 +293,16 @@ class TestGitHubActions(unittest.TestCase):
         self.assertIn("--publiees", commandes)
         self.assertIn("--require-hashes --only-binary=:all: --no-deps", commandes)
 
+    def test_corpus_relu_par_opengrep(self):
+        """Chaque cas du corpus, et tout fichier dont dépend l'analyse relance l'essai."""
+        commandes = "\n".join(e.get("run", "") for e in self.etapes)
+        self.assertIn("ci/essayer_corpus.py", commandes)
+        for cas in sorted(p.parent for p in (RACINE / "corpus").glob("*/attendu.yaml")):
+            self.assertTrue(f"corpus/{cas.name}" in commandes or "corpus/*/" in commandes, cas.name)
+        chemins = self.workflow[True]["push"]["paths"]
+        for motif in ("ci/essayer_corpus.py", "ci/requirements-image.txt", "corpus/**", "plugin/scripts/**", "plugin/schemas/**"):
+            self.assertIn(motif, chemins)
+
     def test_telecharge_la_version_du_manifeste(self):
         commandes = "\n".join(e.get("run", "") for e in self.etapes)
         self.assertIn("ci/telecharger.py opengrep amd64", commandes)
