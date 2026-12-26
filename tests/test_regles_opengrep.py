@@ -67,14 +67,14 @@ class TestTesterRegles(unittest.TestCase):
         (self.exemples / "x").mkdir(parents=True)
         (self.exemples / "x" / "ex.py").write_text("1\n")
 
-    def lancer(self, sortie, *options, code=0, erreur=""):
+    def lancer(self, sortie, *options, code=0, erreur="", commande=None):
         exe, journal = self.rep / "opengrep", self.rep / "journal.json"
         texte = sortie if isinstance(sortie, str) else json.dumps(sortie)
         exe.write_text(FAUX_OPENGREP.format(journal=str(journal), sortie=texte, erreur=erreur, code=code))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         lu = io.StringIO()
         with contextlib.redirect_stdout(lu):
-            rendu = tester_regles.main(["--opengrep", str(exe), "--regles", "regles", "--exemples", str(self.exemples), *options])
+            rendu = tester_regles.main(["--opengrep", str(exe), *(commande or ["--regles", "regles", "--exemples", str(self.exemples)]), *options])
         return rendu, lu.getvalue(), json.loads(journal.read_text())
 
     def test_commande(self):
@@ -138,6 +138,27 @@ class TestTesterRegles(unittest.TestCase):
         rendu, ecrit, _ = self.lancer("Killed", code=137, erreur="mémoire épuisée")
         self.assertEqual(rendu, 1)
         self.assertIn("code 137", ecrit)
+
+    def test_regles_publiees_chargees(self):
+        """Le vrai Opengrep doit lire toutes les règles publiées et rendre leurs identifiants tels quels."""
+        publiees = self.rep / "publiees.yaml"
+        publiees.write_text("rules:\n- id: python.a.appel\n- id: python.b.autre\n")
+        temoin = {"check_id": tester_regles.TEMOIN, "path": "temoin.py", "start": {"line": 3}}
+        bonne = {"results": [temoin], "errors": [], "paths": {"scanned": ["temoin.py"]}}
+        rendu, ecrit, journal = self.lancer(bonne, commande=["--publiees", str(publiees)])
+        self.assertEqual(rendu, 0, ecrit)
+        self.assertIn("2 règle(s) publiée(s) chargée(s)", ecrit)
+        self.assertEqual(journal["args"][0], "scan")
+        self.assertIn("--no-rewrite-rule-ids", journal["args"])
+        self.assertEqual(journal["lus"], ["temoin.py"])
+        motif = {"type": "Rule parse error", "level": "error", "rule_id": "python.b.autre", "message": "motif invalide"}
+        for sortie, attendu in (({**bonne, "errors": [motif]}, "python.b.autre : Rule parse error, motif invalide"),
+                                ({**bonne, "results": []}, "témoin"), ({**bonne, "results": [{**temoin, "check_id": "prefixe.x"}]}, "témoin")):
+            with self.subTest(attendu=attendu):
+                rendu, ecrit, _ = self.lancer(sortie, "--github", commande=["--publiees", str(publiees)])
+                self.assertEqual(rendu, 1)
+                self.assertIn(attendu, ecrit)
+                self.assertIn("::error title=", ecrit)
 
     def test_annotations_github(self):
         """GitHub garde dix annotations par étape : la première résume tout."""
@@ -231,7 +252,7 @@ class TestReglesMaison(unittest.TestCase):
                 self.assertEqual((r.get("options") or {}).get("interfile", False), r.get("mode") == "taint")
 
     def test_dossiers_d_exemples_sans_regle(self):
-        self.assertEqual({d.name for d in EXEMPLES.iterdir()}, {c.stem for c in REGLES.glob("*.yaml")})
+        self.assertEqual({d.name for d in EXEMPLES.iterdir() if d.is_dir()}, {c.stem for c in REGLES.glob("*.yaml")})
 
 
 class TestGitHubActions(unittest.TestCase):
@@ -264,6 +285,13 @@ class TestGitHubActions(unittest.TestCase):
         for motif in self.workflow[True]["push"]["paths"]:
             with self.subTest(motif=motif):
                 self.assertTrue((RACINE / motif.removesuffix("/**")).exists())
+
+    def test_regles_publiees_chargees_par_opengrep(self):
+        commandes = "\n".join(e.get("run", "") for e in self.etapes)
+        self.assertIn("telecharger.py regles", commandes)
+        self.assertIn("regles_publiees.py", commandes)
+        self.assertIn("--publiees", commandes)
+        self.assertIn("--require-hashes --only-binary=:all: --no-deps", commandes)
 
     def test_telecharge_la_version_du_manifeste(self):
         commandes = "\n".join(e.get("run", "") for e in self.etapes)

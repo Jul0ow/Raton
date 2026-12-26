@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/regles-opengrep.yml
       - ci/outils.toml
+      - ci/regles_publiees.py
       - ci/telecharger.py
       - ci/tester_regles.py
       - plugin/regles/opengrep/**
@@ -39,3 +40,12 @@ jobs:
         run: >-
           python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep"
           --regles plugin/regles/opengrep --exemples tests/regles --github
+      - name: Trier les règles publiées
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
+          python3 -I ci/telecharger.py regles "$RUNNER_TEMP/regles.tar.gz" --miroir https://github.com
+          nombre="$(python3 -I -c 'import tomllib; print(tomllib.load(open("ci/outils.toml", "rb"))["regles"]["opengrep"]["nombre"])')"
+          "$RUNNER_TEMP/venv/bin/python3" -I ci/regles_publiees.py "$RUNNER_TEMP/regles.tar.gz" "$RUNNER_TEMP/publiees.yaml" --nombre "$nombre"
+      - name: Charger les règles publiées
+        run: python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep" --publiees "$RUNNER_TEMP/publiees.yaml" --github

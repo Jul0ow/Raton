@@ -1622,6 +1622,22 @@ class TestImageEtPipeline(unittest.TestCase):
                                  r"\s+--regles /opt/raton/regles/opengrep --exemples /tmp/raton/exemples")
         self.assertLess(finale.index("tester_regles.py --opengrep"), finale.index("\nUSER "))
 
+    def test_regles_publiees_au_manifeste(self):
+        regles = self.manifeste["regles"]["opengrep"]
+        self.assertRegex(regles["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(regles["nombre"], 456)
+        self.assertEqual(telecharger.adresse_regles(regles, "https://github.com"),
+                         f"https://github.com/opengrep/opengrep-rules/archive/{regles['commit']}.tar.gz")
+
+    def test_image_trie_les_regles_publiees(self):
+        """Prises par JFrog à la construction, jamais copiées dans le dépôt public (décision 31)."""
+        outils, finale = self.dockerfile.split("# --- Image finale")
+        self.assertRegex(outils, r"telecharger\.py regles /opt/raton/regles-publiees\.tar\.gz \\\n\s+--manifeste \S+ --miroir \"\$MIROIR_GITHUB\"")
+        self.assertRegex(outils, r"regles_publiees\.py \S+/regles-publiees\.tar\.gz /tmp/raton/opengrep-publiees\.yaml")
+        self.assertIn("COPY --from=regles /tmp/raton/opengrep-publiees.yaml /opt/raton/regles/", finale)
+        self.assertIn("--publiees /opt/raton/regles/opengrep-publiees.yaml", finale)
+        self.assertEqual(list((RACINE / "plugin" / "regles").glob("*publiees*")), [])
+
     def test_utilisateur_au_dessus_de_10000(self):
         uid = int(re.search(r"ARG UID_RATON=(\d+)", self.dockerfile).group(1))
         self.assertGreater(uid, 10000)
@@ -1968,6 +1984,43 @@ class TestTelecharger(unittest.TestCase):
                 code, _, _ = self.lancer(self.manifeste(), "outil", "amd64", str(self.rep / "dest"))
                 self.assertEqual(code, 1)
                 self.assertFalse((self.rep / "dest").exists())
+
+    def manifeste_regles(self, **champs):
+        chemin = self.manifeste()
+        table = {"depot": "editeur/regles", "commit": "a" * 40, "url": "{miroir}/{depot}/archive/{commit}.tar.gz", "nombre": 3, **champs}
+        chemin.write_text(chemin.read_text() + "\n[regles.opengrep]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in table.items() if v is not None))
+        return chemin
+
+    def test_regles_telechargees(self):
+        dossier = self.rep / "editeur" / "regles" / "archive"
+        dossier.mkdir(parents=True)
+        (dossier / f"{'a' * 40}.tar.gz").write_bytes(b"\x1f\x8bcontenu")
+        dest = self.rep / "regles.tar.gz"
+        code, sortie, erreur = self.lancer(self.manifeste_regles(), "regles", str(dest))
+        self.assertEqual(code, 0, erreur)
+        self.assertEqual(dest.read_bytes(), b"\x1f\x8bcontenu")
+        self.assertEqual(dest.stat().st_mode & 0o111, 0)  # une donnée, pas un exécutable
+        self.assertIn("sha256 " + hashlib.sha256(b"\x1f\x8bcontenu").hexdigest(), sortie)
+
+    def test_archive_recue_n_est_pas_gzip(self):
+        dossier = self.rep / "editeur" / "regles" / "archive"
+        dossier.mkdir(parents=True)
+        (dossier / f"{'a' * 40}.tar.gz").write_bytes(b"<html>Sign in</html>")
+        code, _, erreur = self.lancer(self.manifeste_regles(), "regles", str(self.rep / "dest"))
+        self.assertEqual(code, 1)
+        self.assertIn("n'est pas une archive gzip", erreur)
+        self.assertFalse((self.rep / "dest").exists())
+
+    def test_regles_mal_decrites(self):
+        for champs, attendu in (({"depot": "x"}, "dépôt GitHub"), ({"commit": "main"}, "commit"), ({"nombre": "456"}, "nombre"),
+                                ({"nombre": None}, "nombre"), ({"url": "https://ailleurs.example/{commit}"}, "l'URL"),
+                                ({"url": "{miroir}/{depot}/archive/main.tar.gz"}, "l'URL")):
+            with self.subTest(champs=champs):
+                code, _, erreur = self.lancer(self.manifeste_regles(**champs), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn("regles.opengrep", erreur)
+                self.assertIn(attendu, erreur)
+        self.assertEqual(self.lancer(self.manifeste(), "regles", str(self.rep / "dest"))[0], 1)  # table absente
 
     def test_depot_obligatoire(self):
         code, _, erreur = self.lancer(self.manifeste(depot=""), "verifier")
