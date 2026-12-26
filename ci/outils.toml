@@ -40,3 +40,20 @@ role = "paquets malveillants connus (base OSV) ; ses failles sont écartées, Tr
 url = "{miroir}/{depot}/releases/download/{version}/osv-scanner_linux_{arch}"
 format = "binaire"
 arch = { amd64 = "amd64", arm64 = "arm64" }
+
+[outils.opengrep]
+depot = "opengrep/opengrep"
+version = "v2.1.0"
+role = "failles du code de l'application (SAST), avec des règles publiées et celles de Raton"
+url = "{miroir}/{depot}/releases/download/{version}/opengrep_linux_{arch}"
+format = "binaire"
+arch = { amd64 = "x86", arm64 = "aarch64" }
+
+# Règles publiées d'Opengrep, prises par JFrog à la construction de l'image et triées par
+# ci/regles_publiees.py (décision 31). Le dépôt ne publie pas de version : c'est un commit, que
+# Renovate ne suit pas. Pour en changer : docs/controles.md, « Mettre à jour les règles publiées ».
+[regles.opengrep]
+depot = "opengrep/opengrep-rules"
+commit = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+url = "{miroir}/{depot}/archive/{commit}.tar.gz"
+nombre = 456

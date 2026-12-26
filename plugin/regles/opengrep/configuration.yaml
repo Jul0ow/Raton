@@ -1,0 +1,240 @@
+# Règles maison d'Opengrep : secrets et configuration (docs/controles.md, « Analyse statique
+# du code (SAST) »). Exemples annotés : tests/regles/configuration/.
+#
+# Un nom de secret est un nom qui finit par password, token, api_key… La même expression sert
+# dans toutes les règles ; tests/test_regles_opengrep.py vérifie qu'elle reste la même.
+# Opengrep n'accepte pas les ancres YAML dans une règle : les motifs communs sont recopiés.
+rules:
+  - id: raton-configuration-secret-par-defaut
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une variable de configuration secrète a une valeur par défaut dans le code. Si la variable
+      manque en production, l'application démarre quand même, avec un secret que tous ceux qui
+      lisent le code connaissent. Corriger : lire la variable sans valeur par défaut, pour que
+      l'application refuse de démarrer sans elle, et changer ce secret s'il a servi.
+    metadata:
+      titre: Secret écrit dans le code comme valeur par défaut
+      category: security
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: os.environ.get("$NOM", "$VALEUR")
+                  - pattern: os.environ.get("$NOM", default="$VALEUR")
+                  - pattern: os.environ.get("$NOM") or "$VALEUR"
+                  - pattern: os.environ.setdefault("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", default="$VALEUR")
+                  - pattern: os.getenv("$NOM") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $NOM
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: os.environ.get("$NOM", "$VALEUR")
+                  - pattern: os.environ.get("$NOM", default="$VALEUR")
+                  - pattern: os.environ.get("$NOM") or "$VALEUR"
+                  - pattern: os.environ.setdefault("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", "$VALEUR")
+                  - pattern: os.getenv("$NOM", default="$VALEUR")
+                  - pattern: os.getenv("$NOM") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      class $CLASSE(..., BaseSettings, ...):
+                          ...
+                  - pattern-inside: |
+                      class $CLASSE(..., $MODULE.BaseSettings, ...):
+                          ...
+              - pattern-either:
+                  - pattern: '$NOM: $TYPE = "$VALEUR"'
+                  - pattern: '$NOM: $TYPE = SecretStr("$VALEUR")'
+                  - pattern: '$NOM: $TYPE = Field("$VALEUR", ...)'
+                  - pattern: '$NOM: $TYPE = Field(..., default="$VALEUR", ...)'
+              - metavariable-regex:
+                  metavariable: $NOM
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      class $CLASSE(..., BaseSettings, ...):
+                          ...
+                  - pattern-inside: |
+                      class $CLASSE(..., $MODULE.BaseSettings, ...):
+                          ...
+              - pattern-either:
+                  - pattern: '$NOM: $TYPE = "$VALEUR"'
+                  - pattern: '$NOM: $TYPE = Field("$VALEUR", ...)'
+                  - pattern: '$NOM: $TYPE = Field(..., default="$VALEUR", ...)'
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+          # Une fonction de l'application, ou d'une bibliothèque, qui lit une variable d'environnement :
+          # _env("NOM", "valeur"), config("NOM", default="valeur"). Reconnue à son nom.
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE", ..., default="$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE", ..., default="$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") or "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+      - metavariable-regex:
+          metavariable: $VALEUR
+          regex: ^.+
+
+  - id: raton-configuration-secret-par-defaut-js
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une variable de configuration secrète a une valeur par défaut dans le code. Si la variable
+      manque en production, l'application démarre quand même, avec un secret que tous ceux qui
+      lisent le code connaissent. Corriger : lire la variable sans valeur par défaut, pour que
+      l'application refuse de démarrer sans elle, et changer ce secret s'il a servi.
+    metadata:
+      titre: Secret écrit dans le code comme valeur par défaut
+      category: security
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      confidence: HIGH
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: process.env.$NOM ?? "$VALEUR"
+                  - pattern: process.env.$NOM || "$VALEUR"
+                  - pattern: process.env["$NOM"] ?? "$VALEUR"
+                  - pattern: process.env["$NOM"] || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $NOM
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: process.env.$NOM ?? "$VALEUR"
+                  - pattern: process.env.$NOM || "$VALEUR"
+                  - pattern: process.env["$NOM"] ?? "$VALEUR"
+                  - pattern: process.env["$NOM"] || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+          # Une fonction de l'application, ou d'une bibliothèque, qui lit une variable d'environnement :
+          # _env("NOM", "valeur"), config("NOM", default="valeur"). Reconnue à son nom.
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") ?? "$VALEUR"
+                  - pattern: $LIRE("$VARIABLE") || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: (?i)^.*(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$
+          - patterns:
+              - pattern-either:
+                  - pattern: $LIRE("$VARIABLE", "$VALEUR", ...)
+                  - pattern: $LIRE("$VARIABLE") ?? "$VALEUR"
+                  - pattern: $LIRE("$VARIABLE") || "$VALEUR"
+              - metavariable-regex:
+                  metavariable: $LIRE
+                  regex: (?i)^(?!os\.)(\w+\.)*_*((get|read|load|lire|require|obtenir)_?)?(env|config|settings?|variables?)(_?(var|str|variable|value|or_default|ou_defaut))?(\.(get|str|url|secret))?$
+              - metavariable-regex:
+                  metavariable: $VARIABLE
+                  regex: ^[A-Z][A-Z0-9_]*$
+              - metavariable-regex:
+                  metavariable: $VALEUR
+                  regex: ^[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:[^/\s@]+@
+      - metavariable-regex:
+          metavariable: $VALEUR
+          regex: ^.+
+
+  - id: raton-configuration-secret-journalise
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Une variable au nom de secret est écrite dans les journaux. Ceux qui lisent les journaux ne
+      sont pas ceux qui ont droit au secret, et les journaux sont gardés longtemps. Corriger :
+      retirer la valeur du message, et changer le secret si le message est déjà parti en
+      production.
+    metadata:
+      titre: Secret écrit dans les journaux
+      category: security
+      cwe: ["CWE-532: Insertion of Sensitive Information into Log File"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $JOURNAL.$NIVEAU(..., $SECRET, ...)
+                  - pattern: $JOURNAL.$NIVEAU(..., f"...{$SECRET}...", ...)
+                  - pattern: $JOURNAL.$NIVEAU(..., $TEXTE + $SECRET, ...)
+                  - pattern: $JOURNAL.$NIVEAU(..., $TEXTE % $SECRET, ...)
+                  - pattern: $JOURNAL.$NIVEAU(..., $TEXTE.format(..., $SECRET, ...), ...)
+              - metavariable-regex:
+                  metavariable: $JOURNAL
+                  regex: (?i)^.*(log|logger|logging|journal)(\(.*\))?$
+              - metavariable-regex:
+                  metavariable: $NIVEAU
+                  regex: ^(debug|info|warning|warn|error|exception|critical|fatal|log)$
+          - pattern: print(..., $SECRET, ...)
+          - pattern: print(..., f"...{$SECRET}...", ...)
+      - metavariable-regex:
+          metavariable: $SECRET
+          regex: (?i)^(?!.*(next|page|continuation)_?token)([a-z_][\w.]*?)?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)(\.get_secret_value\(\))?$
+
+  - id: raton-configuration-secret-journalise-js
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Une variable au nom de secret est écrite dans les journaux. Ceux qui lisent les journaux ne
+      sont pas ceux qui ont droit au secret, et les journaux sont gardés longtemps. Corriger :
+      retirer la valeur du message, et changer le secret si le message est déjà parti en
+      production.
+    metadata:
+      titre: Secret écrit dans les journaux
+      category: security
+      cwe: ["CWE-532: Insertion of Sensitive Information into Log File"]
+      confidence: MEDIUM
+    patterns:
+      - pattern-either:
+          - pattern: $JOURNAL.$NIVEAU(..., $SECRET, ...)
+          - pattern: $JOURNAL.$NIVEAU(..., `...${$SECRET}...`, ...)
+          - pattern: $JOURNAL.$NIVEAU(..., `...${$OBJET. ... .$SECRET}...`, ...)
+          - pattern: $JOURNAL.$NIVEAU(..., $TEXTE + $SECRET, ...)
+      - metavariable-regex:
+          metavariable: $JOURNAL
+          regex: (?i)^.*(console|log|logger|journal)(\(.*\))?$
+      - metavariable-regex:
+          metavariable: $NIVEAU
+          regex: ^(trace|debug|info|warn|error|fatal|log)$
+      - metavariable-regex:
+          metavariable: $SECRET
+          regex: (?i)^(?!.*(next|page|continuation)_?token)([a-z_$][\w.$]*?)?(password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|secret_?key|access_?key|mot_?de_?passe|mdp|jeton)$

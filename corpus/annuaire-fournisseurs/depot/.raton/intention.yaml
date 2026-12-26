@@ -1,0 +1,65 @@
+format: raton/intention/v0
+
+application:
+  nom: Annuaire des fournisseurs
+  objet: >
+    Les salariés cherchent un fournisseur et consultent sa fiche ; les
+    acheteurs tiennent les fiches et consultent les conditions négociées.
+  porteur: { nom: Karim Benali, entite: Direction des achats }
+
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1200 }
+  - { id: P02, libelle: Acheteur, population: interne, effectif: 8 }
+
+donnees:
+  - id: D01
+    libelle: Fiches des fournisseurs (nom, activité, ville, nom du contact)
+    origine: saisies par P02
+    personnelles: oui
+    conservation: 3 ans après la fin de la relation avec le fournisseur
+  - id: D02
+    libelle: Conditions négociées (remise, délai de paiement, notes)
+    origine: reprises du tableur de la direction des achats
+    personnelles: non
+    conservation: 3 ans après la fin de la relation avec le fournisseur
+  - id: D03
+    libelle: Logos des fournisseurs
+    origine: médiathèque de la Communication
+    personnelles: non
+    conservation: tant que la fiche existe
+
+fonctions:
+  - id: F01
+    libelle: Chercher un fournisseur et consulter sa fiche
+    profils: [P01, P02]
+    donnees: { lit: [D01, D03] }
+  - id: F02
+    libelle: Consulter les conditions négociées avec un fournisseur
+    profils: [P02]
+    donnees: { lit: [D02] }
+  - id: F03
+    libelle: Créer la fiche d'un fournisseur et choisir son logo dans la médiathèque
+    profils: [P02]
+    donnees: { ecrit: [D01, D03] }
+    echanges: [E01]
+
+echanges:
+  - id: E01
+    partenaire: Médiathèque de la Communication
+    interconnexions: [I01]
+    sens: recoit
+    donnees: [D03]
+    motif: les logos validés par la Communication y sont rangés
+
+exclusions:
+  - { id: X01, libelle: Les conditions négociées ne sont visibles que des acheteurs }
+  - { id: X02, libelle: "L'application ne va chercher un logo que dans la médiathèque" }
+  - { id: X03, libelle: Aucune donnée ne sort de l'entreprise }
+  - { id: X04, libelle: Aucun accès depuis Internet }
+
+validation:
+  version: 1
+  redige_par: Karim Benali
+  valide_par: Karim Benali
+  date: 2026-12-08
+  redige_sans_le_code: true

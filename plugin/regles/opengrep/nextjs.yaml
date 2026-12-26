@@ -1,0 +1,1568 @@
+# Règles maison d'Opengrep : Next.js (docs/controles.md, « Analyse statique du code (SAST) »).
+# Exemples annotés : tests/regles/nextjs/.
+#
+# Chaque règle suit une donnée de l'appelant, reçue par une route, une page ou une action du
+# serveur, jusqu'à un appel dangereux, d'une fonction à l'autre et d'un fichier à l'autre.
+# Opengrep n'accepte pas les ancres YAML : la partie commune (les sources, les premiers
+# nettoyages) est recopiée, et tests/test_regles_opengrep.py vérifie qu'elle reste la même.
+rules:
+  - id: raton-nextjs-injection-sql
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route, à une page ou à une action Next.js est collée dans le texte
+      d'une requête SQL. L'appelant peut changer la requête : lire, modifier ou effacer d'autres
+      données. Corriger : garder un texte fixe et passer la donnée à part, par exemple avec
+      pool.query et une liste de valeurs, ou avec la forme sql`…` de Prisma ou de Drizzle, sans
+      Unsafe ni raw. Pour un nom de colonne, le choisir dans une liste fermée.
+    metadata:
+      titre: "Requête SQL construite avec une donnée de l'appelant"
+      category: security
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $BASE.$queryRawUnsafe($REQUETE_SQL, ...)
+              - pattern: $BASE.$executeRawUnsafe($REQUETE_SQL, ...)
+              - pattern: Prisma.raw($REQUETE_SQL)
+              - pattern: sql.raw($REQUETE_SQL)
+              - pattern: sql.unsafe($REQUETE_SQL, ...)
+          - focus-metavariable: $REQUETE_SQL
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern: $BASE.$APPEL($REQUETE_SQL, ...)
+                  - pattern-not: $BASE.$APPEL({...}, ...)
+                  - pattern-not: $BASE.$APPEL(sql.raw(...), ...)
+              - pattern: '$BASE.$APPEL({..., text: $REQUETE_SQL, ...}, ...)'
+              - pattern: '$BASE.$APPEL({..., sql: $REQUETE_SQL, ...}, ...)'
+          - metavariable-regex:
+              metavariable: $APPEL
+              regex: ^(query|execute|exec|prepare|raw|whereRaw|orWhereRaw|havingRaw|orderByRaw|groupByRaw|joinRaw|fromRaw|selectRaw)$
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^(.*[._])?(client|pool|db|base|bdd|conn|connection|connexion|pg|sql|knex|prisma|database|tx|trx|transaction|cursor|sqlite|mysql)\w*(\(\))?$
+          - focus-metavariable: $REQUETE_SQL
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+      # sql`…` sépare déjà le texte et les valeurs.
+      - exact: true
+        pattern-either:
+          - pattern: sql`...`
+          - pattern: Prisma.sql`...`
+
+  - id: raton-nextjs-commande-systeme
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route ou à une action Next.js entre dans une commande lancée par le
+      shell du serveur. L'appelant peut y ajouter ses propres commandes et prendre la main sur le
+      serveur. Corriger : utiliser execFile() ou spawn() sans l'option shell, avec chaque argument
+      à part, et refuser une valeur qui commence par un tiret.
+    metadata:
+      titre: "Commande du serveur construite avec une donnée de l'appelant"
+      category: security
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: exec($COMMANDE, ...)
+              - pattern: execSync($COMMANDE, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $MODULE.exec($COMMANDE, ...)
+                      - pattern: $MODULE.execSync($COMMANDE, ...)
+                  - metavariable-regex:
+                      metavariable: $MODULE
+                      regex: ^(child_process|childProcess|cp)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-either:
+                              - pattern-inside: |
+                                  const $LANCER = promisify($EXEC)
+                                  ...
+                              - pattern-inside: |
+                                  const $LANCER = $UTIL.promisify($EXEC)
+                                  ...
+                          - pattern: $LANCER($COMMANDE, ...)
+                      - pattern: promisify($EXEC)($COMMANDE, ...)
+                      - pattern: $UTIL.promisify($EXEC)($COMMANDE, ...)
+                  - metavariable-regex:
+                      metavariable: $EXEC
+                      regex: ^(\w+\.|require\([^()]*\)\.)?exec$
+              - patterns:
+                  - pattern-either:
+                      - pattern: '$APPEL($COMMANDE, ..., {..., shell: true, ...}, ...)'
+                      - pattern: $APPEL("$SHELL", ["-c", $COMMANDE, ...], ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^(\w+\.)?(spawn|spawnSync|execFile|execFileSync)$
+          - focus-metavariable: $COMMANDE
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+
+  - id: raton-nextjs-code-execute
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route, à une page ou à une action Next.js est exécutée comme du
+      code JavaScript. L'appelant fait exécuter ce qu'il veut au serveur ; le module vm n'est pas
+      une barrière de sécurité. Corriger : lire la donnée sans l'exécuter, avec JSON.parse(), ou
+      écrire un petit interpréteur des seules opérations utiles.
+    metadata:
+      titre: "Donnée de l'appelant exécutée comme du code"
+      category: security
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE)
+              - pattern: new Function(..., $CODE)
+              - pattern: Function(..., $CODE)
+              - pattern: vm.runInNewContext($CODE, ...)
+              - pattern: vm.runInThisContext($CODE, ...)
+              - pattern: vm.runInContext($CODE, ...)
+              - pattern: vm.compileFunction($CODE, ...)
+              - pattern: new vm.Script($CODE, ...)
+          - focus-metavariable: $CODE
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+
+  - id: raton-nextjs-adresse-choisie
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route, à une page ou à une action Next.js choisit l'adresse que le
+      serveur appelle. L'appelant peut viser des services internes ou l'adresse des identifiants
+      du nuage, avec les droits réseau du serveur. Corriger : fixer le serveur dans le code et ne
+      laisser varier que la fin de l'adresse, ou comparer new URL(adresse).hostname à une liste
+      fermée avant l'appel, sans suivre les redirections.
+    metadata:
+      titre: "Adresse appelée par le serveur choisie par l'appelant"
+      category: security
+      cwe: ["CWE-918: Server-Side Request Forgery (SSRF)"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fetch($ADRESSE, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CLIENT($ADRESSE, ...)
+                      - pattern: $CLIENT.$APPEL($ADRESSE, ...)
+                  - pattern-not: $CLIENT({...}, ...)
+                  - pattern-not: $CLIENT.$APPEL({...}, ...)
+                  - metavariable-regex:
+                      metavariable: $CLIENT
+                      regex: ^(axios|got|ky|undici|https?|superagent)$
+              - patterns:
+                  - pattern-either:
+                      - pattern: 'axios({..., url: $ADRESSE, ...})'
+                      - pattern: 'axios.request({..., url: $ADRESSE, ...})'
+                      - pattern: 'got({..., url: $ADRESSE, ...})'
+          - focus-metavariable: $ADRESSE
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+      # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:\d+)?/
+          - pattern-either:
+              - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`http://${$DEBUT}...${$SUITE}...`"
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*["'`]/
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}(:(\d+|\$\{\s*(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?\s*\}))?/|\s*\+\s*["'`]/)
+
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.has(new URL($VALEUR).$PARTIE)"
+                - pattern: "!$LISTE.includes(new URL($VALEUR).$PARTIE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+
+  - id: raton-nextjs-fichier-hors-dossier
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route, à une page ou à une action Next.js entre dans un chemin de
+      fichier. Avec ../ ou un chemin complet, l'appelant sort du dossier prévu et lit ou écrase
+      d'autres fichiers du serveur. Corriger : nommer les fichiers soi-même, ou ne garder que
+      path.basename(nom) ; sinon, résoudre le chemin avec path.resolve() et vérifier qu'il
+      commence par le dossier suivi de path.sep.
+    metadata:
+      titre: "Chemin de fichier choisi par l'appelant"
+      category: security
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern: $APPEL($CHEMIN, ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^((fs|fsp|fse|fsPromises|promises|fs\.promises)\.)?(readFile|readdir|createReadStream|createWriteStream|unlink|rm|rmdir|mkdir|open|opendir|copyFile|cp|rename|writeFile|appendFile|truncate|stat|lstat|access)(Sync)?$
+              - patterns:
+                  - pattern: $APPEL($AUTRE, $CHEMIN, ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^((fs|fsp|fse|fsPromises|promises|fs\.promises)\.)?(copyFile|cp|rename|link|symlink)(Sync)?$
+          - focus-metavariable: $CHEMIN
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+      - pattern: path.basename(...)
+      - pattern: basename(...)
+      - pattern: path.parse(...).name
+      - patterns:
+          - pattern-inside: |
+              const $VALEUR = path.resolve(...)
+              ...
+              if (!$VALEUR.startsWith(...)) { ... }
+              ...
+          - pattern: $VALEUR
+
+  - id: raton-nextjs-page-piegee
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route ou à une page Next.js est écrite telle quelle dans du HTML.
+      L'appelant peut y mettre un script qui agit au nom de la personne qui ouvre la page.
+      Corriger : laisser React afficher la donnée, sans dangerouslySetInnerHTML ; si du HTML est
+      vraiment nécessaire, le nettoyer avec DOMPurify.sanitize().
+    metadata:
+      titre: "Donnée de l'appelant écrite telle quelle dans une page"
+      category: security
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern: '({__html: $PAGE})'
+          - focus-metavariable: $PAGE
+      - patterns:
+          - pattern-either:
+              - pattern: 'new $REPONSE($PAGE, {..., headers: {..., "$ENTETE": "$TYPE", ...}, ...})'
+          - metavariable-regex:
+              metavariable: $REPONSE
+              regex: ^(Response|NextResponse)$
+          - metavariable-regex:
+              metavariable: $ENTETE
+              regex: (?i)^content-type$
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: (?i)^\s*text/html
+          - focus-metavariable: $PAGE
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+      - pattern: DOMPurify.sanitize(...)
+      - pattern: sanitizeHtml(...)
+      - pattern: xss(...)
+      - pattern: escapeHtml(...)
+      - pattern: escape(...)
+      - pattern: encodeURIComponent(...)
+      - pattern: $TEXTE.replace(/</g, ...)
+
+  - id: raton-nextjs-redirection-ouverte
+    mode: taint
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Une donnée envoyée à une route, à une page ou à une action Next.js choisit l'adresse de la
+      redirection. Un lien vers votre application peut alors mener à un faux site, par exemple une
+      copie de la page de connexion ; new URL(suite, request.url) ne protège pas d'une adresse
+      complète. Corriger : rediriger vers une adresse fixe, ou choisir la destination dans une
+      table fermée.
+    metadata:
+      titre: "Redirection vers une adresse choisie par l'appelant"
+      category: security
+      cwe: ["CWE-601: URL Redirection to Untrusted Site ('Open Redirect')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # La requête : routes de app/, routes de pages/api/, middleware.
+      - patterns:
+          - pattern-either:
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.text()
+              - pattern: $REQUETE.formData()
+              - pattern: $REQUETE.arrayBuffer()
+              - pattern: $REQUETE.blob()
+              - pattern: $REQUETE.body
+              - pattern: $REQUETE.query
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.nextUrl.searchParams
+              - patterns:
+                  - pattern-inside: |
+                      const {..., searchParams, ...} = $REQUETE.nextUrl
+                      ...
+                  - pattern: searchParams
+              # De l'adresse demandée, seulement ce que l'appelant choisit : ni le serveur ni origin.
+              - patterns:
+                  - pattern: new URL($REQUETE.url).$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-inside: |
+                      $URL = new URL($REQUETE.url)
+                      ...
+                  - pattern: $URL.$PARTIE
+                  - metavariable-regex:
+                      metavariable: $PARTIE
+                      regex: ^(searchParams|search|pathname)$
+              - patterns:
+                  - pattern-either:
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., searchParams, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: searchParams
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., search, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: search
+                      - patterns:
+                          - pattern-inside: |
+                              const {..., pathname, ...} = new URL($REQUETE.url)
+                              ...
+                          - pattern: pathname
+          - metavariable-regex:
+              metavariable: $REQUETE
+              regex: ^_?(req|request|requete)$
+      # params et searchParams d'une route ou d'une page.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          function $VERBE(...) { ... }
+                      - pattern-inside: |
+                          const $VERBE = (...) => { ... }
+                      - pattern-inside: |
+                          const $VERBE = $ENVELOPPE(..., (...) => { ... }, ...)
+                  - metavariable-regex:
+                      metavariable: $VERBE
+                      regex: ^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|generateMetadata)$
+              # La fonction exportée par défaut, sur place ou après sa définition. Opengrep garde
+              # cet export comme une variable nommée « default » ; dans un motif, il lit
+              # « export default function » comme n'importe quelle fonction.
+              - patterns:
+                  - pattern-either:
+                      - pattern-inside: |
+                          const $EXPORT = (...) => { ... }
+                      - patterns:
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                              ...
+                              const $EXPORT = $PAGE
+                          - pattern-inside: |
+                              function $PAGE(...) { ... }
+                  - metavariable-regex:
+                      metavariable: $EXPORT
+                      regex: ^default$
+          - pattern-either:
+              - patterns:
+                  - pattern: params
+                  - pattern-not-inside: |
+                      const params = new URLSearchParams(...)
+                      ...
+              - pattern: searchParams
+              - pattern: $CONTEXTE.params
+              - pattern: $CONTEXTE.searchParams
+      # Paramètres d'une action du serveur.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      "use server"
+                      ...
+                  - pattern-either:
+                      - pattern: |
+                          function $ACTION(..., $DONNEE, ...) { ... }
+                      - pattern: |
+                          const $ACTION = (..., $DONNEE, ...) => { ... }
+              - pattern: |
+                  function $ACTION(..., $DONNEE, ...) { "use server"; ... }
+              - pattern: |
+                  (..., $DONNEE, ...) => { "use server"; ... }
+          - focus-metavariable: $DONNEE
+      # En-têtes et cookies lus par next/headers.
+      - pattern: cookies()
+      - pattern: headers()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: redirect($ADRESSE, ...)
+              - pattern: permanentRedirect($ADRESSE, ...)
+              - pattern: NextResponse.redirect($ADRESSE, ...)
+              - pattern: Response.redirect($ADRESSE, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: $REPONSE.redirect($ADRESSE)
+                      - pattern: $REPONSE.redirect($CODE, $ADRESSE)
+                  - metavariable-regex:
+                      metavariable: $REPONSE
+                      regex: ^(res|response|reponse)$
+          - focus-metavariable: $ADRESSE
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      - pattern: Boolean(...)
+      - patterns:
+          - pattern: $TABLE.get($CLE)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|HTTP|AXIOS|API))[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par un texte fixe ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if ($TEST) { ... return ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) return ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... throw ...; }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) throw ...;
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... notFound(); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) notFound();
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... redirect(...); ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) redirect(...);
+                  ...
+              - pattern-inside: |
+                  if ($TEST) { ... $VALEUR = "..."; ... }
+                  ...
+              - pattern-inside: |
+                  if ($TEST) $VALEUR = "...";
+                  ...
+          - metavariable-pattern:
+              metavariable: $TEST
+              pattern-either:
+                - pattern: "!$LISTE.includes($VALEUR)"
+                - pattern: "!$LISTE.has($VALEUR)"
+                - pattern: "!($VALEUR in $LISTE)"
+          - pattern-not-inside: if ($TEST) { ... }
+          - pattern: $VALEUR
+      # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^["'`](https?://[^/${}"'`\s]+/|/[\w?#]|\?)
+      # Ce qui suit « ${adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^`(https?://)?\$\{[^{}]+\}(:\d+)?/
+          - pattern-either:
+              - pattern-inside: "`${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`https://${$DEBUT}...${$SUITE}...`"
+              - pattern-inside: "`http://${$DEBUT}...${$SUITE}...`"
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*["'`]/
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: "$SI ? $A : $B"
+          - pattern-not: $A || $B
+          - pattern-not: $A && $B
+          - pattern-not: $A ?? $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^(`(https?://)?\$\{\s*)?(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?(\s*\}(:(\d+|\$\{\s*(process\.env\.\w+|(\w+\.)*[A-Z][A-Z0-9_]*|(config|configuration|conf|env|settings|reglages|parametres)\.\w+)!?\s*\}))?/|\s*\+\s*["'`]/)

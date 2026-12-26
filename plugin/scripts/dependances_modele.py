@@ -31,6 +31,10 @@ MASQUE = "***"
 _IDENTIFIANTS = re.compile(r"(://)[^/?#\s\"'<>`,]+@")  # le schéma n'est pas lu : le chercher serait lent sur un texte piégé
 
 
+# Longue suite de caractères : clé, empreinte ou base64, peut-être un secret.
+JETON_LONG = re.compile(r"[A-Za-z0-9+/=_\-]{16,}")
+
+
 class ErreurLecture(ValueError):
     """Fichier illisible ; le message est le motif, cité dans le périmètre non vérifié."""
 

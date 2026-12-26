@@ -1,0 +1,1411 @@
+# Règles maison d'Opengrep : routes FastAPI (docs/controles.md, « Analyse statique du code
+# (SAST) »). Exemples annotés : tests/regles/fastapi/.
+#
+# Chaque règle suit une donnée de l'appelant jusqu'à un appel dangereux, d'une fonction à l'autre
+# et d'un fichier à l'autre. Opengrep n'accepte pas les ancres YAML : la partie commune (les
+# sources, les premiers nettoyages) est recopiée, et tests/test_regles_opengrep.py vérifie
+# qu'elle reste la même partout.
+rules:
+  - id: raton-fastapi-injection-sql
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI est collée dans le texte d'une requête SQL.
+      L'appelant peut changer la requête : lire, modifier ou effacer d'autres données. Corriger :
+      garder un texte de requête fixe et passer la donnée à part, par exemple execute(text("…
+      WHERE nom = :nom"), {"nom": nom}), ou écrire la requête avec select(). Pour un nom de
+      colonne, le choisir dans une liste fermée.
+    metadata:
+      titre: "Requête SQL construite avec une donnée de l'appelant"
+      category: security
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: sqlalchemy.text($REQUETE_SQL, ...)
+              - pattern: sqlalchemy.sql.text($REQUETE_SQL, ...)
+              - pattern: sqlalchemy.sql.expression.text($REQUETE_SQL, ...)
+              - pattern: sqlmodel.text($REQUETE_SQL, ...)
+              - pattern: pandas.read_sql($REQUETE_SQL, ...)
+              - pattern: pandas.read_sql_query($REQUETE_SQL, ...)
+          - focus-metavariable: $REQUETE_SQL
+      - patterns:
+          - pattern: $BASE.$APPEL($REQUETE_SQL, ...)
+          # text(…) est déjà un appel surveillé, plus haut.
+          - pattern-not: $BASE.$APPEL(sqlalchemy.text(...), ...)
+          - pattern-not: $BASE.$APPEL(sqlalchemy.sql.text(...), ...)
+          - pattern-not: $BASE.$APPEL(sqlmodel.text(...), ...)
+          - metavariable-regex:
+              metavariable: $APPEL
+              regex: ^(execute|executemany|executescript|execute_many|exec_driver_sql|fetch|fetchrow|fetchval|fetch_one|fetch_all|fetch_val|iterate)$
+          - metavariable-regex:
+              metavariable: $BASE
+              regex: ^(.*[._])?(c|con|conn|connection|connexion|cur|curs|cursor|curseur|pool|db|bdd|bd|base|session|database|engine|moteur|tx|transaction)\w*(\(\))?$
+          - focus-metavariable: $REQUETE_SQL
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      # Une requête construite par SQLAlchemy sépare déjà le texte et les valeurs.
+      - exact: true
+        patterns:
+          - pattern: $CONSTRUCTION.$ETAPE(...)
+          - metavariable-regex:
+              metavariable: $ETAPE
+              regex: ^(where|filter|filter_by|having|values|on_conflict_do_update|order_by|group_by|limit|offset|join|outerjoin|bindparams|params|options|returning|select_from|union|union_all|with_for_update)$
+          - pattern-not: $SEPARATEUR.join($MORCEAUX)
+      - exact: true
+        pattern-either:
+          - pattern: sqlalchemy.select(...)
+          - pattern: sqlalchemy.insert(...)
+          - pattern: sqlalchemy.update(...)
+          - pattern: sqlalchemy.delete(...)
+          - pattern: sqlmodel.select(...)
+
+  - id: raton-fastapi-commande-systeme
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI entre dans une commande lancée par le shell du
+      serveur. L'appelant peut y ajouter ses propres commandes et prendre la main sur le serveur.
+      Corriger : ne pas passer par le shell et donner chaque argument à part, par exemple
+      subprocess.run(["ping", "-c", "1", hote]), et refuser une valeur qui commence par un tiret.
+    metadata:
+      titre: "Commande du serveur construite avec une donnée de l'appelant"
+      category: security
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: os.system($COMMANDE)
+              - pattern: os.popen($COMMANDE, ...)
+              - pattern: subprocess.getoutput($COMMANDE, ...)
+              - pattern: subprocess.getstatusoutput($COMMANDE, ...)
+              - pattern: asyncio.create_subprocess_shell($COMMANDE, ...)
+              - pattern: subprocess.run($COMMANDE, ..., shell=True, ...)
+              - pattern: subprocess.call($COMMANDE, ..., shell=True, ...)
+              - pattern: subprocess.check_call($COMMANDE, ..., shell=True, ...)
+              - pattern: subprocess.check_output($COMMANDE, ..., shell=True, ...)
+              - pattern: subprocess.Popen($COMMANDE, ..., shell=True, ...)
+              - patterns:
+                  - pattern-either:
+                      - pattern: subprocess.run(["$SHELL", "-c", $COMMANDE, ...], ...)
+                      - pattern: subprocess.call(["$SHELL", "-c", $COMMANDE, ...], ...)
+                      - pattern: subprocess.check_call(["$SHELL", "-c", $COMMANDE, ...], ...)
+                      - pattern: subprocess.check_output(["$SHELL", "-c", $COMMANDE, ...], ...)
+                      - pattern: subprocess.Popen(["$SHELL", "-c", $COMMANDE, ...], ...)
+                      - pattern: asyncio.create_subprocess_exec("$SHELL", "-c", $COMMANDE, ...)
+                  - metavariable-regex:
+                      metavariable: $SHELL
+                      regex: ^(/\S*/)?(ba|da|z|k)?sh$
+          - focus-metavariable: $COMMANDE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      - pattern: shlex.quote(...)
+      - pattern: shlex.join(...)
+
+  - id: raton-fastapi-code-execute
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI est exécutée comme du code Python. L'appelant fait
+      exécuter ce qu'il veut au serveur ; retirer __builtins__ n'y change rien. Corriger : lire la
+      donnée sans l'exécuter, avec json.loads() ou ast.literal_eval(), ou écrire un petit
+      interpréteur des seules opérations utiles.
+    metadata:
+      titre: "Donnée de l'appelant exécutée comme du code"
+      category: security
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($CODE, ...)
+              - pattern: exec($CODE, ...)
+          - focus-metavariable: $CODE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+
+  - id: raton-fastapi-deserialisation
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI est chargée par pickle, par yaml.load() sans chargeur
+      sûr ou par un format équivalent. Ces formats peuvent exécuter du code pendant la lecture :
+      l'appelant prend la main sur le serveur. Corriger : échanger du JSON et le valider avec
+      Pydantic ; pour YAML, utiliser yaml.safe_load().
+    metadata:
+      titre: "Donnée de l'appelant chargée par un format qui exécute du code"
+      category: security
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads($DONNEES, ...)
+              - pattern: pickle.load($DONNEES, ...)
+              - pattern: dill.loads($DONNEES, ...)
+              - pattern: dill.load($DONNEES, ...)
+              - pattern: cloudpickle.loads($DONNEES, ...)
+              - pattern: cloudpickle.load($DONNEES, ...)
+              - pattern: marshal.loads($DONNEES, ...)
+              - pattern: marshal.load($DONNEES, ...)
+              - pattern: joblib.load($DONNEES, ...)
+              - pattern: pandas.read_pickle($DONNEES, ...)
+              - pattern: numpy.load($DONNEES, ..., allow_pickle=True, ...)
+              - pattern: torch.load($DONNEES, ..., weights_only=False, ...)
+              - pattern: yaml.unsafe_load($DONNEES)
+              - pattern: yaml.unsafe_load_all($DONNEES)
+              - pattern: yaml.load($DONNEES)
+              - pattern: yaml.load_all($DONNEES)
+              - patterns:
+                  - pattern-either:
+                      - pattern: yaml.load($DONNEES, $CHARGEUR)
+                      - pattern: yaml.load($DONNEES, Loader=$CHARGEUR)
+                      - pattern: yaml.load_all($DONNEES, $CHARGEUR)
+                      - pattern: yaml.load_all($DONNEES, Loader=$CHARGEUR)
+                  - metavariable-regex:
+                      metavariable: $CHARGEUR
+                      regex: ^(\w+\.)*C?(Unsafe)?Loader$
+          - focus-metavariable: $DONNEES
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+
+  - id: raton-fastapi-adresse-choisie
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI choisit l'adresse que le serveur appelle. L'appelant
+      peut viser des services internes ou l'adresse des identifiants du nuage, avec les droits
+      réseau du serveur. Corriger : fixer le serveur dans le code et ne laisser varier que la fin
+      de l'adresse, ou comparer le nom du serveur à une liste fermée avant l'appel, sans suivre
+      les redirections.
+    metadata:
+      titre: "Adresse appelée par le serveur choisie par l'appelant"
+      category: security
+      cwe: ["CWE-918: Server-Side Request Forgery (SSRF)"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $BIBLIOTHEQUE.$APPEL($ADRESSE, ...)
+              - pattern: $BIBLIOTHEQUE.$APPEL(..., url=$ADRESSE, ...)
+          - metavariable-regex:
+              metavariable: $BIBLIOTHEQUE
+              regex: ^(httpx|requests)$
+          - metavariable-regex:
+              metavariable: $APPEL
+              regex: ^(get|post|put|patch|delete|head|options)$
+          - focus-metavariable: $ADRESSE
+      - patterns:
+          - pattern-either:
+              - pattern: requests.request($VERBE, $ADRESSE, ...)
+              - pattern: requests.request(..., url=$ADRESSE, ...)
+              - pattern: httpx.request($VERBE, $ADRESSE, ...)
+              - pattern: httpx.request(..., url=$ADRESSE, ...)
+              - pattern: httpx.stream($VERBE, $ADRESSE, ...)
+              - pattern: httpx.stream(..., url=$ADRESSE, ...)
+              - pattern: urllib.request.urlopen($ADRESSE, ...)
+              - pattern: urllib.request.urlopen(..., url=$ADRESSE, ...)
+              - pattern: urllib.request.urlretrieve($ADRESSE, ...)
+              - pattern: urllib.request.urlretrieve(..., url=$ADRESSE, ...)
+              - pattern: urllib.request.Request($ADRESSE, ...)
+              - pattern: urllib.request.Request(..., url=$ADRESSE, ...)
+          - focus-metavariable: $ADRESSE
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  with $CLASSE(...) as $CLIENT:
+                      ...
+              - pattern-inside: |
+                  async with $CLASSE(...) as $CLIENT:
+                      ...
+              - pattern-inside: |
+                  $CLIENT = $CLASSE(...)
+                  ...
+              - pattern-inside: |
+                  def $FONCTION(..., $CLIENT: $CLASSE, ...):
+                      ...
+          - metavariable-regex:
+              metavariable: $CLASSE
+              regex: ^((httpx\.)?(Async)?Client|(aiohttp\.)?ClientSession|requests\.(Session|session))$
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CLIENT.$APPEL($ADRESSE, ...)
+                      - pattern: $CLIENT.$APPEL(..., url=$ADRESSE, ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^(get|post|put|patch|delete|head|options|ws_connect)$
+              - patterns:
+                  - pattern-either:
+                      - pattern: $CLIENT.$APPEL($VERBE, $ADRESSE, ...)
+                      - pattern: $CLIENT.$APPEL(..., url=$ADRESSE, ...)
+                  - metavariable-regex:
+                      metavariable: $APPEL
+                      regex: ^(request|stream|build_request)$
+          - focus-metavariable: $ADRESSE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^[rbfuRBFU]{0,2}("""|"|')(https?://[^/{}"'%\s]+/|/[\w?#]|\?)
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}(:(\d+|\{\s*((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)\s*\}))?/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:\d+)?/
+          - pattern-either:
+              - pattern-inside: f"{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"http://{$DEBUT}...{$SUITE}..."
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*[fF]?["']/
+          - focus-metavariable: $SUITE
+
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  $SERVEUR = urllib.parse.urlparse($VALEUR).$PARTIE
+                  ...
+                  if $SERVEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  $SERVEUR = urllib.parse.urlparse($VALEUR).$PARTIE
+                  ...
+                  if $SERVEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+          - pattern-not-inside: |
+              if urllib.parse.urlparse($VALEUR).$PARTIE not in $LISTE:
+                  ...
+          - pattern-not-inside: |
+              if $SERVEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+
+  - id: raton-fastapi-fichier-hors-dossier
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI entre dans un chemin de fichier. Avec ../ ou un
+      chemin complet, l'appelant sort du dossier prévu et lit ou écrase d'autres fichiers du
+      serveur. Corriger : nommer les fichiers soi-même, par exemple avec un UUID, ou ne garder que
+      Path(nom).name ; sinon, vérifier que le chemin résolu reste dans le dossier avec
+      is_relative_to().
+    metadata:
+      titre: "Chemin de fichier choisi par l'appelant"
+      category: security
+      cwe: ["CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($CHEMIN, ...)
+              - pattern: io.open($CHEMIN, ...)
+              - pattern: aiofiles.open($CHEMIN, ...)
+              - pattern: fastapi.responses.FileResponse($CHEMIN, ...)
+              - pattern: fastapi.responses.FileResponse(..., path=$CHEMIN, ...)
+              - pattern: starlette.responses.FileResponse($CHEMIN, ...)
+              - pattern: starlette.responses.FileResponse(..., path=$CHEMIN, ...)
+              - pattern: os.remove($CHEMIN, ...)
+              - pattern: os.unlink($CHEMIN, ...)
+              - pattern: os.rmdir($CHEMIN, ...)
+              - pattern: os.listdir($CHEMIN)
+              - pattern: os.scandir($CHEMIN)
+              - pattern: os.mkdir($CHEMIN, ...)
+              - pattern: os.makedirs($CHEMIN, ...)
+              - pattern: os.rename(..., $CHEMIN, ...)
+              - pattern: os.replace(..., $CHEMIN, ...)
+              - pattern: shutil.copy(..., $CHEMIN, ...)
+              - pattern: shutil.copy2(..., $CHEMIN, ...)
+              - pattern: shutil.copyfile(..., $CHEMIN, ...)
+              - pattern: shutil.move(..., $CHEMIN, ...)
+              - pattern: shutil.rmtree($CHEMIN, ...)
+          - focus-metavariable: $CHEMIN
+      - patterns:
+          - pattern: $CHEMIN.$APPEL(...)
+          - metavariable-regex:
+              metavariable: $APPEL
+              regex: ^(read_text|read_bytes|write_text|write_bytes|open|unlink|rmdir|mkdir|iterdir|touch)$
+          - focus-metavariable: $CHEMIN
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      - pattern: os.path.basename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - patterns:
+          - pattern-either:
+              - pattern: pathlib.$CLASSE(...).$PARTIE
+          - metavariable-regex:
+              metavariable: $CLASSE
+              regex: ^(Path|PurePath|PurePosixPath|PureWindowsPath|PosixPath)$
+          - metavariable-regex:
+              metavariable: $PARTIE
+              regex: ^(name|stem|suffix)$
+      - pattern: pathlib.Path(...).name
+      - pattern: pathlib.Path(...).stem
+      - pattern: pathlib.Path(...).suffix
+      - patterns:
+          - pattern-inside: |
+              $VALEUR = $CHEMIN_DEMANDE.resolve(...)
+              ...
+              if not $VALEUR.is_relative_to(...):
+                  ...
+              ...
+          - pattern: $VALEUR
+
+  - id: raton-fastapi-page-piegee
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une donnée envoyée à une route FastAPI est écrite telle quelle dans une page HTML, ou sert
+      de modèle de page. L'appelant peut y mettre un script qui agit au nom de la personne qui
+      ouvre la page ; dans un modèle Jinja, il peut aussi exécuter du code sur le serveur.
+      Corriger : garder les modèles dans des fichiers et passer la donnée à TemplateResponse(), ou
+      protéger la donnée avec html.escape().
+    metadata:
+      titre: "Donnée de l'appelant écrite telle quelle dans une page"
+      category: security
+      cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fastapi.responses.HTMLResponse($PAGE, ...)
+              - pattern: fastapi.responses.HTMLResponse(..., content=$PAGE, ...)
+              - pattern: starlette.responses.HTMLResponse($PAGE, ...)
+              - pattern: starlette.responses.HTMLResponse(..., content=$PAGE, ...)
+              - pattern: $REPONSE($PAGE, ..., media_type="text/html", ...)
+              - pattern: $REPONSE(..., content=$PAGE, ..., media_type="text/html", ...)
+              - pattern: jinja2.Template($PAGE, ...)
+              - pattern: $GABARITS.from_string($PAGE, ...)
+              - pattern: markupsafe.Markup($PAGE)
+          - focus-metavariable: $PAGE
+      - patterns:
+          - pattern-inside: |
+              @$APPLI.$METHODE(..., response_class=HTMLResponse, ...)
+              def $ROUTE(...):
+                  ...
+          - pattern: return $PAGE
+          - pattern-not:
+              patterns:
+                - pattern: return $CLASSE(...)
+                - metavariable-regex:
+                    metavariable: $CLASSE
+                    regex: ^(\w+\.)*\w*Response$
+          - focus-metavariable: $PAGE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      - pattern: html.escape(...)
+      - pattern: markupsafe.escape(...)
+      - pattern: bleach.clean(...)
+      - pattern: nh3.clean(...)
+      - exact: true
+        pattern-either:
+          - pattern: $GABARITS.TemplateResponse(...)
+          - pattern: $GABARIT.render(...)
+          - pattern: $GABARIT.render_async(...)
+
+  - id: raton-fastapi-redirection-ouverte
+    mode: taint
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Une donnée envoyée à une route FastAPI choisit l'adresse de la redirection. Un lien vers
+      votre application peut alors mener à un faux site, par exemple une copie de la page de
+      connexion. Corriger : rediriger vers une adresse fixe, ou choisir la destination dans une
+      table fermée, par exemple PAGES.get(suite, "/").
+    metadata:
+      titre: "Redirection vers une adresse choisie par l'appelant"
+      category: security
+      cwe: ["CWE-601: URL Redirection to Untrusted Site ('Open Redirect')"]
+      confidence: MEDIUM
+    options:
+      interfile: true
+      taint_assume_safe_numbers: true
+      taint_assume_safe_booleans: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      # Ce que l'appelant envoie : paramètres d'une route, sauf dépendances et types fermés.
+      - patterns:
+          - pattern: |
+              @$APPLI.$METHODE(...)
+              def $ROUTE(..., $DONNEE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $METHODE
+              regex: ^(get|post|put|patch|delete|options|head|trace|route|api_route|websocket)$
+          - metavariable-regex:
+              metavariable: $APPLI
+              regex: ^(?!(mock|mocker|responses|respx|requests_mock)$)
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE = $DEFAUT, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $DEFAUT
+                    regex: ^(\w+\.)*(Depends|Security)\(
+          - pattern-not:
+              patterns:
+                - pattern: |
+                    @$APPLI.$METHODE(...)
+                    def $ROUTE(..., $DONNEE: $TYPE, ...):
+                        ...
+                - metavariable-regex:
+                    metavariable: $TYPE
+                    regex: >-
+                      (?s)^(?:(?:\w+\.)*Annotated\[\s*((?:(?:typing|decimal|uuid|datetime)\.)?(?:(?:int|float|bool|Decimal|date|datetime|time|timedelta|UUID[1-8]?|None)\b|Literal\[[^\]]*\]|(?:Optional|Union|[Ll]ist|[Ss]et|[Tt]uple|Sequence)\[\s*(?1)(?:\s*,\s*(?:(?1)|\.\.\.))*\s*,?\s*\])(?:\s*\|\s*(?1))?)\s*,.*|(?1)|(?:\w+\.)*Annotated\[.*\b(?:Depends|Security)\(.*|(?:\w+\.)*(?:Request|HTTPConnection|WebSocket|Response|BackgroundTasks|SecurityScopes|(?:Async|Sync|Db|DB|Database|Orm|ORM|Sql|SQL)*(?:Session|Connection)|\w*Dep|(?:\w*(?:Session|Connection|User|Settings|Config|Db|DB|Database))?Dependency|Current\w*User)(?:\s*\|\s*None)?)$
+          - focus-metavariable: $DONNEE
+      - patterns:
+          - pattern-inside: |
+              def $FONCTION(..., $REQUETE: $TYPE, ...):
+                  ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: ^(\w+\.)*(Request|HTTPConnection|WebSocket)$
+          - pattern-either:
+              - pattern: $REQUETE.query_params
+              - pattern: $REQUETE.path_params
+              - pattern: $REQUETE.headers
+              - pattern: $REQUETE.cookies
+              - pattern: $REQUETE.body()
+              - pattern: $REQUETE.json()
+              - pattern: $REQUETE.form(...)
+              - pattern: $REQUETE.stream()
+              - pattern: $REQUETE.receive_text()
+              - pattern: $REQUETE.receive_json(...)
+              - pattern: $REQUETE.receive_bytes()
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fastapi.responses.RedirectResponse($ADRESSE, ...)
+              - pattern: fastapi.responses.RedirectResponse(..., url=$ADRESSE, ...)
+              - pattern: starlette.responses.RedirectResponse($ADRESSE, ...)
+              - pattern: starlette.responses.RedirectResponse(..., url=$ADRESSE, ...)
+          - focus-metavariable: $ADRESSE
+    # Pour Opengrep, table.get(clé, défaut) ne rend que ce qui vient de la table.
+    pattern-propagators:
+      - patterns:
+          - pattern: $LECTURE
+          - pattern: $TABLE.get($CLE, $DEFAUT)
+        from: $DEFAUT
+        to: $LECTURE
+        by-side-effect: false
+    pattern-sanitizers:
+      # Communs : conversion en nombre, table de correspondance, valeur vérifiée dans une liste.
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      - pattern: len(...)
+      - pattern: uuid.UUID(...)
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE.get($CLE)
+              - patterns:
+                  - pattern: $TABLE.get($CLE, $DEFAUT)
+                  - metavariable-regex:
+                      metavariable: $DEFAUT
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|True|False|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(?!.*(CLIENT|SESSION|HTTP|API))(\w+\.)*[A-Z][A-Z0-9_]*$
+      # Vérifiée seulement si le « if » quitte la fonction, ou remplace la valeur par une constante ;
+      # et seulement après lui : dans son corps, la valeur n'est justement pas dans la liste.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      raise ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      return ...
+                  ...
+              - pattern-inside: |
+                  if $VALEUR not in $LISTE:
+                      ...
+                      continue
+                  ...
+              - patterns:
+                  - pattern-inside: |
+                      if $VALEUR not in $LISTE:
+                          ...
+                          $VALEUR = $REMPLACE
+                      ...
+                  - metavariable-regex:
+                      metavariable: $REMPLACE
+                      regex: ^([rbuRBU]?("[^"]*"|'[^']*')|-?[0-9.]+|None|(\w+\.)*[A-Z][A-Z0-9_]*(\[["'\w]+\])?)$
+          - pattern-not-inside: |
+              if $VALEUR not in $LISTE:
+                  ...
+          - pattern: $VALEUR
+      # Un texte dont le début est fixe : l'appelant ne choisit pas le serveur.
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^[rbfuRBFU]{0,2}("""|"|')(https?://[^/{}"'%\s]+/|/[\w?#]|\?)
+      - patterns:
+          - pattern: $TEXTE
+          - pattern-not: $A if $SI else $B
+          - pattern-not: $A or $B
+          - pattern-not: $A and $B
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: ^([fF]("""|"|')(https?://)?\{\s*)?((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)(\s*\}(:(\d+|\{\s*((\w+\.)*[A-Z][A-Z0-9_]*|(self|cls|settings|config|configuration|conf|reglages|parametres)(\.\w+|\(\))+)\s*\}))?/|\s*\+\s*[fF]?["']/)
+      # Ce qui suit « {adresse}/ » : seule l'adresse du début compte, et elle reste suivie. Un port
+      # variable n'en fait pas partie : « x@autre.example.com » y ferait changer de serveur.
+      - patterns:
+          - pattern-inside: $TEXTE
+          - metavariable-regex:
+              metavariable: $TEXTE
+              regex: (?s)^[rR]?[fF][rR]?("""|"|')(https?://)?\{[^{}]+\}(:\d+)?/
+          - pattern-either:
+              - pattern-inside: f"{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"https://{$DEBUT}...{$SUITE}..."
+              - pattern-inside: f"http://{$DEBUT}...{$SUITE}..."
+          - focus-metavariable: $SUITE
+      - patterns:
+          - pattern: $DEBUT + $SUITE
+          - metavariable-regex:
+              metavariable: $DEBUT
+              regex: (?s)^[\w.]+(\(\))?\s*\+\s*[fF]?["']/
+          - focus-metavariable: $SUITE

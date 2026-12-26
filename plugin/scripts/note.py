@@ -95,10 +95,12 @@ def regrouper(rapports):
     """Constats des rapports, un même problème trouvé par plusieurs rapports (contrôles
     ou passes) ne comptant qu'une fois : même catégorie et au moins une preuve qui
     correspond, la règle de la mesure sur le corpus. Deux constats d'un même rapport ne
-    sont jamais fusionnés : son producteur les a distingués. Le groupe prend la sévérité
-    la plus haute et la confiance la plus haute de ses membres."""
+    sont jamais fusionnés, même par l'intermédiaire d'un troisième : son producteur les a
+    distingués. Le groupe prend la sévérité la plus haute et la confiance la plus haute de
+    ses membres."""
     items = [(i, f"{p}:{c['id']}", c) for i, (p, r) in enumerate(zip(prefixes(rapports), rapports)) for c in r["constats"]]
     parent = list(range(len(items)))
+    presents = [{i} for i, _, _ in items]  # pour la tête d'un groupe : les rapports de ses membres
 
     def racine(k):
         while parent[k] != k:
@@ -110,7 +112,10 @@ def regrouper(rapports):
         for b in range(a):
             (ra, _, ca), (rb, _, cb) = items[a], items[b]
             if ra != rb and ca["categorie"] == cb["categorie"] and constats.meme_emplacement(ca, cb):
-                parent[racine(a)] = racine(b)
+                ga, gb = racine(a), racine(b)
+                if ga != gb and not presents[ga] & presents[gb]:
+                    parent[ga] = gb
+                    presents[gb] |= presents[ga]
     groupes = {}
     for k in range(len(items)):
         groupes.setdefault(racine(k), []).append(k)
