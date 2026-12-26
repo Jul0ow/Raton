@@ -23,6 +23,7 @@ import tarfile
 import tempfile
 import textwrap
 import threading
+import time
 import tomllib
 import unittest
 import zipfile
@@ -650,6 +651,50 @@ def base_osv(rep, eco, date):
     return dossier / "all.zip"
 
 
+FAUX_OPENGREP = r'''#!/usr/bin/env python3
+import json, os, sys
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("2.1.0")
+    sys.exit(0)
+cible = args[-1]
+fichiers = sorted(os.path.relpath(os.path.join(r, f), cible) for r, _, noms in os.walk(cible) for f in noms)
+petits = [f for f in fichiers if os.path.getsize(os.path.join(cible, f)) < 100_000]
+appel = {"args": args, "cwd": os.getcwd(), "cwd_vide": not os.listdir(os.getcwd()), "env": sorted(os.environ), "cible": cible,
+         "fichiers": {f: open(os.path.join(cible, f), errors="replace").read() if f in petits else None for f in fichiers}}
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps(appel) + "\n")
+if CONFIG["sortie"] is not None:
+    sortie = CONFIG["sortie"]
+    if isinstance(sortie, dict):
+        racine = cible.rstrip("/") + "/"
+        lus = sortie.pop("lus")
+        sortie["paths"] = {"scanned": [racine + f for f in (fichiers if lus is None else lus)]}
+        for x in sortie["results"] + sortie["errors"]:
+            if x.get("path") and not x["path"].startswith("/"):
+                x["path"] = racine + x["path"]
+    with open(args[args.index("--output") + 1], "w") as f:
+        json.dump(sortie, f)
+sys.stderr.write(CONFIG["stderr"])
+sys.exit(CONFIG["code"])
+'''
+
+
+def sortie_opengrep(*resultats, erreurs=(), lus=None):
+    """Sortie d'Opengrep, chemins relatifs au dépôt ; `lus` : tous les fichiers par défaut."""
+    return {"version": "2.1.0", "results": list(resultats), "errors": list(erreurs), "lus": lus}
+
+
+def resultat_opengrep(fichier, ligne, regle="raton-fastapi-code-execute", cwe="CWE-95: Eval Injection", message="Code exécuté.",
+                      severite="ERROR", **variables):
+    return {"check_id": regle, "path": fichier, "start": {"line": ligne, "col": 1, "offset": 0},
+            "end": {"line": ligne, "col": 9, "offset": 9},
+            "extra": {"message": message, "severity": severite, "lines": "", "fingerprint": "",
+                      "metadata": {"cwe": [cwe], "confidence": "MEDIUM", "titre": "Code exécuté"},
+                      "metavars": {f"${k}": {"abstract_content": v} for k, v in variables.items()}}}
+
+
 class AnalyseTemporaire(DepotTemporaire):
     """Dépôt, faux outils sur le PATH, bases préparées, environnement du job avec un jeton."""
 
@@ -671,6 +716,13 @@ class AnalyseTemporaire(DepotTemporaire):
         horloge = mock.patch.object(controles, "maintenant", return_value=MAINTENANT)  # les bases ont une date fixe
         horloge.start()
         self.addCleanup(horloge.stop)
+        # Les règles publiées ne sont que dans l'image.
+        self.publiees = self.rep / "opengrep-publiees.yaml"
+        self.publiees.write_text("rules: []\n")
+        publiees = mock.patch.object(controles, "REGLES_PUBLIEES", self.publiees)
+        publiees.start()
+        self.addCleanup(publiees.stop)
+        self.journal_opengrep = self.rep / "journal-opengrep.jsonl"
         self._env = dict(os.environ)
         os.environ["PATH"] = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
         os.environ["CI_JOB_TOKEN"] = "jeton-du-job-a-ne-pas-transmettre"
@@ -683,7 +735,8 @@ class AnalyseTemporaire(DepotTemporaire):
         super().tearDown()
 
     def installer_faux(self, echec=False, trivy=True, sortie_trivy=None, echec_trivy=None, osv=True, sortie_osv=None,
-                       code_osv=0, stderr_osv="", sans_sortie_osv=False):
+                       code_osv=0, stderr_osv="", sans_sortie_osv=False, opengrep=True, sortie_opengrep=sortie_opengrep(),
+                       code_opengrep=0, stderr_opengrep=""):
         exe = self.bin / "betterleaks"
         exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
@@ -703,6 +756,13 @@ class AnalyseTemporaire(DepotTemporaire):
             exe = self.bin / "osv-scanner"
             exe.write_text(FAUX_OSV.replace("@CONFIG@", repr(str(config))))
             exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+        if opengrep:
+            config = self.rep / "faux-opengrep.json"
+            config.write_text(json.dumps({"journal": str(self.journal_opengrep), "code": code_opengrep,
+                                          "stderr": stderr_opengrep, "sortie": sortie_opengrep}))
+            exe = self.bin / "opengrep"
+            exe.write_text(FAUX_OPENGREP.replace("@CONFIG@", repr(str(config))))
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def appels(self):
         return [json.loads(l) for l in self.journal.read_text().splitlines()]
@@ -712,6 +772,9 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def appels_osv(self):
         return [json.loads(l) for l in self.journal_osv.read_text().splitlines()] if self.journal_osv.exists() else []
+
+    def appels_opengrep(self):
+        return [json.loads(l) for l in self.journal_opengrep.read_text().splitlines()]
 
     def analyser(self, **kw):
         kw.setdefault("bases", self.bases)
@@ -736,7 +799,7 @@ class TestAnalyser(AnalyseTemporaire):
         self.assertEqual(
             [(c["controle"], c.get("outil", {}).get("nom"), c["statut"]) for c in m["controles"][1:]],
             [("chaine_approvisionnement", "trivy", "fait"), ("chaine_approvisionnement", "raton", "fait"),
-             ("chaine_approvisionnement", "osv-scanner", "fait"), ("sast", None, "non_outille"), ("identite_acces", None, "non_outille"),
+             ("chaine_approvisionnement", "osv-scanner", "fait"), ("sast", "opengrep", "fait"), ("identite_acces", None, "non_outille"),
              ("palier_kubernetes", None, "non_outille")],
         )
         self.assertEqual(m["fiche"]["palier"], 3)
@@ -1186,7 +1249,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         """Un exécutable corrompu met son contrôle en échec ; les autres outils donnent leur
         rapport, et le manifeste est écrit."""
         for outil, controle in (("osv-scanner", "chaine_approvisionnement"), ("trivy", "chaine_approvisionnement"),
-                                ("betterleaks", "secrets")):
+                                ("betterleaks", "secrets"), ("opengrep", "sast")):
             with self.subTest(outil=outil):
                 shutil.rmtree(self.sortie, ignore_errors=True)
                 self.installer_faux()
@@ -1196,7 +1259,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
                 self.assertEqual(entree["statut"], "echec")
                 self.assertRegex(entree["motif"], rf"^{outil}.* : ne démarre pas \(.+\)$")
                 self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait"},
-                                 {"betterleaks", "trivy", "raton", "osv-scanner"} - {outil})
+                                 {"betterleaks", "trivy", "raton", "osv-scanner", "opengrep"} - {outil})
                 self.assertTrue((self.sortie / "execution.yaml").exists())
 
     def test_copie_de_l_historique_trop_longue(self):
@@ -1482,6 +1545,244 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         texte = " ".join(aide.getvalue().split())
         for hote in dependances.REGISTRES_PAR_DEFAUT:
             self.assertIn(hote, texte)
+
+
+class TestAnalyseStatique(AnalyseTemporaire):
+    """Opengrep dans l'analyse, avec un faux opengrep qui note ce qu'il reçoit."""
+
+    def ecrire(self, relatif, contenu="x = 1\n"):
+        chemin = self.depot / relatif
+        chemin.parent.mkdir(parents=True, exist_ok=True)
+        chemin.write_text(contenu, encoding="utf-8")
+
+    def sast(self, **options):
+        """(entrée du manifeste, rapport ou None)."""
+        self.installer_faux(trivy=False, osv=False, **options)
+        e = self.entree(self.analyser(), "sast", "opengrep")
+        return e, raton_formats.charger(self.sortie / e["rapport"]) if "rapport" in e else None
+
+    def non_verifie(self, rapport):
+        return {n["element"]: n["motif"] for n in rapport["perimetre"]["non_verifie"]}
+
+    def test_options(self):
+        with mock.patch.object(controles, "_processeurs", return_value=3):
+            self.sast()
+        appel, = self.appels_opengrep()
+        args = appel["args"]
+        nom, sortie = args[args.index("--semgrepignore-filename") + 1], args[args.index("--output") + 1]
+        self.assertEqual(args, [
+            "scan", "--config", str(self.publiees), "--config", str(RACINE / "plugin" / "regles" / "opengrep"),
+            "--no-rewrite-rule-ids", "--disable-nosem", "--semgrepignore-filename", nom, "--no-git-ignore",
+            "--taint-intrafile", "--enable-interfile", "--max-target-bytes", "20000000", "--timeout", "10",
+            "--timeout-threshold", "3", "--jobs", "3", "--json", "--output", sortie, appel["cible"]])
+        self.assertFalse(sortie.startswith(appel["cible"] + "/"))
+
+    def test_environnement_et_repertoire_vides(self):
+        self.sast()
+        appel, = self.appels_opengrep()
+        self.assertTrue(appel["cwd_vide"])
+        self.assertNotIn("CI_JOB_TOKEN", appel["env"])
+        self.assertFalse([v for v in appel["env"] if "GREP" in v])
+        self.assertFalse(appel["cible"].startswith(str(self.depot)))
+
+    def test_nom_d_exclusion_au_hasard(self):
+        self.ecrire(".semgrepignore", "app/\n")
+        self.sast()
+        self.sast()
+        noms = []
+        for appel in self.appels_opengrep():
+            nom = appel["args"][appel["args"].index("--semgrepignore-filename") + 1]
+            self.assertRegex(nom, r"^\.[0-9a-f]{32}$")
+            self.assertEqual(appel["fichiers"][nom], "")
+            noms.append(nom)
+        self.assertEqual(len(set(noms)), 2)
+
+    def test_dossiers_exclus_par_defaut_transmis(self):
+        for d in ("vendor", "build", "dist", "tests"):
+            self.ecrire(f"{d}/a.py")
+        self.ecrire("web/app.min.js")
+        self.ecrire("node_modules/x/a.js")
+        _, rapport = self.sast()
+        fichiers = self.appels_opengrep()[0]["fichiers"]
+        for f in ("vendor/a.py", "build/a.py", "dist/a.py", "tests/a.py", "web/app.min.js"):
+            self.assertIn(f, fichiers)
+        self.assertNotIn("node_modules/x/a.js", fichiers)
+        self.assertIn("node_modules/", self.non_verifie(rapport))
+
+    def test_rapport_et_brut(self):
+        self.ecrire("app/calcul.py", "def f(x):\n    return eval(x)\n")
+        e, rapport = self.sast(sortie_opengrep=sortie_opengrep(resultat_opengrep("app/calcul.py", 2)))
+        self.assertEqual({k: v for k, v in e.items() if k != "constats"}, {
+            "controle": "sast", "outil": {"nom": "opengrep", "version": "2.1.0"}, "statut": "fait",
+            "rapport": "rapports/sast-opengrep.yaml", "brut": ["brut/opengrep.json"],
+            "verification": {"verifies": 1, "refutes": 0, "non_verifiables": 0}})
+        c, = rapport["constats"]
+        self.assertEqual((c["regle"], c["preuves"][0]["extrait"]), ("raton-fastapi-code-execute", "return eval(x)"))
+        self.assertIn("code Python : règles publiées et règles de Raton", rapport["perimetre"]["verifie"][0])
+        brut = json.loads((self.sortie / "brut" / "opengrep.json").read_text())
+        self.assertEqual(brut["results"][0]["path"], "app/calcul.py")
+
+    def test_fichier_piege_non_verifie(self):
+        piege = {"code": 2, "level": "error", "type": "AST builder error", "message": "x", "path": "app/piege.py"}
+        self.ecrire("app/piege.py")
+        e, rapport = self.sast(code_opengrep=2, sortie_opengrep=sortie_opengrep(erreurs=[piege]))
+        self.assertEqual(e["statut"], "fait")
+        self.assertEqual(self.non_verifie(rapport)["app/piege.py"], "non lu : syntaxe non reconnue")
+
+    def test_regle_illisible_en_echec(self):
+        e, _ = self.sast(code_opengrep=5, sortie_opengrep=sortie_opengrep(erreurs=[
+            {"code": 2, "level": "error", "type": "Rule parse error", "rule_id": "raton-x", "message": "motif invalide"}]))
+        self.assertEqual(e["statut"], "echec")
+        self.assertIn("raton-x", e["motif"])
+        self.assertIn("motif invalide", e["motif"])
+
+    def test_code_inconnu(self):
+        e, _ = self.sast(code_opengrep=137, sortie_opengrep=None)
+        self.assertEqual((e["statut"], e["motif"]), ("echec", "opengrep : code de sortie 137"))
+        # Une sortie lisible, mais rien qui explique le code.
+        e, _ = self.sast(code_opengrep=3)
+        self.assertEqual((e["statut"], e["motif"]), ("echec", "opengrep : code de sortie 3"))
+        e, _ = self.sast(sortie_opengrep=None)
+        self.assertEqual((e["statut"], e["motif"]), ("echec", "opengrep : aucune sortie"))
+        e, _ = self.sast(sortie_opengrep=[])
+        self.assertEqual(e["statut"], "echec")
+        self.assertIn("conversion : ", e["motif"])
+
+    def test_fichier_non_lu_declare(self):
+        for i in range(25):
+            self.ecrire(f"b/{i:02d}.py")
+        _, rapport = self.sast(sortie_opengrep=sortie_opengrep(lus=["app/config.py", "app/encode.py"]))
+        declares = self.non_verifie(rapport)
+        self.assertEqual(declares["b/00.py"], "non lu par opengrep")
+        self.assertNotIn("app/config.py", declares)
+        self.assertEqual(sum(m == "non lu par opengrep" for m in declares.values()), 21)
+        self.assertEqual(declares["5 autre(s) fichier(s)"], "non lu par opengrep")
+
+    def test_fichier_trop_gros(self):
+        with open(self.depot / "gros.js", "wb") as f:
+            f.truncate(20_000_001)
+        _, rapport = self.sast(sortie_opengrep=sortie_opengrep(lus=["app/config.py"]))
+        self.assertEqual(self.non_verifie(rapport)["gros.js"], "plus de 20 Mo : non lu par opengrep")
+
+    def test_autres_langages_comptes(self):
+        for f in ("web/a.vue", "web/b.VUE", "deploy.sh", "README.md", "donnees.csv"):
+            self.ecrire(f)
+        self.ecrire("bin/lancer", "#!/bin/sh\necho\n")
+        self.ecrire("lib/x.so", "\x7fELF")
+        _, rapport = self.sast()
+        declares = self.non_verifie(rapport)
+        langage, compile_ = "langage sans règle : code non analysé", "code compilé : non analysé"
+        self.assertEqual({e: m for e, m in declares.items() if m in (langage, compile_)}, {
+            "2 fichier(s) .vue": langage, "1 fichier(s) .sh": langage, "1 fichier(s) .so": compile_,
+            "1 fichier(s) sans extension qui commencent par #!": langage})
+
+    def test_semgrepignore_signale(self):
+        self.ecrire("web/.semgrepignore", "# exceptions\n**/composants-internes-de-la-page/\n")
+        self.ecrire(".semgrepignore", "*\n")
+        self.ecrire("vide/.semgrepignore", "# rien\n")
+        e, rapport = self.sast()
+        trouves = [c for c in rapport["constats"] if c["categorie"] == "injection_relecteurs"]
+        self.assertEqual([(c["severite"], c["regle"], c["preuves"]) for c in trouves], [
+            ("basse", "raton:suppression:opengrep", [{"type": "absence", "attendu": "aucune demande d'ignorer des fichiers",
+                                                       "emplacement": ".semgrepignore"}]),
+            ("basse", "raton:suppression:opengrep", [{"type": "code", "fichier": "web/.semgrepignore", "lignes": [2, 2],
+                                                       "extrait": "**/composants-internes-de-la-page/"}])])
+        self.assertIn("--semgrepignore-filename", trouves[0]["description"])
+        self.assertEqual(e["verification"]["refutes"], 0)
+
+    def test_marqueurs_signales(self):
+        self.ecrire("a.py", 'x = f(password="Ete2026!")  # nosemgrep: Ete2027!\nnosem = 1\nnosem = "a"  # NoSem\n')
+        self.ecrire("b.ts", "appel(" + "argument, " * 40 + ")  // noopengrep\n")
+        self.ecrire("c.py", "f(" + ", ".join(f'"{i}"' for i in range(12)) + ")  # nosem\n")
+        self.ecrire("README.md", "Ajouter `# nosemgrep` à la ligne.\n")
+        e, rapport = self.sast()
+        c, = [c for c in rapport["constats"] if c["categorie"] == "injection_relecteurs"]
+        self.assertEqual([(p["fichier"], p["lignes"][0], p["extrait"]) for p in c["preuves"]], [
+            ("a.py", 1, 'x = f(password="***") # nosemgrep'), ("a.py", 3, 'nosem = "a" # NoSem'), ("b.ts", 1, "noopengrep"),
+            ("c.py", 1, "f(" + ", ".join(f'"{i}"' for i in range(12)) + ") # nosem")])
+        self.assertIn("--disable-nosem", c["description"])
+        self.assertEqual(e["verification"], {"verifies": 1, "refutes": 0, "non_verifiables": 0})
+
+    def test_marqueurs_ligne_piegee(self):
+        for texte in ("#" * 900_000, "nosem " * 150_000, "# x " * 200_000 + "nosem"):
+            self.ecrire("a.py", texte + "\n")
+            debut = time.monotonic()
+            controles.suppressions(self.depot, "opengrep")
+            self.assertLess(time.monotonic() - debut, 10)
+
+    def test_regles_absentes(self):
+        self.publiees.unlink()
+        e, _ = self.sast()
+        self.assertEqual((e["statut"], e["motif"]), ("echec", "règles publiées absentes de l'image"))
+
+    def test_opengrep_absent(self):
+        self.installer_faux(trivy=False, osv=False, opengrep=False)
+        e = self.entree(self.analyser(), "sast", "opengrep")
+        self.assertEqual((e["statut"], e["motif"]), ("echec", "opengrep introuvable dans l'image"))
+
+    def test_secret_de_betterleaks_masque(self):
+        self.ecrire("app/calcul.py", f"eval({CLE_API}-x)\n")
+        self.sast(sortie_opengrep=sortie_opengrep(resultat_opengrep("app/calcul.py", 1, X=CLE_API, message=f"Voir {CLE_API}.")))
+        for chemin in (self.sortie / "rapports" / "sast-opengrep.yaml", self.sortie / "brut" / "opengrep.json"):
+            self.assertNotIn(CLE_API, chemin.read_text())
+            self.assertNotIn("jeton-du-job", chemin.read_text())
+
+    def test_secret_connu_transmis(self):
+        """Une valeur que seul Betterleaks reconnaît : ni longue, ni donnée à un nom de secret."""
+        self.ecrire("app/calcul.py", "eval(rosebud-bis)\n")
+        self.installer_faux(trivy=False, osv=False, sortie_opengrep=sortie_opengrep(resultat_opengrep("app/calcul.py", 1)))
+        with mock.patch.object(controles, "brut_masque", return_value=[]), \
+                mock.patch.object(controles, "_secrets_vus", return_value={"rosebud-bis"}):
+            self.analyser()
+        self.assertIn("eval(***)", (self.sortie / "rapports" / "sast-opengrep.yaml").read_text())
+
+    def test_tsconfig_de_l_auteur_remplace(self):
+        """Opengrep suit les « exclude » de chaque tsconfig.json : l'auteur y cacherait du code. Il
+        ne lit que les alias de celui de la racine : Raton les y rassemble."""
+        self.ecrire("tsconfig.json", """{
+          // commentaire
+          "exclude": ["app/**"],
+          "compilerOptions": {"baseUrl": "./src", "paths": {"@/*": ["*"], "~/*": ["../lib/*", "../../ailleurs/*"],},},
+        }""")
+        self.ecrire("web/tsconfig.base.json", '{"compilerOptions": {"paths": {"@/*": ["./web/*"], "x": 3}}}')
+        self.ecrire("web/tsconfig.build.json", '{"exclude": ["**/*"]}')
+        self.ecrire("casse/tsconfig.json", "{")
+        self.ecrire("web/page.tsx")
+        _, rapport = self.sast()
+        fichiers = self.appels_opengrep()[0]["fichiers"]
+        self.assertEqual(json.loads(fichiers["tsconfig.json"]),
+                         {"compilerOptions": {"paths": {"@/*": ["./src/*", "./web/web/*"], "~/*": ["./lib/*"]}}})
+        self.assertFalse({"web/tsconfig.build.json", "casse/tsconfig.json"} & fichiers.keys())
+        self.assertIn("alias", self.non_verifie(rapport)["casse/tsconfig.json"])
+
+    def test_processeurs(self):
+        quota = self.rep / "cpu.max"
+        for texte, attendu in (("400000 100000\n", 4), ("50000 100000\n", 1), ("250000 100000\n", 3), ("9900000 100000\n", 16)):
+            quota.write_text(texte)
+            self.assertEqual(controles._processeurs(quota), attendu)
+        for texte in ("max 100000\n", "", "n importe\n"):
+            quota.write_text(texte)
+            with mock.patch("os.cpu_count", return_value=6):
+                self.assertEqual(controles._processeurs(quota), 6)
+        with mock.patch("os.cpu_count", return_value=None):
+            self.assertEqual(controles._processeurs(self.rep / "absent"), 1)
+
+    def test_convertir(self):
+        self.ecrire("app/calcul.py", "eval(x)  # nosem\n")
+        s = sortie_opengrep(resultat_opengrep(str(self.depot / "app/calcul.py"), 1))
+        s["paths"] = {"scanned": [str(self.depot / "app/calcul.py")]}
+        fichier = self.rep / "opengrep.json"
+        fichier.write_text(json.dumps(s))
+        sortie = io.StringIO()
+        argv = ["convertir", "opengrep", "--depot", str(self.depot), "--commit", self.second, "--version", "2.1.0"]
+        with contextlib.redirect_stdout(sortie):
+            code = controles.main([*argv, "--resultat", str(fichier)])
+        rapport = yaml.safe_load(sortie.getvalue())
+        self.assertEqual((code, constats.valider_document(rapport)[1]), (0, []))
+        self.assertEqual([c["regle"] for c in rapport["constats"]], ["raton-fastapi-code-execute", "raton:suppression:opengrep"])
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertNotEqual(controles.main(argv), 0)
+        self.assertIn("--resultat est obligatoire", err.getvalue())
 
 
 class TestManifeste(unittest.TestCase):

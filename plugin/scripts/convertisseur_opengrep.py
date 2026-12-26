@@ -207,6 +207,17 @@ def _valeurs_nommees(texte, chaines):
     return res
 
 
+class _Connus(tuple):
+    """Secrets trouvés par ailleurs, prêts à être cherchés dans chaque texte."""
+
+
+def _connus(connus):
+    """Les secrets assez longs pour être cherchés, et chaque ligne d'un secret qui en a plusieurs."""
+    if isinstance(connus, _Connus):
+        return connus
+    return _Connus(sorted({l.strip() for s in connus for l in (s, *s.splitlines()) if len(l.strip()) >= SECRET_CONNU_MIN}))
+
+
 def _morceaux(texte, secret, connus=(), valeurs=(), prose=False):
     """Morceaux à masquer, triés et disjoints. `valeurs` : ce que la même alerte a montré être
     peut-être un secret, à masquer où que ce soit. `prose` : un message, pas du code."""
@@ -223,8 +234,7 @@ def _morceaux(texte, secret, connus=(), valeurs=(), prose=False):
         dans_une_chaine = not prose and i < len(chaines) and chaines[i][0] <= m.start()
         if dans_une_chaine or re.search(r"[0-9]", m.group(0)):
             res.append(m.span())
-    for v in {*valeurs, *(l.strip() for s in connus if len(s) >= SECRET_CONNU_MIN for l in (s, *s.splitlines())
-                          if len(l.strip()) >= SECRET_CONNU_MIN)}:
+    for v in {*valeurs, *_connus(connus)}:
         i = texte.find(v) if v else -1
         while i >= 0:
             res.append((i, i + len(v)))
@@ -342,6 +352,12 @@ def _prefixes(racines):
     return [str(Path(r).resolve()) for r in racines] + [str(r) for r in racines]
 
 
+def fichiers_lus(sortie: dict, racines: Sequence[str]) -> list[str]:
+    """Fichiers du dépôt qu'Opengrep dit avoir lus."""
+    prefixes = _prefixes(racines)
+    return [f for p in _valider(sortie)["paths"]["scanned"] if (f := _chemin_du_depot(p, prefixes))]
+
+
 # --- Erreurs --------------------------------------------------------------------------
 
 
@@ -349,7 +365,7 @@ def erreurs(sortie: dict, racines: Sequence[str], connus: Collection[str] = ()) 
     """Erreurs graves, qui mettent le contrôle en échec, puis (fichier, motif) non vérifiés.
     Une erreur est grave si elle vise une règle, ou si son niveau l'est et qu'elle ne désigne
     aucun fichier de l'application."""
-    racines = _prefixes(racines)
+    racines, connus = _prefixes(racines), _connus(connus)
     graves, delais, non_verifies = [], {}, {}
     for e in _valider(sortie)["errors"]:
         type_ = e.get("type")
@@ -559,7 +575,7 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
     identifiant ajoutés à la fin ; `non_verifies` : (élément, motif) qu'Opengrep n'a pas vus ;
     `connus` : secrets trouvés par ailleurs, à masquer."""
     _valider(sortie)
-    prefixes = _prefixes(racines)
+    prefixes, connus = _prefixes(racines), _connus(connus)
     groupes, ignores = _groupes(sortie["results"], prefixes)
     fichiers = _Fichiers(depot, connus)
     trouves, ecartes = [], []
@@ -571,7 +587,7 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
             ecartes.append(_masquer_message(regle, connus))
     trouves.sort(key=lambda c: (-RANG_RATON[c["severite"]], not c["regle"].startswith(PREFIXE_MAISON), c["regle"]))
     trouves += [dict(c) for c in supplementaires]
-    lus = [f for p in sortie["paths"]["scanned"] if (f := _chemin_du_depot(p, prefixes))]
+    lus = fichiers_lus(sortie, racines)
     declares = [*erreurs(sortie, racines, connus)[1], *non_verifies]
     return {
         "format": "raton/rapport/v0",
@@ -591,7 +607,7 @@ def brut_opengrep(sortie: dict, racines: Sequence[str], connus: Collection[str] 
     """Copie de la sortie sans secret ni chemin du job. Les textes des variables d'une règle ne
     disent pas à quel nom ils étaient donnés : toutes leurs chaînes sont masquées."""
     _valider(sortie)
-    prefixes = _prefixes(racines)
+    prefixes, connus = _prefixes(racines), _connus(connus)
 
     def chemin(p):
         return _chemin_du_depot(p, prefixes) or "(hors du dépôt)"
