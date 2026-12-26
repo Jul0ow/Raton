@@ -4,6 +4,7 @@ import { pool } from "./base";
 import { lireAdresse } from "./configuration";
 
 const HOTE = "sirh.example.com";
+const PORT = 8443;
 
 export async function GET(request: Request, contexte: { params: Promise<{ id: string }> }) {
   const { id } = await contexte.params;
@@ -30,6 +31,12 @@ export async function POST(request: Request) {
   await fetch(`${serveur}/fournisseurs/${id}`);
   // ruleid: raton-nextjs-adresse-choisie
   await fetch(`https://${serveur}/fournisseurs/${id}`);
+  // ruleid: raton-nextjs-adresse-choisie
+  await fetch(`https://${HOTE}:${serveur}/fournisseurs/12`);
+  // ruleid: raton-nextjs-adresse-choisie
+  await fetch(`https://${lireAdresse()}:${serveur}/fournisseurs/12`);
+  // ok: raton-nextjs-adresse-choisie
+  await fetch(`https://${HOTE}:${PORT}/fournisseurs/${id}`);
   // ruleid: raton-nextjs-adresse-choisie
   return fetch(serveur + "/fournisseurs/" + id);
 }

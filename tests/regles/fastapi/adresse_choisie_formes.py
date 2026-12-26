@@ -70,4 +70,8 @@ def d(serveur: str, matricule: str):
     # ruleid: raton-fastapi-adresse-choisie
     httpx.get(f"https://{serveur}.example.com/salaries")
     # ruleid: raton-fastapi-adresse-choisie
+    httpx.get(f"https://{HOTE}:{serveur}/salaries/12")
+    # ruleid: raton-fastapi-adresse-choisie
+    httpx.get(f"https://{lire_adresse()}:{serveur}/salaries/12")
+    # ruleid: raton-fastapi-adresse-choisie
     return httpx.get(serveur + "/salaries/" + matricule)
