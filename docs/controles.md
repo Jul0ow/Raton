@@ -810,8 +810,10 @@ Mesuré sur [`opengrep/opengrep-rules`](https://github.com/opengrep/opengrep-rul
 
 *D'où vient la donnée :*
 
-- **FastAPI** : paramètres des fonctions de route (chemin, requête, formulaire, en-tête, cookie, corps, modèle Pydantic), `Request`, nom d'un fichier envoyé. Sont écartés les paramètres `Depends(...)` et `Security(...)`, et les types qui ne peuvent pas porter d'attaque : nombres, booléens, dates, UUID ;
-- **Next.js** : gestionnaires de route (`route.ts`), `pages/api`, fonctions `"use server"`, `params` et `searchParams` des pages, `cookies()` et `headers()`.
+- **FastAPI** : paramètres des fonctions de route (chemin, requête, formulaire, en-tête, cookie, corps, modèle Pydantic), `Request`, nom d'un fichier envoyé. Sont écartés les paramètres `Depends(...)` et `Security(...)`, et les types qui ne peuvent pas porter d'attaque : nombres, booléens, dates, UUID, listes et unions qui ne contiennent que ceux-là ;
+- **Next.js** : gestionnaires de route (`route.ts`), `pages/api`, fonctions `"use server"`, `params` et `searchParams` des pages, `cookies()` et `headers()`. De l'adresse demandée, seuls comptent le chemin et la recherche : le serveur est celui de l'application.
+
+*Ce qui la rend sûre :* une conversion en nombre, une table de correspondance, ou une vérification dans une liste (`if tri not in TRIS`). La vérification ne compte que si elle quitte la fonction ou remplace la valeur par une constante, et seulement pour le code qui la suit. Pour une adresse, un début fixe : `https://sirh.example.com/…`, ou `{adresse}/…` quand l'adresse ne vient pas de l'appelant.
 
 *Où elle ne doit pas arriver telle quelle :*
 
@@ -837,6 +839,7 @@ Mesuré sur [`opengrep/opengrep-rules`](https://github.com/opengrep/opengrep-rul
 
 - une donnée qui passe par une dépendance (`filtre: Filtre = Depends(lire_filtre)`), alors que les paramètres de `lire_filtre` viennent de l'appelant ;
 - une requête SQL envoyée à un objet dont le nom n'évoque pas une base (`session`, `db`, `cur`, `pool`… sont reconnus), sauf si elle passe par `text()` ;
+- une vérification dont le `return` ou le `raise` dépend d'une autre condition, à l'intérieur du premier `if` : Opengrep la croit complète ;
 - un secret par défaut donné à une fonction dont le nom n'évoque pas la configuration (`env`, `config`, `settings`… sont reconnus) ;
 - en TypeScript, un import absolu que permet `baseUrl` sans `paths` : la donnée n'est pas suivie jusqu'au fichier importé.
 
@@ -858,9 +861,11 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 | `scan --config <publiées> --config <maison>` | règles locales seulement : rien n'est demandé au registre en ligne |
 | `--no-rewrite-rule-ids` | garde les identifiants choisis |
 | `--disable-nosem` | les marqueurs `nosem`, `nosemgrep` et `noopengrep` ne font rien taire |
-| `--semgrepignore-filename <nom tiré au hasard>` | aucun `.semgrepignore` du dépôt n'est lu, dans aucun dossier. Un fichier vide de ce nom est posé à la racine de la copie : sans lui, Opengrep appliquerait sa propre liste et sauterait `vendor/`, `build/`, `dist/`, `tests/` et `*.min.js`, où un auteur pourrait cacher du code. Le nom change à chaque revue, pour que l'auteur ne puisse pas le deviner |
+| `--semgrepignore-filename <nom tiré au hasard>` | aucun `.semgrepignore` du dépôt n'est lu, dans aucun dossier. Un fichier vide de ce nom est posé à la racine de la copie : sans lui, Opengrep appliquerait sa propre liste et sauterait `vendor/`, `build/`, `dist/` ou `tests/`, où un auteur pourrait cacher du code. Le nom change à chaque revue, pour que l'auteur ne puisse pas le deviner |
 | `--no-git-ignore` | ne dépend d'aucun dépôt git |
+| `--include "*"` | garde tous les fichiers. Sans cette option, Opengrep saute les `.min.js`, même quand sa liste d'exclusion est vide |
 | `--taint-intrafile`, `--enable-interfile` | suit une donnée d'une fonction à l'autre, puis d'un fichier à l'autre pour les règles qui le demandent |
+| `--interfile-timeout 120` | deux minutes par règle pour ce suivi, que `--timeout` ne limite pas. Une règle arrêtée est nommée dans le rapport |
 | `--max-target-bytes` à 20 Mo | la limite de la vérification des preuves, au lieu de 1 Mo |
 | `--timeout 10 --timeout-threshold 3` | dix secondes par règle et par fichier ; après trois dépassements, le fichier est abandonné, et nommé dans le rapport |
 | `--jobs` au nombre de processeurs accordés au job | par défaut, Opengrep en prend jusqu'à seize, sans tenir compte de la limite du job |
@@ -868,13 +873,15 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 
 **L'analyse d'un fichier à l'autre est récente** (version 2.0, novembre 2026). Elle compte ici : une route est souvent dans un fichier et la requête SQL dans un autre. Sur GitHub, elle trouve les défauts des exemples, en Python comme en TypeScript, et ceux d'`annuaire-fournisseurs`.
 
+**Les fichiers aux lignes géantes sont analysés à part.** Opengrep recopie dans chaque résultat la ligne entière où il se trouve. Pour un paquet JavaScript compressé, d'une seule ligne, c'est tout le fichier à chaque fois : 200 résultats dans un fichier de 1 Mo donnent 200 Mo. Les fichiers qui ont une ligne de plus de 200 ko passent donc dans une seconde analyse, avec les mêmes règles. Le nombre de résultats par fichier y est borné pour que la sortie ne dépasse pas 500 Mo ; un fichier qui en a plus n'en donne aucun. Une donnée n'est pas suivie entre ces fichiers et le reste du code. Le rapport nomme chacun de ces fichiers, et si la seconde analyse échoue, la première demeure.
+
 **Les `tsconfig.json` sont remplacés dans la copie.** Pour suivre une donnée d'un fichier à l'autre, Opengrep lit ceux de l'application : leurs `exclude`, qui permettraient à l'auteur d'y soustraire des fichiers, et les alias d'import (`@/lib/db`) du seul qui est à la racine. Raton les retire et en met un seul, à la racine, avec les alias de tous et aucun `exclude`. Un `tsconfig.json` illisible est nommé dans le rapport. Si deux applications du même dépôt donnent le même alias à des dossiers différents, Opengrep garde le premier dossier où le fichier demandé existe : une donnée peut alors être suivie dans la mauvaise application. Raton met d'abord les dossiers du `tsconfig.json` de la racine, et nomme l'alias dans le rapport.
 
 **Codes de sortie.** 0 quand tout s'est bien passé, y compris avec des constats, des dépassements de temps ou des fichiers mal lus, qui figurent dans `errors`. Tout autre code est un échec du contrôle, sauf si la sortie est lisible et que chaque erreur grave désigne un fichier de l'application : ce fichier est alors déclaré non vérifié, pour qu'un seul fichier piégé ne fasse pas perdre l'analyse. Une règle illisible est toujours un échec.
 
 ### Conversion
 
-**Un constat par règle**, avec une preuve par endroit, vingt au plus et le nombre des autres : c'est le [guide des constats](../plugin/references/constats.md), « un même défaut vu à plusieurs endroits fait un seul constat ». Une erreur répétée dix fois ne coûte donc qu'une fois à la note.
+**Un constat par règle**, avec une preuve par endroit, vingt au plus et le nombre des autres. Un endroit que rien ne permet de citer est nommé dans le périmètre, avec sa ligne : c'est le [guide des constats](../plugin/references/constats.md), « un même défaut vu à plusieurs endroits fait un seul constat ». Une erreur répétée dix fois ne coûte donc qu'une fois à la note.
 
 | Champ | Valeur |
 |---|---|
@@ -885,11 +892,11 @@ Opengrep tourne sur la même copie de l'arbre que Trivy, sans les dépendances i
 | `titre`, `description` | en français pour les règles maison. Pour une règle publiée, un titre français tiré de la CWE, puis le message d'origine, en anglais |
 | `preuves` | `code` : fichier, lignes et extrait de l'appel dangereux. Pour une donnée suivie, la description dit d'où elle vient |
 
-- **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE, ou une CWE voisine (77, 78 et 88 par exemple), n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports.
+- **Pas de doublon.** Un endroit déjà signalé par une règle maison pour la même CWE, ou une CWE voisine (77, 78 et 88 par exemple), n'est pas repris par une règle publiée. Un secret que Betterleaks trouve aussi ne compte qu'une fois dans la note, qui rapproche les rapports. Deux secrets que Betterleaks distingue en restent deux, même si un seul constat d'Opengrep les couvre.
 - **Aucun secret ne sort.** La sortie d'Opengrep cite les lignes du code et la valeur des variables de la règle. Pour une CWE de secret, toutes les chaînes de l'extrait sont masquées ; ailleurs, les longues valeurs, celles données à un nom de secret (`password=…`) et les secrets que Betterleaks vient de trouver. La sortie conservée, `brut/opengrep.json`, subit le même traitement.
 - **Un dossier `tests/` compte comme le reste** : rien n'empêche l'application de l'importer. La mesure dira si cela fait trop de fausses alertes.
 
-**Demandes d'ignorer.** Les marqueurs et les `.semgrepignore`, partout dans l'arbre, sont signalés comme pour les autres outils : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:opengrep`.
+**Demandes d'ignorer.** Les marqueurs et les `.semgrepignore`, partout dans l'arbre, sont signalés comme pour les autres outils : constat `injection_relecteurs`, de sévérité basse, règle `raton:suppression:opengrep`. Seules les dépendances installées sont laissées de côté, comme dans l'analyse. La ligne est citée sans ses chaînes ni les secrets de Betterleaks : une demande d'ignorer accompagne souvent un secret.
 
 ### Périmètre déclaré non vérifié
 
@@ -923,7 +930,7 @@ Le cas [`annuaire-fournisseurs`](../corpus/annuaire-fournisseurs/), une applicat
 
 `reservation-salles` attend aussi de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
 
-Dans GitHub Actions, le vrai Opengrep relit les quatre cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Première mesure, le 2026-12-26 :
+Dans GitHub Actions, le vrai Opengrep relit les quatre cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Il relit aussi un petit dépôt témoin, écrit par ce script : un défaut dans chaque endroit qu'Opengrep saute par défaut (`vendor/`, `build/`, `dist/`, `tests/`, un dossier caché, un `.min.js`) et cent dans un fichier d'une seule ligne de 1 Mo. Tous doivent être signalés. Première mesure, le 2026-12-26 :
 
 | Cas | Attendus de l'analyse statique | Trouvés | En trop | Durée |
 |---|---|---|---|---|
