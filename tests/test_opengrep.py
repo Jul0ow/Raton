@@ -189,6 +189,28 @@ class TestExtraits(Base):
         c = self.constat(resultat(fichier="app/long.py", ligne=1, fin=400))
         self.assertEqual((c["preuves"][0]["lignes"], c["preuves"][0]["extrait"]), ([1, 1], "appel("))
 
+    def test_plage_trop_longue_sans_rien_a_la_premiere_ligne(self):
+        self.ecrire("app/x.py", 'session.execute(\n    f"""\n' + "    SELECT nom FROM fournisseur\n" * 25 + '    WHERE nom = {nom}\n    """\n)\n')
+        c = self.constat(resultat(fichier="app/x.py", ligne=2, fin=29))
+        self.assertEqual((c["preuves"][0]["lignes"], c["preuves"][0]["extrait"]), ([2, 3], 'f"""\nSELECT nom FROM fournisseur'))
+        # Rien à citer dans les vingt premières lignes : le constat est déclaré perdu.
+        self.ecrire("app/x.py", "\n" * 30)
+        self.assertEqual(self.rapport(resultat(fichier="app/x.py", ligne=1, fin=30))["constats"], [])
+
+    def test_endroit_perdu_declare(self):
+        """Un endroit que rien ne permet de citer, à côté d'un autre : il ne disparaît pas."""
+        r = self.rapport(resultat(), resultat(ligne=500), resultat(fichier="absent.py", ligne=3))
+        c, = r["constats"]
+        self.assertEqual(len(c["preuves"]), 1)
+        self.assertIn("(3 endroits)", c["titre"])
+        self.assertIn("2 autres endroits ne sont pas cités.", c["description"])
+        motif = f"signalé par {SQL} : endroit introuvable, ou sans rien à citer une fois masqué"
+        declares = {n["element"]: n["motif"] for n in r["perimetre"]["non_verifie"]}
+        self.assertEqual((declares.get("app/depot.py:500"), declares.get("absent.py:3")), (motif, motif))
+        r = self.rapport(resultat(), *(resultat(ligne=500 + i) for i in range(30)))
+        self.assertEqual(sum(n["motif"] == motif for n in r["perimetre"]["non_verifie"]), 21)
+        self.assertIn({"element": "10 autre(s) endroit(s)", "motif": motif}, r["perimetre"]["non_verifie"])
+
     def test_plusieurs_lignes(self):
         self.ecrire("app/x.py", "def f():\n    subprocess.run(\n        commande,\n        shell=True,\n    )\n")
         c = self.constat(resultat(fichier="app/x.py", ligne=2, fin=5))

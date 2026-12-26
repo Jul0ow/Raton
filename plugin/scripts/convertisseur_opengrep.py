@@ -107,7 +107,8 @@ TITRE_PAR_DEFAUT = "Faille signalée par Opengrep"
 
 PREUVES_MAX = 20
 TRAJETS_MAX = 5
-LIGNES_CITEES = 20  # au-delà, seule la première ligne est citée
+PERDUS_DECLARES = 20
+LIGNES_CITEES = 20  # au-delà, seules les premières lignes sont citées
 EXTRAIT_LONG = 1500
 FENETRE = (80, 200)  # caractères cités avant et après le début d'un appel, dans une très longue ligne
 MESSAGE_MAX = 1200
@@ -455,13 +456,29 @@ class _Fichiers:
 
 
 def _preuve(fichiers: _Fichiers, relatif, r, secret, categorie):
-    """La preuve de l'endroit signalé ; None s'il est introuvable ou si rien de citable n'en reste."""
+    """La preuve de l'endroit signalé ; None s'il est introuvable ou si rien de citable n'en reste.
+    D'un endroit trop long, les premières lignes, jusqu'à ce qu'elles disent quelque chose."""
     lignes = fichiers.lignes(relatif)
     debut, fin = r["start"]["line"], r["end"]["line"]
     if lignes is None or not 1 <= debut <= fin or debut > len(lignes):
         return None
-    if fin > len(lignes) or fin - debut >= LIGNES_CITEES or sum(len(l) for _, l in lignes[debut - 1:fin]) > EXTRAIT_LONG:
-        fin = debut
+
+    def court(derniere):
+        return sum(len(l) for _, l in lignes[debut - 1:derniere]) <= EXTRAIT_LONG
+
+    if fin <= len(lignes) and fin - debut < LIGNES_CITEES and court(fin):
+        return _citation(fichiers, relatif, r, debut, fin, secret, categorie)
+    for derniere in range(debut, min(fin, len(lignes), debut + LIGNES_CITEES - 1) + 1):
+        if derniere > debut and not court(derniere):
+            return None
+        if p := _citation(fichiers, relatif, r, debut, derniere, secret, categorie):
+            return p
+    return None
+
+
+def _citation(fichiers, relatif, r, debut, fin, secret, categorie):
+    """La preuve qui cite les lignes debut à fin ; None si rien de citable n'en reste."""
+    lignes = fichiers.lignes(relatif)
     texte = "\n".join(l for _, l in lignes[debut - 1:fin])
     morceaux = fichiers.morceaux(relatif, debut, fin, texte, secret)
     a, b = 0, len(texte)
@@ -527,22 +544,24 @@ def _groupes(resultats, racines):
 
 
 def _constat(regle, lieux, fichiers, racines):
+    """(constat, endroits que rien ne permet de citer)."""
     extra = lieux[0][4]
     maison = regle.startswith(PREFIXE_MAISON)
     cwe = extra["cwe"][0] if extra["cwe"] else None
     categorie = "secret_expose" if cwe in CWE_SECRET else "controle_acces" if cwe in CWE_ACCES else "vulnerabilite"
     secret = bool(CWE_MASQUEES & set(extra["cwe"]))
-    preuves, trajets, n = [], [], 0
+    preuves, trajets, perdus = [], [], []
     for fichier, debut, _, r, e in lieux:
         if len(preuves) < PREUVES_MAX:
             p = _preuve(fichiers, fichier, r, secret, categorie)
             if p is None:
+                perdus.append(f"{fichier}:{debut}")
                 continue
             preuves.append(p)
             source = _source(e["trajet"], racines)
             if source and source != f"{fichier}:{debut}":
                 trajets.append(f"{fichier}:{debut}, depuis {source}")
-        n += 1
+    n = len(lieux)
     message = _masquer_message(extra["message"], fichiers.connus, _valeurs_a_cacher(extra, secret))
     message = message[:MESSAGE_MAX - 1].rstrip("* ") + "…" if len(message) > MESSAGE_MAX else message
     description = [message or "Aucune explication fournie par la règle."]
@@ -552,7 +571,8 @@ def _constat(regle, lieux, fichiers, racines):
         autres = f" ; {len(trajets) - TRAJETS_MAX} autre(s) trajet(s)" if len(trajets) > TRAJETS_MAX else ""
         description.append(f"Trajet de la donnée : {' ; '.join(trajets[:TRAJETS_MAX])}{autres}."[:600])
     if n > len(preuves):
-        description.append(f"{n - len(preuves)} autres endroits ne sont pas cités.")
+        autres = n - len(preuves)
+        description.append(f"{autres} autres endroits ne sont pas cités." if autres > 1 else "Un autre endroit n'est pas cité.")
     titre = (extra["titre"] if maison else None) or TITRES_CWE.get(cwe, TITRE_PAR_DEFAUT)
     c = {
         "categorie": categorie,
@@ -564,14 +584,17 @@ def _constat(regle, lieux, fichiers, racines):
     }
     if cwe:
         c["cwe"] = cwe
-    return {**c, "preuves": preuves}
+    return {**c, "preuves": preuves}, perdus
+
+
+SANS_PREUVE = "endroit introuvable, ou sans rien à citer une fois masqué"
 
 
 def _liste(mots):
     return " et ".join(filter(None, [", ".join(mots[:-1]), mots[-1]]))
 
 
-def _perimetre(lus, ignores, ecartes, non_verifies):
+def _perimetre(lus, ignores, ecartes, perdus, non_verifies):
     nombre = Counter(l for f in lus if (l := LANGAGE_DE.get(PurePosixPath(f).suffix.lower())))
     verifie = []
     for langages, regles in ([l for l in EXTENSIONS if l in MAISON and nombre[l]], "règles publiées et règles de Raton"), \
@@ -584,8 +607,12 @@ def _perimetre(lus, ignores, ecartes, non_verifies):
                     for l in EXTENSIONS if l not in MAISON and nombre[l]]
     if ignores:
         non_verifie.append({"element": f"{ignores} résultat(s) d'Opengrep", "motif": "chemin hors du dépôt : ignoré(s)"})
-    non_verifie += [{"element": f"constat écarté : {regle}"[:200], "motif": "endroit introuvable, ou sans rien à citer une fois masqué"}
-                    for regle in sorted(ecartes)]
+    non_verifie += [{"element": f"constat écarté : {regle}"[:200], "motif": SANS_PREUVE} for regle in sorted(ecartes)]
+    for regle, lieux in sorted(perdus.items()):
+        motif = f"signalé par {regle[:100]} : {SANS_PREUVE}"
+        non_verifie += [{"element": lieu[-200:], "motif": motif} for lieu in lieux[:PERDUS_DECLARES]]
+        if len(lieux) > PERDUS_DECLARES:
+            non_verifie.append({"element": f"{len(lieux) - PERDUS_DECLARES} autre(s) endroit(s)", "motif": motif})
     non_verifie += [{"element": e[:200], "motif": m[:200]} for e, m in non_verifies]
     return {"verifie": verifie or ["aucun fichier de code à analyser"], "non_verifie": non_verifie}
 
@@ -601,9 +628,11 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
     prefixes, connus = _prefixes(racines), secrets_connus(connus)
     groupes, ignores = _groupes(sortie["results"], prefixes)
     fichiers = _Fichiers(depot, connus)
-    trouves, ecartes = [], []
+    trouves, ecartes, perdus = [], [], {}
     for regle, lieux in groupes.items():
-        c = _constat(regle, lieux, fichiers, prefixes)
+        c, sans_preuve = _constat(regle, lieux, fichiers, prefixes)
+        if sans_preuve:
+            perdus[_masquer_message(regle, connus)] = sans_preuve
         if c["preuves"] and constats.constat_au_format(c):
             trouves.append(c)
         else:
@@ -622,7 +651,7 @@ def rapport_opengrep(depot: Path, commit: str, version: str, sortie: dict, date:
         "producteur": {"type": "outil", "nom": "opengrep", "version": str(version)[:100]},
         "commit": commit,
         "date": date or maintenant(),
-        "perimetre": _perimetre(lus, ignores, ecartes, declares),
+        "perimetre": _perimetre(lus, ignores, ecartes, perdus, declares),
         "constats": [{"id": f"S{i:02d}", **{k: v for k, v in c.items() if k != "id"}} for i, c in enumerate(trouves, 1)],
     }
 

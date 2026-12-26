@@ -1723,6 +1723,17 @@ class TestAnalyseStatique(AnalyseTemporaire):
         self.assertIn('c = connect("***", "***") # nosemgrep', texte)
         self.assertIn("dossier-***-prive/", texte)
 
+    def test_marqueurs_des_dependances_installees(self):
+        """Opengrep ne lit pas node_modules/ : une demande qui s'y trouve ne vient pas de l'auteur."""
+        for f in ("node_modules/x/a.js", "web/node_modules/y/b.js"):
+            self.ecrire(f, "appel();  // nosemgrep\n")
+        self.ecrire("outils/pyvenv.cfg", "home = /usr\n")
+        self.ecrire("outils/lib/python3.13/site-packages/z/a.py", "x = 1  # nosemgrep\n")
+        self.assertEqual(controles.suppressions(self.depot, "opengrep"), [])
+        self.ecrire("vendor/a.js", "appel();  // nosemgrep\n")
+        c, = controles.suppressions(self.depot, "opengrep")
+        self.assertEqual([p["fichier"] for p in c["preuves"]], ["vendor/a.js"])
+
     def test_marqueurs_ligne_piegee(self):
         for texte in ("#" * 900_000, "nosem " * 150_000, "# x " * 200_000 + "nosem"):
             self.ecrire("a.py", texte + "\n")

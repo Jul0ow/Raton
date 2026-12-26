@@ -127,6 +127,17 @@ class TestRegroupement(unittest.TestCase):
         groupes = note.regrouper([rapport("secrets", [constat("S1", "secret_expose"), constat("S2", "secret_expose", lignes=(11, 11))])])
         self.assertEqual([g["ref"] for g in groupes], ["secrets#1:S1", "secrets#1:S2"])
 
+    def test_deux_constats_reunis_par_un_autre_rapport(self):
+        """Un constat d'Opengrep, qui regroupe les endroits d'une règle, touche les deux secrets de
+        Betterleaks : ils restent deux secrets."""
+        large = constat("S01", "secret_expose")
+        large["preuves"] += constat("S01", "secret_expose", fichier="app/autre.py")["preuves"]
+        secrets = rapport("secrets", [constat("R01", "secret_expose"), constat("R02", "secret_expose", fichier="app/autre.py")])
+        for rapports in ([secrets, rapport("sast", [large])], [rapport("sast", [large]), secrets]):
+            groupes = note.regrouper(rapports)
+            self.assertEqual(sorted(len(g["aussi"]) for g in groupes), [0, 1])
+            self.assertEqual(sum(g["ref"].startswith("secrets") or any(a.startswith("secrets") for a in g["aussi"]) for g in groupes), 2)
+
     def test_autre_categorie_ou_autre_endroit_distincts(self):
         rapports = [
             rapport("revue_informee", [constat("R01")], passe=1),

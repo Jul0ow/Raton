@@ -142,14 +142,16 @@ def _fenetre(ligne, rayon=150):
 # --- Lecture du dépôt ----------------------------------------------------------
 
 
-def fichiers_texte(depot: Path):
-    """(chemin relatif, lignes) de chaque fichier texte du dépôt, hors .git. Les liens
-    symboliques ne sont jamais suivis : ils pourraient désigner un fichier du job."""
+def fichiers_texte(depot: Path, sans_dependances: bool = False):
+    """(chemin relatif, lignes) de chaque fichier texte du dépôt, hors .git et, avec
+    `sans_dependances`, hors des dépendances installées. Les liens symboliques ne sont jamais
+    suivis : ils pourraient désigner un fichier du job."""
     depot = Path(depot)
     vus = 0
     for racine, reps, fichiers in os.walk(depot, followlinks=False):
         rel = Path(racine).relative_to(depot)
-        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r)))
+        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r))
+                         and not (sans_dependances and dependances.dossier_de_dependances(os.path.join(racine, r), r)))
         for nom in sorted(fichiers):
             chemin = Path(racine) / nom
             try:
@@ -387,7 +389,7 @@ def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
     marqueur, option = MARQUEURS_SUPPRESSION.get(outil, (None, None))
     if marqueur:
         trouves = []
-        for rel, lignes in fichiers_texte(depot):
+        for rel, lignes in fichiers_texte(depot, sans_dependances=outil == "opengrep"):  # comme la copie qu'il lit
             for i, l in enumerate(lignes, 1):
                 if texte := _marqueur(outil, rel, l, connus):
                     trouves.append((rel, i, texte))

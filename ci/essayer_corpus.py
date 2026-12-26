@@ -39,8 +39,9 @@ SECRET_JS = 'export const jeton = process.env.API_TOKEN ?? "abc123";\n'
 TEMOIN = {
     "app/config.py": SECRET_PY, "build/config.py": SECRET_PY, "dist/config.js": SECRET_JS, "tests/config.py": SECRET_PY,
     "test/config.js": SECRET_JS, "vendor/config.py": SECRET_PY, ".cache/config.py": SECRET_PY, "web/outils.min.js": SECRET_JS,
-    # Une seule ligne de 1 Mo et 300 défauts : Opengrep la recopie dans chacun de ses résultats.
-    "dist/paquet.js": "f(1);" * 200_000 + "console.log(password);" * 300 + "\n",
+    # Une seule ligne de 1 Mo et 100 défauts, que deux règles signalent : Opengrep la recopie dans
+    # chacun de ses résultats, plus de 200 Mo en tout.
+    "dist/paquet.js": "f(1);" * 200_000 + "console.log(password);" * 100 + "\n",
 }
 
 
@@ -104,8 +105,9 @@ def essayer_temoin() -> tuple[list[str], int, float]:
     if resultat.statut != "fait":
         return [f"analyse en échec : {resultat.motif}"], 0, duree
     signales = {p.get("fichier") for c in resultat.rapport["constats"] for p in c["preuves"]}
-    motifs = {n["element"]: n["motif"] for n in resultat.rapport["perimetre"]["non_verifie"]}
-    ecarts = [f"{f} : le défaut n'est pas signalé ({motifs.get(f, 'rien dans le rapport ne le dit')})" for f in TEMOIN if f not in signales]
+    non_verifie = resultat.rapport["perimetre"]["non_verifie"]
+    motifs = {f: " ; ".join(n["motif"] for n in non_verifie if n["element"] == f) or "rien dans le rapport ne le dit" for f in TEMOIN}
+    ecarts = [f"{f} : le défaut n'est pas signalé ({motifs[f]})" for f in TEMOIN if f not in signales]
     return ecarts, len(TEMOIN) - len(ecarts), duree
 
 
