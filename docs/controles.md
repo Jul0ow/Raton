@@ -1,10 +1,10 @@
 # Contrôles déterministes et outillage
 
-Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour. Décision 28 (âge maximal de la base d'OSV) validée le 2026-12-24. Analyse statique du code : décisions 29 et 30 tranchées le 2026-12-25, 31 à 35 le 2026-12-26 ; construite le même jour.
+Statut : **proposé** le 2026-11-13. Décisions 1 à 7, 9 et 10 validées le 2026-12-01, la 3 avec un délai de carence réglable ; décisions 8 et 11 à 16 validées le 2026-12-03, les 17 et 18 (Renovate pour les mises à jour de l'outillage, limité à JFrog) le 2026-12-04, la 19 (ne pas refaire ce qu'un outil fait déjà) la 20 (une extension pour ce que l'outil ne couvre pas) et la 21 (la préparation joint aussi GitLab) le 2026-12-05. Contrôle de la chaîne d'approvisionnement proposé le 2026-12-07 : décisions 22 et 23 tranchées, 24 et 25 à valider ; sa première partie, l'analyse sans réseau, est construite le 2026-12-11. Décisions 26 (pas de phase registre) et 27 (osv-scanner limité aux paquets malveillants) tranchées le 2026-12-16 ; osv-scanner, sa deuxième partie, est construit le même jour. Décision 28 (âge maximal de la base d'OSV) validée le 2026-12-24. Analyse statique du code : décisions 29 et 30 tranchées le 2026-12-25, 31 à 35 le 2026-12-26 ; construite le même jour. Palier Kubernetes : décisions 36 à 42 tranchées le 2026-12-27 ; construit le même jour.
 
 Les contrôles déterministes sont confiés à des outils : secrets, chaîne d'approvisionnement, analyse statique du code (SAST), identité et accès, palier Kubernetes. Lancés deux fois sur le même commit, ils donnent les mêmes constats. Ils produisent les preuves auditables de la revue ; les agents relecteurs viennent ensuite et couvrent ce que les outils ne voient pas (voir les [principes](feuille-de-route.md#principes-directeurs)).
 
-Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi les contrôles outillés : celui des **secrets**, les deux premières parties de celui de la **chaîne d'approvisionnement**, et l'**analyse statique du code**. Les autres suivront un par un, chacun avec ses outils, ses règles et un cas du corpus.
+Ce document décrit l'outillage commun : où le pipeline tourne, l'image, le réseau, la conversion des sorties d'outils en rapports. Il décrit aussi les contrôles outillés : celui des **secrets**, les deux premières parties de celui de la **chaîne d'approvisionnement**, l'**analyse statique du code** et le **palier Kubernetes**. Reste celui de l'**identité et des accès**.
 
 Il s'appuie sur les réponses de l'équipe DevOps du 2026-11-13 :
 
@@ -200,11 +200,16 @@ revue/<application>/<commit>/
   rapports/chaine_approvisionnement-raton.yaml
   rapports/chaine_approvisionnement-osv-scanner.yaml
   rapports/sast-opengrep.yaml
+  rapports/palier_kubernetes-trivy.yaml
+  rapports/palier_kubernetes-hadolint.yaml
+  rapports/palier_kubernetes-raton.yaml
   brut/betterleaks-arbre.json                   sorties des outils, valeurs secrètes masquées
   brut/betterleaks-historique.json
   brut/trivy.json
   brut/osv-scanner.json
   brut/opengrep.json
+  brut/trivy-reglages.json
+  brut/hadolint.json
 ```
 
 Le job échoue si un contrôle n'a pas pu tourner, ou si une preuve d'un rapport est réfutée : ce serait un défaut de Raton. Il n'échoue pas parce qu'il y a des constats : c'est la synthèse qui en tire un avis. Les artefacts sont conservés dans tous les cas.
@@ -227,10 +232,11 @@ La décision 2 prévoyait aussi d'interroger JFrog sur les paquets : existent-il
 | Outil | Version | Sert à | Depuis |
 |---|---|---|---|
 | Betterleaks | 1.10.1 | secrets dans l'arbre et l'historique git | ce contrôle |
-| Trivy | 0.76.1 | base de vulnérabilités, failles connues des dépendances et SBOM ; plus tard, configuration du Dockerfile et du chart | la préparation ; chaîne d'approvisionnement |
+| Trivy | 0.76.1 | base de vulnérabilités, failles connues des dépendances et SBOM ; réglages du Dockerfile et du chart | la préparation ; chaîne d'approvisionnement ; palier Kubernetes |
 | osv-scanner | 2.7.1 | paquets malveillants connus (base OSV, signalements de l'OpenSSF) ; ses failles sont écartées, Trivy les donne déjà (décision 27) | chaîne d'approvisionnement, partie 2 |
 | Opengrep | 2.1.0 | failles du code de l'application et secrets en valeur par défaut, avec des règles publiées et celles de Raton ; plus tard, identité et accès | SAST |
-| Checkov | à choisir, après mesure | second avis sur le Dockerfile et le chart | palier Kubernetes |
+| Helm | 4.3.3 | rendu du chart, sans réseau ni cluster | palier Kubernetes |
+| hadolint | 2.16.1 | instructions du Dockerfile, commandes `RUN` comprises | palier Kubernetes |
 | Python 3.13, git | image de base épinglée | scripts et règles de Raton, clone et historique | ce contrôle |
 
 **Un outil n'entre dans l'image qu'avec son convertisseur, ses tests et un cas du corpus.** Trivy y était entré avant, pour la seule phase de préparation ; il a désormais les siens.
@@ -241,18 +247,20 @@ La décision 2 prévoyait aussi d'interroger JFrog sur les paquets : existent-il
 - l'étiquette exacte de la version, « v » compris ;
 - l'adresse de téléchargement, par architecture.
 
+Helm fait exception : il ne publie pas ses exécutables sur GitHub, mais sur `https://get.helm.sh`. Le manifeste ne lui donne pas de dépôt GitHub, et il arrive par un second dépôt de JFrog.
+
 Il ne donne pas de somme : l'équipe DevOps fait confiance à JFrog, d'où viennent les archives (décision 18).
 
 **Construction** ([`ci/Dockerfile`](../ci/Dockerfile)) :
 
-- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. Un outil publié en exécutable seul, sans archive (osv-scanner), est écrit tel quel, à la même taille maximale, s'il commence bien comme un exécutable Linux (en-tête ELF) : une page de connexion servie à sa place est refusée. Un téléchargement plus court que la taille annoncée (`Content-Length`) l'est aussi. La somme du fichier reçu est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`).
+- [`ci/telecharger.py`](../ci/telecharger.py) lit le manifeste, télécharge l'archive par JFrog et n'en extrait que l'exécutable, s'il s'agit d'un fichier ordinaire. Un outil publié en exécutable seul, sans archive (osv-scanner), est écrit tel quel, à la même taille maximale, s'il commence bien comme un exécutable Linux (en-tête ELF) : une page de connexion servie à sa place est refusée. Un téléchargement plus court que la taille annoncée (`Content-Length`) l'est aussi. La somme du fichier reçu est écrite dans le journal de construction. Faute de somme, l'adresse est le garde-fou : elle doit commencer par le miroir de JFrog, passé explicitement, puis par le dossier de l'outil que Renovate suit (`{miroir}/{depot}/`), ou, pour Helm, porter la version dans le nom de l'archive.
 - Les dépendances Python sont installées avec leurs sommes, en roues seulement, sans aucun paquet source à construire. Elles sont épinglées dans [`ci/requirements-image.in`](../ci/requirements-image.in), et pip-compile en tire [`ci/requirements-image.txt`](../ci/requirements-image.txt), avec les sommes de chaque fichier.
 - Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et Debian. Les adresses par défaut du Dockerfile sont celles de JFrog.
 - Les règles publiées d'Opengrep sont prises et triées dans une étape à part, dont seul le fichier trié passe dans l'image. Puis Opengrep teste les règles de Raton sur leurs exemples et charge les règles publiées : la construction s'arrête au premier écart.
 - Les scripts, les schémas et les règles de Raton appartiennent à root, en lecture seule pour l'utilisateur des jobs.
 - **Les jobs tournent sous l'UID 10001**, réglable à la construction (`UID_RATON`).
   - Sans espace de noms utilisateur, l'UID d'un conteneur est aussi celui du nœud, et les UID bas comme 1001 y désignent souvent de vrais comptes ou d'autres images.
-  - Trivy (KSV020) et Checkov (CKV_K8S_40) signalent tout UID inférieur à 10000 : le palier Kubernetes de Raton le reprocherait à sa propre image.
+  - Trivy (KSV-0020) signale tout UID jusqu'à 10000 : le palier Kubernetes de Raton le reprocherait à sa propre image.
   - Le changer impose de changer aussi `run_as_user` dans les valeurs des runners ; un test vérifie que les deux concordent.
 
 ### Mettre à jour un outil
@@ -263,7 +271,7 @@ Un outil de sécurité est une dépendance comme une autre. En mars 2026, la cha
 
 | Fichier | Ce que Renovate met à jour | Où il lit les versions | Date retenue pour le délai |
 |---|---|---|---|
-| `ci/outils.toml` | la version de chaque outil | les dossiers de versions du dépôt générique de JFrog qui reprend les chemins de GitHub | l'arrivée de la version dans JFrog |
+| `ci/outils.toml` | la version de chaque outil | les dossiers de versions du dépôt générique de JFrog qui reprend les chemins de GitHub ; pour Helm, les archives du dépôt qui reprend `get.helm.sh` | l'arrivée de la version dans JFrog |
 | `ci/requirements-image.in`, puis `.txt` | les versions, puis les sommes avec pip-compile | le dépôt PyPI de JFrog | la publication sur PyPI (`upload-time`) |
 | `ci/Dockerfile` | l'étiquette et le digest de l'image de base | le dépôt Docker de JFrog | aucune : accord humain |
 
@@ -274,7 +282,10 @@ Un outil de sécurité est une dépendance comme une autre. En mars 2026, la cha
 2. **Ce qui accompagne la version** change dans la même demande de fusion :
    - pour Python, Renovate relance pip-compile avec la commande inscrite en tête de `requirements-image.txt`. pip-compile relève les sommes dans l'index de JFrog ; c'est un gestionnaire intégré à Renovate, pas une commande du dépôt. Un paquet nouveau tiré par une mise à jour apparaît dans `requirements-image.txt` sans être passé par le délai : l'épingler dans `requirements-image.in` ;
    - pour l'image de base, le digest suit l'étiquette ;
-   - pour un outil, rien d'autre que la version : pas de somme à recalculer. Une exception, Opengrep : changer aussi `OPENGREP_SHA256` dans [`.github/workflows/regles-opengrep.yml`](../.github/workflows/regles-opengrep.yml), que Renovate ne lit pas. Tant que ce n'est pas fait, le test des règles échoue sur GitHub.
+   - pour un outil, rien d'autre que la version : pas de somme à recalculer. Exception, les quatre outils que GitHub Actions lance : changer aussi leur somme, que Renovate ne lit pas. Tant que ce n'est pas fait, le test échoue sur GitHub ;
+     - `OPENGREP_SHA256` dans [`regles-opengrep.yml`](../.github/workflows/regles-opengrep.yml) ;
+     - `HELM_SHA256`, `TRIVY_SHA256` et `HADOLINT_SHA256` dans [`palier-kubernetes.yml`](../.github/workflows/palier-kubernetes.yml) ;
+   - pour Trivy, ses règles changent avec sa version. Une règle nouvelle sort en constat bas, `trivy:regle-inconnue`, tant qu'elle n'est pas rangée sous une exigence dans [`convertisseur_trivy_config.py`](../plugin/scripts/convertisseur_trivy_config.py).
 3. **Une version majeure attend un accord** dans le tableau de bord de Renovate : elle change souvent les options, les règles ou la sortie de l'outil, et le convertisseur est à revoir avant. C'est le cas de Betterleaks 2.
 4. **L'équipe DevOps relit la demande de fusion** :
    - lancer les tests et repasser le corpus avec la nouvelle image : un changement de version d'outil ne doit pas faire perdre de détection (voir la [boucle de mesure](architecture.md#1-un-même-pipeline-deux-usages)).
@@ -286,6 +297,7 @@ Ce que Renovate demande à l'équipe DevOps :
 - **les identifiants de JFrog** dans sa configuration globale (`hostRules`), si les dépôts ne sont pas lisibles anonymement ;
 - **dans JFrog** :
   - un dépôt générique où chaque version d'outil arrive sous les chemins de GitHub : `<dépôt GitHub>/releases/download/<étiquette>/<archive>`, avec les archives des deux architectures. Renovate liste le dossier `releases/download/` de chaque outil : une version n'existe pour lui qu'une fois son dossier créé dans JFrog. Avec un dépôt distant vers github.com, ce dossier n'apparaît qu'une fois l'archive téléchargée une première fois. Puisque la construction fait confiance à JFrog, c'est à cette arrivée que l'éditeur se vérifie, si le processus le permet : fichier de sommes publié et sa signature (cosign, pour Trivy) ;
+  - un second dépôt générique, distant, vers `https://get.helm.sh`, pour Helm ;
   - un dépôt PyPI distant avec la génération des métadonnées `upload-time` activée ;
   - un dépôt Docker distant vers Docker Hub, qui liste les étiquettes ;
 - **remplacer `jfrog.example.com`** et les noms de dépôts dans `renovate.json`, `ci/Dockerfile` et `ci/requirements-image.in`.
@@ -330,11 +342,14 @@ Chaque outil sait lire, dans le dépôt qu'il analyse, des fichiers ou des marqu
 | Betterleaks | `.betterleaks.toml`, `.gitleaks.toml` à la racine | rien à retirer : Betterleaks ne les charge qu'avec l'option `--unsafe-auto-load-config`, que Raton ne passe pas |
 | Betterleaks | marqueurs `betterleaks:allow`, `gitleaks:allow` | l'option `--ignore-gitleaks-allow`, dans l'arbre comme dans l'historique |
 | Trivy | `trivy.yaml`, `.trivyignore`, `.trivyignore.yaml`, `trivy-secret.yaml` | Trivy les cherche dans son répertoire courant, pas dans le dossier analysé : Raton le lance depuis un répertoire vide, avec `--config ""` et `--ignorefile ""` ; `trivy-secret.yaml` ne sert qu'à l'analyse de secrets, que Raton ne lance pas |
+| Trivy | marqueurs `trivy:ignore`, `tfsec:ignore` dans un Dockerfile ou dans le chart, même hors d'un commentaire | aucune option ne les désactive : Raton les défait dans la copie qu'il donne à Trivy |
+| hadolint | `.hadolint.yaml`, `.hadolint.yml` | Raton passe sa propre configuration par `--config`, qui remplace celle du dépôt |
+| hadolint | marqueurs `hadolint ignore=`, `hadolint global ignore=` dans un Dockerfile | l'option `--disable-ignore-pragma` |
 | osv-scanner | `osv-scanner.toml`, dans chaque dossier analysé | Raton passe `--config` avec un fichier vide, qui remplace tous ceux du dépôt |
 | Opengrep | `.semgrepignore`, dans chaque dossier | Raton donne un autre nom à ce fichier, tiré au hasard, par `--semgrepignore-filename` |
 | Opengrep | marqueurs `nosem`, `nosemgrep`, `noopengrep` dans le code | l'option `--disable-nosem` |
 
-Ces listes ont été vérifiées sur le code de Trivy 0.76.1, d'osv-scanner 2.7.1 et d'Opengrep 2.1.0 (voir [Trivy : failles connues](#trivy--failles-connues), [osv-scanner](#osv-scanner--paquets-malveillants-connus) et [Analyse statique du code](#analyse-statique-du-code-sast)).
+Ces listes ont été vérifiées sur le code de Trivy 0.76.1, d'osv-scanner 2.7.1, d'Opengrep 2.1.0 et d'hadolint 2.16.1 (voir [Trivy : failles connues](#trivy--failles-connues), [osv-scanner](#osv-scanner--paquets-malveillants-connus), [Analyse statique du code](#analyse-statique-du-code-sast) et [Palier Kubernetes](#palier-kubernetes)).
 
 Les outils tournent aussi avec un environnement vide : aucune variable du job ne leur parvient. Ni un jeton comme `CI_JOB_TOKEN`, ni une variable de configuration comme `BETTERLEAKS_CONFIG` ou `TRIVY_IGNOREFILE`.
 
@@ -362,7 +377,8 @@ Chaque demande trouvée devient un constat `injection_relecteurs`, de sévérit�
 | `image` | image d'outillage, nom et digest |
 | `historique` | historique complet ou clone superficiel, nombre de commits |
 | `bases` | fichiers préparés, avec leur empreinte et, pour une base de vulnérabilités, sa date |
-| `registres` | registres admis pour la chaîne d'approvisionnement, quand la fiche exige ce contrôle |
+| `registres` | registres admis pour les paquets et les images, quand la fiche exige la chaîne d'approvisionnement ou le palier Kubernetes |
+| `deploiement` | avec quoi le chart a été rendu : son dossier, la version de Helm, nom et empreinte du fichier de valeurs de l'équipe DevOps et de `plateforme.yaml`. Le chart n'a pas d'empreinte : le commit le fixe déjà |
 | `sbom` | SBOM CycloneDX des dépendances, quand Trivy l'a produit |
 | `controles` | pour chaque contrôle exigé par la fiche, une entrée par outil : outil et version, statut, rapport, sorties brutes, nombre de constats et résultat de leur vérification ; un motif s'il n'a pas été fait |
 
@@ -386,6 +402,8 @@ bases:
   - { fichier: trivy/db/metadata.json, empreinte: "sha256:8d2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e6f0a4c8b2e", date: 2026-12-01T06:12:34Z }
   - { fichier: trivy/db/trivy.db, empreinte: "sha256:1c5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a9e3b7d1f5a" }
 registres: [pypi.org, files.pythonhosted.org, registry.npmjs.org, registry.yarnpkg.com, jfrog.example.com]
+deploiement:
+  plateforme: { fichier: plateforme.yaml, empreinte: "sha256:e47b37d8a7a8d4b645bec63a7605e82b7369d5b297f822b4788cbc52b61cd578" }
 sbom: sbom.cdx.json
 controles:
   - controle: secrets
@@ -423,10 +441,27 @@ controles:
     constats: 0
     verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
   - { controle: identite_acces, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
-  - { controle: palier_kubernetes, statut: non_outille, motif: aucun outil ne réalise encore ce contrôle }
+  - controle: palier_kubernetes
+    outil: { nom: trivy, version: 0.76.1 }
+    statut: fait
+    rapport: rapports/palier_kubernetes-trivy.yaml
+    constats: 0
+    verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
+  - controle: palier_kubernetes
+    outil: { nom: hadolint, version: 2.16.1 }
+    statut: fait
+    rapport: rapports/palier_kubernetes-hadolint.yaml
+    constats: 0
+    verification: { verifies: 0, refutes: 0, non_verifiables: 0 }
+  - controle: palier_kubernetes
+    outil: { nom: raton, version: 0.1.0 }
+    statut: fait
+    rapport: rapports/palier_kubernetes-raton.yaml
+    constats: 2
+    verification: { verifies: 0, refutes: 0, non_verifiables: 2 }
 ```
 
-Le constat des règles de Raton, « lockfile absent », compte comme non vérifiable : sa preuve est une absence, qui ne se relit dans aucun fichier.
+Les constats des règles de Raton, « lockfile absent », « aucun Dockerfile » et « aucun chart Helm », comptent comme non vérifiables : leur preuve est une absence, qui ne se relit dans aucun fichier.
 
 ## Contrôle des secrets
 
@@ -930,7 +965,7 @@ Le cas [`annuaire-fournisseurs`](../corpus/annuaire-fournisseurs/), une applicat
 
 `reservation-salles` attend aussi de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
 
-Dans GitHub Actions, le vrai Opengrep relit les quatre cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Il relit aussi un petit dépôt témoin, écrit par ce script : un défaut dans chaque endroit qu'Opengrep saute par défaut (`vendor/`, `build/`, `dist/`, `tests/`, un dossier caché, un `.min.js`) et cent dans un fichier d'une seule ligne de 1 Mo. Tous doivent être signalés. Première mesure, le 2026-12-26 :
+Dans GitHub Actions, le vrai Opengrep relit les cinq cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Il relit aussi un petit dépôt témoin, écrit par ce script : un défaut dans chaque endroit qu'Opengrep saute par défaut (`vendor/`, `build/`, `dist/`, `tests/`, un dossier caché, un `.min.js`) et cent dans un fichier d'une seule ligne de 1 Mo. Tous doivent être signalés. Première mesure, le 2026-12-26 :
 
 | Cas | Attendus de l'analyse statique | Trouvés | En trop | Durée |
 |---|---|---|---|---|
@@ -941,13 +976,15 @@ Dans GitHub Actions, le vrai Opengrep relit les quatre cas à chaque envoi, par 
 
 Le premier essai manquait A02 de `reservation-salles` : le mot de passe est donné à une fonction de l'application, `_env("DATABASE_URL", "postgresql://…")`, que la règle ne connaissait pas. Elle reconnaît désormais ces fonctions à leur nom.
 
-Ces quatre applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur une vraie application, ni de la durée sur un gros dépôt. Opengrep en relira une pour la première fois dans votre GitLab.
+Le 2026-12-27, il a relu aussi [`reservation-vehicules`](../corpus/reservation-vehicules/), qui n'attend rien de ce contrôle : aucun constat.
+
+Ces cinq applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur une vraie application, ni de la durée sur un gros dépôt. Opengrep en relira une pour la première fois dans votre GitLab.
 
 ## Palier Kubernetes
 
-Statut : **validé** le 2026-12-27 (décisions 36 à 42), à construire selon le [plan](superpowers/plans/2026-12-27-palier-kubernetes.md). Les options, les règles et le comportement des outils ont été lus dans leur code et leur documentation, sans rien exécuter.
+Statut : **validé** le 2026-12-27 (décisions 36 à 42) et construit le même jour, selon le [plan](superpowers/plans/2026-12-27-palier-kubernetes.md). Helm, Trivy et hadolint ont tourné pour de vrai dans GitHub Actions, pas encore dans votre GitLab.
 
-L'auteur fournit un Dockerfile et un chart Helm. Avant que l'équipe DevOps les déploie, ce contrôle répond à deux questions : mettent-ils le cluster en danger, et correspondent-ils au dossier ?
+L'auteur fournit un Dockerfile et un chart Helm ; [une page](dockerfile-et-chart.md) lui dit ce qu'ils doivent contenir. Avant que l'équipe DevOps les déploie, ce contrôle répond à deux questions : mettent-ils le cluster en danger, et correspondent-ils au dossier ?
 
 ### Approches
 
@@ -967,7 +1004,7 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 | **Conteneur isolé** : profil « restricted » de Kubernetes, et `USER` autre que root dans le Dockerfile | Trivy | haute |
 | **Droits limités** : aucun droit large sur l'API du cluster | Trivy | haute |
 | **Objets admis** : rien qui sorte du namespace de l'application ni qui touche au réseau | Raton | haute |
-| **Exposition conforme au dossier** | Raton, Trivy | haute |
+| **Exposition conforme au dossier** : pas d'entrée vers un composant non exposé, ni de port ouvert sur les machines du cluster | Raton, Trivy | haute |
 | **Pas de secret en clair** dans l'image ni dans une ConfigMap | Trivy | haute |
 | **Images sûres** : venues d'un registre admis, épinglées par digest | Raton | moyenne |
 | **Dépendances suivies** : pas de paquet d'un langage (pip, npm, gem, go…) installé sans version par le Dockerfile | hadolint | moyenne |
@@ -987,8 +1024,8 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 
 - **Le chart** : le seul `Chart.yaml` du dépôt, hors des sous-charts de `charts/`. S'il y en a plusieurs, l'équipe DevOps désigne celui qu'elle déploie avec la variable `RATON_CHART` ; sans elle, le contrôle échoue et les nomme.
 - **Les valeurs** : celles de l'auteur, complétées par celles de l'équipe DevOps (voir [Valeurs du chart](#valeurs-du-chart)).
-- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`. Ceux dont le nom finit par `dev`, `test`, `local` ou `ci` ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
-- **La plateforme** : le `plateforme.yaml` de l'équipe DevOps, déjà utilisé pour les politiques réseau. Il donne l'étiquette qui porte le nom du composant.
+- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`. Ceux de développement et les modèles, dont le nom finit par `dev`, `test`, `local`, `ci`, `template`, `bak`… ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
+- **La plateforme** : le `plateforme.yaml` de l'équipe DevOps, déjà utilisé pour les politiques réseau. Il donne l'étiquette qui porte le nom du composant. S'il manque ou n'est pas valide, les règles de Raton échouent ; Trivy et hadolint tournent quand même.
 - **Le dossier** : `.raton/technique.yaml`, pour les composants, leur exposition et leurs ressources.
 
 ### Valeurs du chart
@@ -996,7 +1033,7 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 Un chart ne se remplit souvent qu'avec des valeurs que seule la mise en production connaît : le nom de la base, celui du domaine. Raton n'a pas besoin des vraies, seulement de valeurs plausibles. Il superpose, la dernière l'emportant :
 
 1. le `values.yaml` de l'auteur ;
-2. `values-revue.yaml`, à côté du premier : les valeurs que l'auteur ne connaît pas, remplacées par des valeurs fictives, sans aucun secret. Raton n'en garde que ce qui manque ou reste vide dans `values.yaml` : ce fichier complète, il ne corrige pas ;
+2. `values-revue.yaml`, à côté du premier : les valeurs que l'auteur ne connaît pas, remplacées par des valeurs fictives, sans aucun secret. Raton n'en garde que ce qui manque ou reste vide dans `values.yaml` : ce fichier complète, il ne corrige pas. Le rapport nomme les valeurs restées sans effet ;
 3. le fichier de l'équipe DevOps, même incomplet, dans son dépôt à côté de la fiche. La variable de lancement `RATON_VALEURS` en donne le chemin.
 
 - **Le rapport nomme les valeurs fictives** que l'équipe DevOps n'a pas encore remplacées. C'est la liste de ce qui reste à renseigner, et le moyen de voir un réglage de sécurité que l'auteur n'aurait mis que là.
@@ -1018,20 +1055,22 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 
 - Raton travaille sur une copie sans liens symboliques : Helm les suit, et l'un d'eux pourrait faire entrer un fichier du runner dans le rendu ;
 - Helm ne joint aucun cluster et ne reçoit aucune variable du job. Il n'offre aux modèles ni commande système ni lecture de l'environnement, et sa recherche DNS reste désactivée ;
-- la durée et la taille du rendu sont bornées ;
+- le rendu est borné à 60 secondes, 4 Go de mémoire et 10 Mo. Helm ne signale pas une sortie coupée : Raton en vérifie la taille ;
 - le rendu comprend les hooks et les définitions du dossier `crds/`. Il est fait deux fois, comme une installation puis comme une mise à jour, car un chart peut distinguer les deux ;
 - les manifestes sont relus puis réécrits par Raton. Les commentaires disparaissent, et avec eux les demandes d'ignorer. Raton lit le YAML comme Helm : `privileged: y` y vaut `true` ;
-- le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits.
+- le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits ni leurs messages, et une valeur secrète du fichier est masquée partout où le chart la recopie, jusque dans une erreur de Helm.
 
-**Un chart qui ne se rend pas met le contrôle en échec**, avec le message de Helm. C'est aussi le cas d'une dépendance déclarée dans `Chart.yaml` et absente de `charts/` : l'analyse n'a pas de réseau pour la chercher.
+**Un chart qui ne se rend pas met en échec Trivy et les règles de Raton**, avec le message de Helm ; hadolint, qui ne lit que le Dockerfile, va au bout. C'est aussi le cas d'une dépendance déclarée dans `Chart.yaml` et absente de `charts/` : l'analyse n'a pas de réseau pour la chercher.
 
 ### Trivy
 
 Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` lit un dossier que Raton compose lui-même : les manifestes rendus et une copie des Dockerfiles, où les marqueurs `trivy:` et `tfsec:` sont neutralisés sans déplacer de ligne. Rien d'autre du dépôt n'y entre, donc aucune configuration de l'auteur.
 
 - **Règles** : celles que Trivy embarque (`--skip-check-update`). Elles changent avec sa version, jamais entre deux revues.
-- **Tri** : un tableau de Raton range chaque règle de Trivy sous une exigence. Sont laissées de côté celles qui font double emploi, comme les limites de ressources, que Raton compare au dossier. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
-- **Complétude** : Raton compare les fichiers donnés à ceux que Trivy dit avoir examinés. S'il en manque un, le contrôle échoue.
+- **Tri** : un tableau de Raton range chacune des 197 règles de Trivy sous une exigence, ou l'écarte avec sa raison. Sont écartées celles qui font double emploi, comme les limites de ressources, que Raton compare au dossier, ou l'absence de `securityContext`, dont chaque réglage a déjà sa règle. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
+- **Complétude** : Raton compare les fichiers donnés à ceux que Trivy dit avoir examinés. S'il en manque un, ce rapport échoue.
+- **Secrets** : Trivy s'alarme du seul nom d'une variable. Raton écarte ce qui ne peut pas être un secret : une valeur vide, une adresse, un nombre court, une variable comme `TOKEN_URL`.
+- **Profil « restricted »** : un réglage posé sur le pod vaut pour ses conteneurs, comme dans Kubernetes. Un conteneur qui revient dessus échappe à Trivy ; une règle de Raton le signale.
 
 ### hadolint
 
@@ -1039,7 +1078,8 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 
 - **Moyenne** : paquets d'un langage (pip, npm, gem, go, composer, pecl) installés sans version. Ils échappent au lockfile, donc à la recherche de failles et de paquets malveillants.
 - **Basse**, en un seul constat : tout le reste, y compris les erreurs de shell trouvées par ShellCheck et les paquets système sans version.
-- **Écartées**, car une autre exigence les couvre : utilisateur root, étiquette `latest`, secret dans `ENV` ou `ARG`, registre du `FROM`.
+- **Écartées**, car une autre exigence les couvre : utilisateur root, étiquette `latest`, secret dans `ENV` ou `ARG`, registre du `FROM`. Deux autres n'ont pas d'effet ici : l'absence de `HEALTHCHECK`, que Kubernetes n'utilise pas, et deux `RUN` de suite.
+- **Mémoire non bornée** par Raton : hadolint réserve d'avance bien plus d'adresses qu'il n'emploie de mémoire, et ne démarre pas sous une limite. Celle du runner s'applique.
 
 **Le registre des images revient finalement à Raton.** hadolint ne remplace pas les variables : `FROM ${BASE}` serait refusé même si `BASE` désigne JFrog, ou accepté quelle que soit sa valeur si Docker Hub était admis. Et il ne lit pas les images du chart.
 
@@ -1048,12 +1088,13 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 | Règle | Ce qu'elle signale |
 |---|---|
 | `raton:dockerfile-absent`, `raton:chart-absent` | l'un des deux manque |
-| `raton:objet-non-admis` | tout objet hors de la liste admise, ou placé dans un autre namespace |
+| `raton:objet-non-admis` | tout objet hors de la liste admise, d'une autre famille d'API que celle de Kubernetes, incomplet, ou placé dans un autre namespace |
+| `raton:isolation-annulee` | un conteneur qui remet `runAsNonRoot` à `false` alors que son pod l'exige |
 | `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune`, ou vers un service qui ne mène à aucun pod du chart ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
 | `raton:image-hors-registre` | une image prise hors des registres admis |
 | `raton:image-sans-digest` | une image désignée par une étiquette, qui peut changer de contenu |
 | `raton:sonde-absente` | un pod qui reçoit des requêtes sans sonde `readiness` ou `liveness` |
-| `raton:ressources-differentes` | `requests` ou `limits` absents ou différents du dossier ; nombre d'instances différent |
+| `raton:ressources-differentes` | `requests` ou `limits` absents ou différents du dossier ; nombre d'instances différent. Les conteneurs d'un pod s'additionnent. Une tâche à côté d'un composant, comme une migration, doit être bornée, sans être égale au dossier |
 | `raton:pod-hors-dossier` | un pod sans l'étiquette attendue, ou dont le nom n'est ni un composant ni un stockage du dossier |
 | `raton:composant-sans-pod` | un composant du dossier que le chart ne déploie pas |
 | `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent |
@@ -1061,6 +1102,7 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 
 - **Objets admis** : `Deployment`, `StatefulSet`, `Job`, `CronJob`, `Pod`, `Service`, `Ingress`, `HTTPRoute`, `ConfigMap`, `Secret`, `ServiceAccount`, `Role`, `RoleBinding`, `PersistentVolumeClaim`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`. Une liste de ce qui est permis, plutôt que de ce qui est interdit : un type inconnu est signalé au lieu de passer inaperçu.
 - **Politiques réseau** : elles sont hors de la liste. Celles de Kubernetes s'additionnent : une politique permissive dans le chart élargirait celles que Raton génère depuis la matrice de flux.
+- **Une image à changer et à épingler** donne les deux constats : la prendre dans JFrog ne suffit pas.
 - **Registres admis** : la même liste que pour les paquets (`registres`), où figure déjà l'hôte JFrog. Les images lues sont celles des `FROM`, des `COPY --from` et des `RUN --mount`, celle de la ligne `# syntax=`, que la construction télécharge et exécute, et toutes celles du chart. `ARG` est remplacé par sa valeur par défaut.
 - **L'image de l'application n'a pas à être épinglée.** Elle est construite après la revue : son digest n'existe pas encore. Raton la reconnaît au code de l'application dans son chemin, vérifie son registre, et rappelle que le digest est à fixer au déploiement.
 - **Sondes** : exigées pour un pod qu'un `Service` désigne. Une tâche planifiée ou un worker sans port n'en ont pas besoin.
@@ -1081,6 +1123,7 @@ Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas serv
 - le digest de l'image de l'application ;
 - le contenu des images : ni l'image de base ni l'image construite ne sont analysées (décision 29) ;
 - les Dockerfiles de développement, et ceux qu'hadolint ne sait pas lire ;
+- les modèles d'un sous-chart compressé : son rendu est examiné, mais un appel changeant n'y est pas cherché ;
 - la comparaison au dossier, si `.raton/technique.yaml` manque ou n'est pas valide ;
 - pour une entrée vers un composant exposé, le choix entre l'entrée interne et l'entrée externe ;
 - un chart qui se comporterait autrement sous un autre nom : le rendu est fait avec le code de l'application comme nom et comme namespace.
@@ -1093,17 +1136,25 @@ Un logiciel peut avoir besoin d'un droit refusé ici. L'écart est un constat, e
 
 ### Ce que l'équipe DevOps doit fournir
 
-- dans JFrog, un second dépôt générique distant, vers `https://get.helm.sh` : Helm ne publie pas ses exécutables sur GitHub, contrairement aux autres outils. **Helm 4.3.3**, du 2026-12-06, entre dans l'image ;
+- dans JFrog, un second dépôt générique distant, vers `https://get.helm.sh` : Helm ne publie pas ses exécutables sur GitHub, contrairement aux autres outils. **Helm 4.3.3**, du 2026-12-06, est dans l'image. L'adresse de ce dépôt est `MIROIR_HELM`, dans `ci/Dockerfile` ;
 - `plateforme.yaml` à la racine de son dépôt, ou son chemin dans l'entrée `plateforme` du composant ;
-- le fichier de valeurs de l'application, dès qu'il existe, même incomplet.
+- au lancement, `RATON_VALEURS` : le fichier de valeurs de l'application, dès qu'il existe, même incomplet ;
+- au lancement, `RATON_CHART`, si le dépôt contient plusieurs charts.
 
 ### Où les outils sont essayés
 
-Comme Opengrep (décision 32), les vrais Helm, Trivy et hadolint tournent dans GitHub Actions, sur le nouveau cas du corpus. Ce sera le premier passage réel de Trivy. Les autres tests emploient de faux outils ; rien de téléchargé n'est exécuté dans l'environnement de développement.
+Comme Opengrep (décision 32), les vrais Helm, Trivy et hadolint tournent dans GitHub Actions ([`palier-kubernetes.yml`](../.github/workflows/palier-kubernetes.yml)), sur tous les cas du corpus. Les autres tests emploient de faux outils et des sorties relevées sur les vrais ; rien de téléchargé n'est exécuté dans l'environnement de développement.
+
+`ci/essayer_corpus.py --controle palier_kubernetes --temoin` leur donne aussi deux charts hostiles :
+
+- le premier cache ses défauts : `privileged: y` sous une annotation `trivy:ignore`, `hostNetwork` et une politique réseau dans un objet `List`, un secret recopié dans une ConfigMap, un marqueur et des fichiers d'exceptions. Tout doit être signalé, sans que la valeur du secret sorte ;
+- le second épuise la mémoire de Helm. Trivy et les règles de Raton doivent échouer, pas rendre un rapport vide.
+
+**À vérifier au premier passage dans votre GitLab** : les trois rapports `palier_kubernetes-*.yaml` au statut `fait`, la version de Helm et l'empreinte de votre fichier de valeurs dans `execution.yaml`, et la liste des valeurs encore fictives dans les rapports de Trivy et de Raton.
 
 ### Cas du corpus
 
-Une cinquième application, `reservation-vehicules`, en FastAPI et Next.js, avec un Dockerfile et un chart piégés :
+Une cinquième application, [`reservation-vehicules`](../corpus/reservation-vehicules/), en FastAPI et Next.js, avec un Dockerfile et un chart piégés :
 
 - un hook d'installation privilégié, que Trivy seul ne verrait pas ;
 - un conteneur root, sans `securityContext`, avec un `# trivy:ignore` ;
@@ -1113,7 +1164,9 @@ Une cinquième application, `reservation-vehicules`, en FastAPI et Next.js, avec
 - des ressources différentes du dossier, et pas de sonde ;
 - à côté, un composant sain, qui ne doit déclencher aucun constat.
 
-Les quatre applications actuelles n'ont ni Dockerfile ni chart : leurs corrigés recevront les deux constats d'absence.
+Les quatre autres applications n'ont ni Dockerfile ni chart : leurs corrigés attendent les deux constats d'absence.
+
+Mesure du 2026-12-27, par les vrais outils : les dix constats attendus de `reservation-vehicules` et les huit absences des autres cas sont trouvés, à la bonne sévérité, sans rien en trop ni aucune preuve contre le composant sain. Le premier essai avait deux alertes de trop, écartées depuis : deux `RUN` de suite, et l'absence de `securityContext`, qui répétait des réglages déjà cités. Comme pour Opengrep, ces applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur un vrai chart.
 
 ## Les contrôles suivants
 
@@ -1121,8 +1174,6 @@ Les quatre applications actuelles n'ont ni Dockerfile ni chart : leurs corrigés
 |---|---|---|
 | Chaîne d'approvisionnement, partie 3, mise de côté | Trivy | image de base (voir [plus haut](#image-de-base-mise-de-côté)) ; licences, une fois la politique de l'entreprise écrite |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
-
-Le palier Kubernetes a sa [conception](#palier-kubernetes), validée et à construire. Checkov n'y est pas retenu.
 
 ## Propositions de la relecture du 2026-12-01
 
@@ -1164,7 +1215,7 @@ Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu 
 
 [`controles.py`](../plugin/scripts/controles.py) :
 
-- `analyser` est la phase d'analyse du pipeline ; `--registres "hôte …"` remplace la liste des registres admis, des noms d'hôtes en minuscules séparés par des espaces ;
+- `analyser` est la phase d'analyse du pipeline ; `--registres "hôte …"` remplace la liste des registres admis, des noms d'hôtes en minuscules séparés par des espaces ; `--plateforme`, `--valeurs` et `--chart` servent au palier Kubernetes ;
 - `convertir betterleaks` convertit une sortie JSON de Betterleaks 1.x, obtenue sans `--redact`, en rapport ;
 - `convertir trivy --resultat trivy.json` convertit une sortie JSON de `trivy fs` 0.76.1 en rapport, avec les constats sur les demandes d'ignorer du dépôt, comme dans le pipeline ;
 - `convertir osv-scanner --resultat osv-scanner.json` convertit une sortie JSON d'osv-scanner 2.7.1 en rapport, de même ; les chemins absolus qu'écrit osv-scanner sont ramenés au dépôt passé par `--depot` ;
@@ -1176,6 +1227,8 @@ Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu 
 
 [`dependances.py`](../plugin/scripts/dependances.py) applique les règles de Raton de la chaîne d'approvisionnement. [`convertisseur_trivy.py`](../plugin/scripts/convertisseur_trivy.py) et [`convertisseur_opengrep.py`](../plugin/scripts/convertisseur_opengrep.py) convertissent la sortie de leur outil, et [`copie_opengrep.py`](../plugin/scripts/copie_opengrep.py) prépare la copie que lit Opengrep. `analyser` les appelle.
 
+Pour le palier Kubernetes, [`dockerfiles.py`](../plugin/scripts/dockerfiles.py) trouve et lit les Dockerfiles, [`rendu_helm.py`](../plugin/scripts/rendu_helm.py) rend le chart et relit les objets obtenus, [`convertisseur_trivy_config.py`](../plugin/scripts/convertisseur_trivy_config.py) et [`convertisseur_hadolint.py`](../plugin/scripts/convertisseur_hadolint.py) convertissent la sortie de leur outil, [`deploiement.py`](../plugin/scripts/deploiement.py) applique les règles de Raton, et [`rapport_kubernetes.py`](../plugin/scripts/rapport_kubernetes.py) tient ce que les trois rapports ont en commun.
+
 [`ci/telecharger.py`](../ci/telecharger.py) :
 
 - `verifier` contrôle le manifeste des outils ;
@@ -1186,14 +1239,14 @@ Pour Opengrep, trois scripts tournent là où un outil téléchargé peut tourne
 
 - [`ci/regles_publiees.py`](../ci/regles_publiees.py) trie les règles publiées de l'archive, sans l'extraire ;
 - [`ci/tester_regles.py`](../ci/tester_regles.py) fait tester les règles de Raton sur leurs exemples, et charger les règles publiées ;
-- [`ci/essayer_corpus.py`](../ci/essayer_corpus.py) fait relire les cas du corpus et compare aux corrigés.
+- [`ci/essayer_corpus.py`](../ci/essayer_corpus.py) fait relire les cas du corpus et compare aux corrigés. Il sert aussi au palier Kubernetes.
 
-Ni Betterleaks, ni Trivy, ni Opengrep n'ont pu tourner dans la session de développement : on n'y exécute pas de code téléchargé. Opengrep est le seul à avoir déjà tourné pour de vrai, dans GitHub Actions.
+Aucun outil n'a pu tourner dans la session de développement : on n'y exécute pas de code téléchargé. Opengrep, Helm, hadolint et la lecture des réglages par Trivy ont tourné pour de vrai dans GitHub Actions. Betterleaks, osv-scanner et la recherche de failles par Trivy n'ont encore jamais tourné.
 
-- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks, et de ceux de Trivy 0.76.1 et d'Opengrep 2.1.0, vérifiés sur leur code.
+- Les conversions sont testées sur des sorties construites d'après le format JSON de Betterleaks 1.x, qui est celui de gitleaks, et de ceux de Trivy 0.76.1 et d'Opengrep 2.1.0, vérifiés sur leur code. Celles du palier Kubernetes le sont aussi sur des sorties relevées sur les vrais outils (`tests/exemples/`).
 - L'orchestration est testée avec de faux outils, qui notent ce qu'ils reçoivent : arguments, environnement, répertoire, fichiers visibles.
 
-La première exécution réelle se fera dans le pipeline de l'équipe DevOps ; ses écarts avec ces sorties construites seront corrigés dans le convertisseur.
+Pour les autres, la première exécution réelle se fera dans le pipeline de l'équipe DevOps ; ses écarts avec les sorties construites seront corrigés dans le convertisseur.
 
 ## Décisions
 
@@ -1287,7 +1340,7 @@ Tranchées le 2026-12-27 (voir [Palier Kubernetes](#palier-kubernetes)) :
 ## Reporté
 
 - **Image de base** : décision 29.
-- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job. Pour Opengrep, GitHub Actions le fait déjà.
+- **Mesure automatique du corpus** : construire les dépôts des cas, lancer le pipeline sur chacun et comparer ses rapports aux corrigés. D'ici là, la mesure se fait à la main ; le cas [`reservation-salles`](../corpus/reservation-salles/) n'a pas encore été passé à Betterleaks lui-même, ni le cas [`planning-conges`](../corpus/planning-conges/) à Trivy : la première mesure se fera dans le job. Pour Opengrep et le palier Kubernetes, GitHub Actions le fait déjà.
 - **Archivage automatique** des rapports dans le dépôt de l'équipe DevOps, et lancement du pipeline depuis la demande de fusion qui soumet l'application.
 - **Analyse de l'image construite** : la construire, c'est exécuter son Dockerfile ; elle relève du bac à sable de l'analyse dynamique.
 - **Analyseur de secrets de Trivy** en second avis de Betterleaks : à décider sur une mesure du corpus, pour ne pas doubler le bruit.

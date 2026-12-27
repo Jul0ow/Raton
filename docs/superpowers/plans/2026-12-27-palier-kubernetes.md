@@ -49,7 +49,7 @@ La plus risquée, donc la première : ni Trivy, ni Helm, ni hadolint n'ont encor
 - `ci/Dockerfile` : `ARG MIROIR_HELM=https://jfrog.example.com/artifactory/helm`. La boucle garde les outils qui ont un `depot` ; Helm a sa ligne, avec `--miroir "$MIROIR_HELM"`.
 - `renovate.json` : second gestionnaire `custom.regex`, `matchStrings` `\[outils\.helm\]\nversion = "(?<currentValue>[^"]+)"`, `depNameTemplate` `helm`, source `artifactory`, `registryUrlTemplate` `https://jfrog.example.com/artifactory/`, `packageNameTemplate` `helm/`, `extractVersionTemplate` `^helm-(?<version>v[0-9.]+)-linux-amd64\.tar\.gz$`.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_adresse_de_hadolint_et_de_helm(self):
@@ -68,15 +68,15 @@ def test_renovate_suit_helm(self):               # extractVersion sur "helm-v4.3
 
 Adapter `test_image_lit_le_manifeste` (la boucle contient les outils qui ont un `depot`) et `test_renovate_lit_le_manifeste` (deux gestionnaires).
 
-- [ ] **Étape 2 : lancer `un.sh 60 tests.test_controles.TestImageEtPipeline`, constater l'échec.** Attendu : `KeyError: 'hadolint'`.
-- [ ] **Étape 3 : modifier les quatre fichiers.** Attendu : la classe passe.
-- [ ] **Étape 4 : écrire le workflow `Palier Kubernetes`**, sur le modèle de `regles-opengrep.yml` : mêmes garde-fous (`contents: read`, `persist-credentials: false`, action épinglée), lancé par un envoi qui touche `ci/**`, `corpus/**`, `plugin/schemas/**`, `plugin/scripts/**` ou le workflow. Étapes : télécharger les trois outils sans les lancer, vérifier les trois sommes, lancer. Une étape **provisoire** « Relever » compose dans `$RUNNER_TEMP` un Dockerfile et un chart d'une page, passe les trois outils avec les options des contraintes et affiche leurs sorties.
-- [ ] **Étape 5 : envoyer et lire le relevé.** Vérifier quatre points, et corriger la spécification si l'un est faux :
+- [x] **Étape 2 : lancer `un.sh 60 tests.test_controles.TestImageEtPipeline`, constater l'échec.** Attendu : `KeyError: 'hadolint'`.
+- [x] **Étape 3 : modifier les quatre fichiers.** Attendu : la classe passe.
+- [x] **Étape 4 : écrire le workflow `Palier Kubernetes`**, sur le modèle de `regles-opengrep.yml` : mêmes garde-fous (`contents: read`, `persist-credentials: false`, action épinglée), lancé par un envoi qui touche `ci/**`, `corpus/**`, `plugin/schemas/**`, `plugin/scripts/**` ou le workflow. Étapes : télécharger les trois outils sans les lancer, vérifier les trois sommes, lancer. Une étape **provisoire** « Relever » compose dans `$RUNNER_TEMP` un Dockerfile et un chart d'une page, passe les trois outils avec les options des contraintes et affiche leurs sorties.
+- [x] **Étape 5 : envoyer et lire le relevé.** Vérifier quatre points, et corriger la spécification si l'un est faux :
   - `helm template` écrit `# Source: <chart>/templates/<fichier>` en tête de chaque document, hooks compris ;
   - Trivy donne une entrée `Results[]` avec `MisconfSummary` pour un fichier sans défaut, et `CauseMetadata.StartLine` pour un conteneur ;
   - hadolint sort `[{file, line, column, level, code, message}]` avec le code 0 ;
   - Helm fonctionne avec `RLIMIT_AS` à 4 Gio.
-- [ ] **Étape 6 : garder ces sorties, réduites, comme exemples** dans `tests/exemples/palier_kubernetes/{helm.yaml,trivy.json,hadolint.json}`. Suite complète, commit.
+- [x] **Étape 6 : garder ces sorties, réduites, comme exemples** dans `tests/exemples/palier_kubernetes/{helm.yaml,trivy.json,hadolint.json}`. Suite complète, commit.
 
 ---
 
@@ -90,7 +90,7 @@ Adapter `test_image_lit_le_manifeste` (la boucle contient les outils qui ont un 
 - `noter(fiche, rapports, execution=None) -> dict` : un contrôle exigé est manquant s'il n'a aucun rapport, **ou** si `execution["controles"]` lui donne une entrée au statut `echec` ou `non_outille`.
 - `note.py noter FICHE RAPPORTS… --execution execution.yaml` : refuse une exécution d'un autre commit ou d'une autre application (`ErreurFormat`).
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_un_outil_en_echec_rend_la_note_provisoire(self):
@@ -105,7 +105,7 @@ def test_execution_d_un_autre_commit_refusee(self):
 def test_sans_execution_rien_ne_change(self):
 ```
 
-- [ ] **Étape 2 : constater l'échec** (`TypeError: noter() takes 2 positional arguments`). **Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec** (`TypeError: noter() takes 2 positional arguments`). **Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -131,7 +131,7 @@ def neutraliser(texte: str) -> str                         # « trivy: » et « 
 - Une étape nommée ou numérotée, et `scratch`, ne sont pas des images. `${NOM}`, `$NOM`, `${NOM:-défaut}` et `${NOM:+autre}` sont remplacés ; une variable sans valeur reste telle quelle dans `reference`.
 - `trouver` ne suit pas les liens symboliques et saute `.git` et `node_modules`.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_noms_reconnus(self):          # Dockerfile, api/Containerfile, Dockerfile.api, web.Dockerfile ; pas Dockerfile.md.txt
@@ -157,7 +157,7 @@ def test_marqueurs_neutralises(self):
                      '#trivy.ignore:DS-0002\nENV A="x Trivy.ignore:*"\n')
 ```
 
-- [ ] **Étape 2 : constater l'échec** (module absent). **Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec** (module absent). **Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -191,7 +191,7 @@ def pods(objets) -> list[Pod]        # Pod, Deployment, StatefulSet, DaemonSet, 
 - `secrets` : dans le fichier DevOps, les valeurs de 8 caractères ou plus données à un nom de secret ; dans le rendu, celles des objets `Secret`, décodées aussi.
 - Un même objet rendu deux fois à l'identique n'est gardé qu'une fois.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 # Trouver
@@ -220,7 +220,7 @@ def test_bombe_d_alias(self): …              # ErreurRendu
 def test_pods_de_chaque_type(self): …        # huit types ; replicas absent → 1, Job → parallelism, DaemonSet → None
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -256,7 +256,7 @@ def brut_trivy_config(sortie: dict) -> dict      # sans Code, RenderedCause ni O
 - **Preuve d'un objet du chart** : `attendu` = « `<réglage attendu>` (`<Type> <nom>`, conteneur `<nom>`) », les réglages d'un même conteneur réunis, 200 caractères au plus ; `emplacement` = le modèle. Le conteneur se retrouve par les lignes de l'objet que Raton a écrit. Si un réglage dangereux (`privileged: true`, `hostNetwork: true`, `runAsUser: 0`…) figure une seule fois dans les modèles et `values.yaml`, la preuve est cette ligne.
 - **Preuve d'un Dockerfile** : la ligne ; sans ligne (`USER` absent), une preuve `absence`. L'extrait d'un secret passe par `masquer_extrait(texte, secret=True)`.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_toutes_les_regles_sont_rangees(self):   # chaque identifiant de regles_trivy.txt est dans un seul des deux tableaux
@@ -271,7 +271,7 @@ def test_fichier_non_examine(self):              # un Deployment absent de Resul
 def test_objet_inconnu_non_examine(self):        # une CiliumNetworkPolicy absente de Results → rien
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -286,7 +286,7 @@ def test_objet_inconnu_non_examine(self):        # une CiliumNetworkPolicy absen
 - Écartées : DL3002 (root), DL3006 et DL3007 (étiquettes), DL3026 (registre), DL3057 (`HEALTHCHECK`), DL3064 (secrets).
 - DL1000 (Dockerfile illisible) : déclaré non vérifié, jamais un constat.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_paquets_sans_version(self):      # pip et npm dans deux fichiers → 1 constat moyen, 2 preuves de code
@@ -297,7 +297,7 @@ def test_extrait_sans_secret(self):       # RUN pip install --index-url https://
 def test_sortie_inattendue(self):         # objet au lieu d'une liste, élément sans « code » → ErreurHadolint
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -322,7 +322,7 @@ def quantite(texte) -> Fraction                                          # 250m,
 - **Dossier** : l'étiquette de `plateforme.yaml` porte un `nom` de composant ou de stockage. `requests` et `limits` : somme des conteneurs permanents du pod, comparée à `cpu`, `memoire`, `cpu_max`, `memoire_max` (sans plafond déclaré, le plafond vaut la demande). Instances : `replicas`, 1 s'il est absent, comme Kubernetes ; avec un `HorizontalPodAutoscaler`, `minReplicas`.
 - Sans `technique.yaml` valide ou sans étiquette, ces comparaisons sont déclarées non vérifiées ; les autres règles tournent.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_rien_a_deployer(self):               # raton:dockerfile-absent et raton:chart-absent, hautes
@@ -342,7 +342,7 @@ def test_sans_dossier(self):                  # non vérifié, et raton:objet-no
 def test_perimetre_declare(self):             # valeurs fictives nommées, Dockerfiles de développement, valeurs de l'auteur seules
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -357,7 +357,7 @@ def test_perimetre_declare(self):             # valeurs fictives nommées, Docke
 - **Serveur** : `--reload`, `fastapi dev`, `next dev`, dans `CMD` et `ENTRYPOINT` de la dernière étape, dans `command` et `args` du chart, ou au bout d'un script de `package.json` (`npm start`, `npm run x`, `pnpm x`, `yarn x`, trois niveaux au plus). Le `package.json` est celui du dossier du Dockerfile, sinon du plus proche au-dessus.
 - **Chart changeant** : dans `{{ … }}` seulement, `lookup`, `.Capabilities`, `now`, `ago`, `.Release.Revision`, `rand*`, `uuidv4`, `genPrivateKey`, `genCA*`, `genSelfSigned*`, `genSigned*`, `shuffle`, `bcrypt`, `htpasswd`.
 
-- [ ] **Étape 1 : écrire les tests qui échouent**
+- [x] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_hote_d_une_image(self):              # python, org/x, localhost/x, JFROG.example.com:443/x, x@sha256:…
@@ -372,7 +372,7 @@ def test_script_npm_en_boucle(self):          # a → b → a : se termine
 def test_chart_changeant(self):               # lookup → ligne du modèle ; « now » dans un texte ou un commentaire {{/* */}} → rien
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -395,7 +395,7 @@ def test_chart_changeant(self):               # lookup → ligne du modèle ; «
 | `plateforme.yaml` ou fichier de valeurs introuvable ou invalide | échec si ce sont les valeurs | fait | échec |
 | Trivy n'a pas examiné un fichier | échec, fichier nommé | — | — |
 
-- [ ] **Étape 1 : écrire les tests qui échouent** (faux `helm`, `trivy`, `hadolint` dans le `PATH`) : un test par case du tableau, puis :
+- [x] **Étape 1 : écrire les tests qui échouent** (faux `helm`, `trivy`, `hadolint` dans le `PATH`) : un test par case du tableau, puis :
 
 ```python
 def test_trois_rapports(self):                 # noms des fichiers, clés du manifeste, versions
@@ -406,7 +406,7 @@ def test_demandes_d_ignorer_signalees(self):   # trivy:ignore, hadolint ignore=,
 def test_composant_passe_les_options(self):    # ${RATON_VALEURS:+--valeurs …}
 ```
 
-- [ ] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
+- [x] **Étape 2 : constater l'échec. Étape 3 : écrire. Étape 4 : suite, commit.**
 
 ---
 
@@ -434,9 +434,9 @@ def test_composant_passe_les_options(self):    # ${RATON_VALEURS:+--valeurs …}
 - `essayer_corpus.py --controle palier_kubernetes corpus/*/` : lance les trois fonctions, compare au corrigé, exige que `web` n'apparaisse dans aucune preuve. `--temoin` rend un second chart, hostile : `privileged: y`, `kind: List`, annotation `trivy:ignore:*`, boucle qui épuise la mémoire.
 - L'étape provisoire « Relever » du workflow est retirée.
 
-- [ ] **Étape 1 : écrire les tests qui échouent** : `TestReservationVehicules` (corrigé valide, preuves retrouvées dans `depot/`, règles de Raton comparées sans outil, note calculée) et les deux constats d'absence dans les quatre autres cas.
-- [ ] **Étape 2 : écrire le cas. Étape 3 : suite complète.**
-- [ ] **Étape 4 : envoyer, lire le résultat de GitHub Actions.** Attendu : « aucun écart » pour les cinq cas et le témoin. Un écart se corrige dans l'outil, pas dans le corrigé, sauf si le corrigé se trompe ; le dire dans le message de commit.
+- [x] **Étape 1 : écrire les tests qui échouent** : `TestReservationVehicules` (corrigé valide, preuves retrouvées dans `depot/`, règles de Raton comparées sans outil, note calculée) et les deux constats d'absence dans les quatre autres cas.
+- [x] **Étape 2 : écrire le cas. Étape 3 : suite complète.**
+- [x] **Étape 4 : envoyer, lire le résultat de GitHub Actions.** Attendu : « aucun écart » pour les cinq cas et le témoin. Un écart se corrige dans l'outil, pas dans le corrigé, sauf si le corrigé se trompe ; le dire dans le message de commit.
 
 ---
 
@@ -444,9 +444,9 @@ def test_composant_passe_les_options(self):    # ${RATON_VALEURS:+--valeurs …}
 
 **Fichiers :** `docs/controles.md` (statut « construit », tableau des outils, prérequis de l'équipe DevOps, mise à jour d'un outil, vérification dans GitLab), `docs/architecture.md`, `docs/feuille-de-route.md`, `docs/formats/{qualification,dat,flux,constats}.md` là où ils parlent du palier, `README.md` et commentaires de `ci/Dockerfile`.
 
-- [ ] **Étape 1 : mettre à jour**, dont « le palier Kubernetes exigé est le palier retenu » dans `qualification.md`, qui devient faux. Ajouter pour l'auteur une page courte : ce que le Dockerfile et le chart doivent contenir, et à quoi sert `values-revue.yaml`.
-- [ ] **Étape 2 : vérifier les liens et les ancres**, puis `grep -rn "Checkov\|CKV\|KSV020" docs ci plugin` : aucune mention restante hors des décisions.
-- [ ] **Étape 3 : relire toute la branche** contre la spécification et les cinq points de la section « Review Focus ». Corriger, suite complète, GitHub Actions vert, commit.
+- [x] **Étape 1 : mettre à jour**, dont « le palier Kubernetes exigé est le palier retenu » dans `qualification.md`, qui devient faux. Ajouter pour l'auteur une page courte : ce que le Dockerfile et le chart doivent contenir, et à quoi sert `values-revue.yaml`.
+- [x] **Étape 2 : vérifier les liens et les ancres**, puis `grep -rn "Checkov\|CKV\|KSV020" docs ci plugin` : aucune mention restante hors des décisions.
+- [x] **Étape 3 : relire toute la branche** contre la spécification et les cinq points de la section « Review Focus ». Corriger, suite complète, GitHub Actions vert, commit.
 
 ## Ce que ce plan ne fait pas
 

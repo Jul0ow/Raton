@@ -35,7 +35,7 @@ Chaque fichier est en YAML et validé par un schéma JSON. Le métier n'a pas à
 Ce qui ne figure pas dans le DAT :
 
 - la criticité, la sensibilité DICP et l'exposition, qui viennent de la fiche de qualification (skill 1) ;
-- les manifestes, l'image et les probes, que le palier Kubernetes (skill 5) lit directement dans le dépôt. Les ressources, elles, sont déclarées dans la partie technique, et le palier Kubernetes les confronte aux manifestes ;
+- les manifestes, l'image et les probes, que le [palier Kubernetes](../controles.md#palier-kubernetes) lit directement dans le dépôt. Les ressources, elles, sont déclarées dans la partie technique, et le palier Kubernetes les confronte aux manifestes ;
 - les logs, la sauvegarde et le responsable de la maintenance, qui relèvent du dossier d'exploitation (skill 4).
 
 ## Partie intention
@@ -325,7 +325,7 @@ Complété le 2026-11-17, à la demande de l'équipe, et validé le même jour :
 - la partie technique documente les ressources requises : processeur et mémoire par composant (instances, demande, plafond), en unités Kubernetes, et volume par stockage (initial et par an) ;
 - elle décrit le cycle de vie de chaque donnée conservée : durée appliquée, fin, mécanisme ;
 - ces déclarations sont facultatives pour le schéma, pour le relecteur aveugle, et exigées par `dossier.py` dans le dossier de l'auteur ;
-- le palier Kubernetes vérifiera que les `requests` et `limits` des manifestes reprennent les ressources déclarées.
+- le palier Kubernetes vérifie que les `requests` et `limits` des manifestes reprennent les ressources déclarées.
 
 Écarté :
 

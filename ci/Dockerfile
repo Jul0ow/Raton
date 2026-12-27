@@ -61,8 +61,8 @@ FROM ${IMAGE_PYTHON}
 ARG PIP_INDEX_URL
 # Utilisateur des jobs. Au-dessus de 10000 : sans espace de noms utilisateur, l'UID du
 # conteneur est celui du nœud, et les UID bas y désignent souvent de vrais comptes. Trivy
-# (KSV020) et Checkov (CKV_K8S_40) signalent un UID inférieur. Le changer ici impose de
-# changer aussi run_as_user dans la configuration des runners.
+# (KSV-0020) signale un UID inférieur. Le changer ici impose de changer aussi run_as_user
+# dans la configuration des runners.
 ARG UID_RATON=10001
 
 # git : clone du dépôt relu et lecture de son historique. Rien d'autre du système.

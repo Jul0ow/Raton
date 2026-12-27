@@ -19,7 +19,8 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/scripts/note.py` | note de l'application à la fin de la revue, calculée depuis la fiche et les rapports : lettre de A à E, points à gagner |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
 | `plugin/scripts/dependances*.py` | règles de Raton pour la chaîne d'approvisionnement : lecture sans exécution des manifestes, lockfiles et configurations de pip, uv, Poetry, npm, pnpm et Yarn ; lockfile absent ou désynchronisé, source hors des registres admis, scripts d'installation |
-| `plugin/scripts/convertisseur_trivy.py` | conversion de la sortie JSON de Trivy en rapport de la chaîne d'approvisionnement : failles connues des dépendances |
+| `plugin/scripts/deploiement.py`, `dockerfiles.py`, `rendu_helm.py` | palier Kubernetes : lecture des Dockerfiles, rendu du chart par Helm, règles de Raton sur les objets, l'exposition, les images et la conformité au dossier |
+| `plugin/scripts/convertisseur_*.py` | conversion de la sortie de Trivy, d'osv-scanner, d'Opengrep et d'hadolint en rapports |
 | `plugin/regles/` | extension de Raton aux règles par défaut de Betterleaks, et règles de Raton pour Opengrep (FastAPI, Next.js, secrets) |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |
 | `plugin/references/` | guides partagés par les skills, dont la rédaction des constats |
@@ -27,7 +28,7 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `ci/` | image d'outillage et manifeste de ses outils, valeurs Helm et réseau des runners ([contrôles déterministes](docs/controles.md)) |
 | `renovate.json` | mises à jour de l'outillage par Renovate, après un délai de carence ([mettre à jour un outil](docs/controles.md#mettre-à-jour-un-outil)) |
 | `corpus/` | applications piégées et leurs corrigés, pour mesurer ce que Raton détecte ; jamais utilisé pour relire une vraie application. `corpus/plateforme.yaml` sert d'exemple de fichier de plateforme |
-| `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md), [note](docs/formats/note.md)) |
+| `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md), [page pour l'auteur sur le Dockerfile et le chart](docs/dockerfile-et-chart.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md), [note](docs/formats/note.md)) |
 | `tests/` | tests des schémas, du script et du corpus |
 
 ## Utiliser le plugin en local

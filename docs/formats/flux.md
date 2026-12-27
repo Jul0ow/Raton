@@ -242,12 +242,12 @@ Sur le corpus, la matrice soumise ne donne aucun écart : elle est cohérente av
 Hypothèses de déploiement :
 
 - un namespace par application, nommé d'après son code ;
-- chaque pod porte le nom de son composant ou de son stockage, tel que le donne la partie technique (`api`, `worker`, `postgres`), dans une étiquette que fixe la plateforme. Un nom lisible évite à l'équipe DevOps de tenir une grille de correspondance : elle lit `api` dans le cluster, là où `C01` l'obligerait à ouvrir le dossier. Le palier Kubernetes (skill 5) vérifiera que les manifestes posent cette étiquette ;
+- chaque pod porte le nom de son composant ou de son stockage, tel que le donne la partie technique (`api`, `worker`, `postgres`), dans une étiquette que fixe la plateforme. Un nom lisible évite à l'équipe DevOps de tenir une grille de correspondance : elle lit `api` dans le cluster, là où `C01` l'obligerait à ouvrir le dossier. Le [palier Kubernetes](../controles.md#palier-kubernetes) vérifie que le chart pose cette étiquette ;
 - tout est refusé par défaut, en entrée comme en sortie.
 
 ### Le fichier de plateforme
 
-L'équipe DevOps le tient à la racine de son dépôt. Il est commun à toutes les applications. Exemple, celui du corpus ([`corpus/plateforme.yaml`](../../corpus/plateforme.yaml)) :
+L'équipe DevOps le tient à la racine de son dépôt. Il est commun à toutes les applications, et le [palier Kubernetes](../controles.md#palier-kubernetes) le lit aussi. Exemple, celui du corpus ([`corpus/plateforme.yaml`](../../corpus/plateforme.yaml)) :
 
 ```yaml
 format: raton/plateforme/v0
