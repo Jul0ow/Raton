@@ -225,6 +225,14 @@ class TestRendre(Depot):
         self.assertEqual(fichiers, ["Chart.yaml", "templates/api.yaml", "values-revue.yaml", "values.yaml"])
         self.assertEqual(set(r.textes), {"chart/templates/api.yaml", "chart/values.yaml"})
 
+    def test_sous_chart_compresse(self):
+        """Rendu par Helm, mais ses modèles ne sont pas relus : c'est dit."""
+        self.chart()
+        self.ecrire("chart/charts/redis-1.0.0.tgz")
+        r = self.rendre()
+        self.assertEqual(r.archives, ("chart/charts/redis-1.0.0.tgz",))
+        self.assertIn("chart/charts/redis-1.0.0.tgz", [e for e, _ in rendu_helm.non_verifies(r)])
+
     def test_sans_valeurs_de_plus(self):
         self.chart(api="kind: A\n")
         r = self.rendre()

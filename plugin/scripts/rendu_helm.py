@@ -71,6 +71,7 @@ class Rendu:
     devops: bool  # l'équipe DevOps a fourni un fichier de valeurs
     secrets: frozenset[str]  # à masquer dans tout ce qui sort
     textes: dict[str, str]  # modèles et values.yaml, par chemin dans le dépôt, pour les preuves
+    archives: tuple[str, ...] = ()  # sous-charts compressés
 
 
 # --- YAML lu comme par Helm ----------------------------------------------------
@@ -408,6 +409,7 @@ def non_verifies(rendu: Rendu) -> list[tuple[str, str]]:
             for cle in rendu.ignorees]
     if not rendu.devops:
         res.append(("valeurs de production du chart", "l'équipe DevOps n'a pas fourni son fichier de valeurs : celles de l'auteur ont servi"))
+    res += [(archive, "sous-chart compressé : son rendu est examiné, pas ses modèles") for archive in rendu.archives]
     return res + [("chart déployé sous un autre nom", "rendu avec le code de l'application comme nom et comme namespace")]
 
 
@@ -470,4 +472,5 @@ def rendre(depot: Path, chart: str, valeurs: Path | None, application: str, trav
     textes = {r: p.read_bytes().decode("utf-8", errors="replace") for r, p in sorted(fichiers.items())
               if ("templates" in Path(r).parts or p.name == VALEURS) and p.stat().st_size <= TEXTE_MAX}
     return Rendu(chart, tuple(objets), tuple(fictives(complement, devops)), tuple(ignorees), bool(valeurs),
-                 _longs([*_textes(devops, True), *_secrets_rendus(objets)]), textes)
+                 _longs([*_textes(devops, True), *_secrets_rendus(objets)]), textes,
+                 tuple(r for r in sorted(fichiers) if r.endswith((".tgz", ".tar.gz"))))
