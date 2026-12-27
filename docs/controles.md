@@ -943,20 +943,170 @@ Le premier essai manquait A02 de `reservation-salles` : le mot de passe est donn
 
 Ces quatre applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur une vraie application, ni de la durée sur un gros dépôt. Opengrep en relira une pour la première fois dans votre GitLab.
 
+## Palier Kubernetes
+
+Statut : **conception à valider**, écrite le 2026-12-27. Rien n'est construit. Les options, les règles et le comportement des outils ont été lus dans leur code et leur documentation, sans rien exécuter.
+
+L'auteur fournit un Dockerfile et un chart Helm. Avant que l'équipe DevOps les déploie, ce contrôle répond à deux questions : mettent-ils le cluster en danger, et correspondent-ils au dossier ?
+
+### Approches
+
+| Approche | Pour | Contre |
+|---|---|---|
+| Trivy et règles de Raton | aucun outil de plus | il faudrait écrire et entretenir la lecture des commandes `RUN` |
+| **Trivy, hadolint et règles de Raton** (retenue) | chacun fait ce qu'il sait faire | un outil de plus à suivre |
+| La même, avec Checkov | un second avis sur le chart | de nombreuses dépendances Python, pour des règles que quelques lignes de Raton couvrent (sondes, digest) |
+
+### Exigences
+
+Elles sont **les mêmes aux trois paliers**, car les applications partagent le même cluster : un conteneur privilégié y est aussi dangereux dans une petite application que dans une grande.
+
+| Exigence | Vérifiée par | Sévérité |
+|---|---|---|
+| **Déployable** : un Dockerfile et un chart dans le dépôt | Raton | haute |
+| **Conteneur isolé** : profil « restricted » de Kubernetes, et `USER` autre que root dans le Dockerfile | Trivy | haute |
+| **Droits limités** : aucun droit large sur l'API du cluster | Trivy | haute |
+| **Objets admis** : rien qui sorte du namespace de l'application ni qui touche au réseau | Raton | haute |
+| **Exposition conforme au dossier** | Raton, Trivy | haute |
+| **Pas de secret en clair** dans l'image ni dans une ConfigMap | Trivy | haute |
+| **Images sûres** : venues d'un registre admis, épinglées par digest | Raton | moyenne |
+| **Dépendances suivies** : pas de paquet pip, npm ou gem installé sans version par le Dockerfile | hadolint | moyenne |
+| **Sondes** présentes | Raton | moyenne |
+| **Conforme au dossier** : pods, étiquettes, instances et ressources | Raton | moyenne |
+| **Serveur de production** : ni `--reload`, ni `fastapi dev`, ni `next dev` | Raton | moyenne |
+| **Chart stable** : le rendu examiné est celui qui sera déployé | Raton | moyenne |
+| **Bonnes pratiques** du Dockerfile et du chart | hadolint, Trivy | basse |
+
+**La sévérité vient de l'exigence, pas de l'outil.** C'est une exception à la décision 23. Trivy classe « haute » l'oubli de `--no-cache` après `apk add`, et « basse » un conteneur qui garde toutes ses capacités : suivre ces notes plafonnerait à C une application sans défaut grave, et laisserait passer l'inverse.
+
+**Un constat par exigence**, avec une preuve par pod ou par fichier concerné. Un `securityContext` oublié déclenche au moins six règles de Trivy par conteneur : c'est une seule erreur, corrigée au même endroit. Compter chaque règle viderait l'axe « Prête pour la production » dès le premier oubli.
+
+### Fichiers lus
+
+- **Le chart** : le seul `Chart.yaml` du dépôt, hors des sous-charts de `charts/`. S'il y en a plusieurs, l'équipe DevOps désigne celui qu'elle déploie avec la variable `RATON_CHART` ; sans elle, le contrôle échoue et les nomme.
+- **Les valeurs** : le fichier de l'équipe DevOps, dans son dépôt, à côté de la fiche. La variable de lancement `RATON_VALEURS` en donne le chemin. Sans elle, Raton prend le `values.yaml` de l'auteur et le rapport le dit : ce qui sera déployé peut différer.
+- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`. Ceux dont le nom finit par `dev`, `test`, `local` ou `ci` ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
+- **La plateforme** : le `plateforme.yaml` de l'équipe DevOps, déjà utilisé pour les politiques réseau. Il donne l'étiquette qui porte le nom du composant.
+- **Le dossier** : `.raton/technique.yaml`, pour les composants, leur exposition et leurs ressources.
+
+### Rendu du chart
+
+Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeurs. Raton le rend avec `helm template`, puis donne les manifestes obtenus à Trivy et à ses propres règles.
+
+**Pourquoi ne pas laisser Trivy lire le chart ?** Il sait le faire, mais :
+
+- il ne rend pas les « hooks », ces tâches qu'un chart lance avant ou après l'installation. Un conteneur privilégié placé là lui échapperait ;
+- s'il n'arrive pas à lire un chart, il l'ignore avec un simple avertissement ;
+- un commentaire `# trivy:ignore` de l'auteur l'y fait taire.
+
+**Précautions**, car le chart vient de l'auteur :
+
+- Raton travaille sur une copie sans liens symboliques : Helm les suit, et l'un d'eux pourrait faire entrer un fichier du runner dans le rendu ;
+- Helm ne joint aucun cluster et ne reçoit aucune variable du job. Il n'offre aux modèles ni commande système ni lecture de l'environnement, et sa recherche DNS reste désactivée ;
+- la durée et la taille du rendu sont bornées ;
+- le rendu comprend les hooks et les définitions du dossier `crds/`. Il est fait deux fois, comme une installation puis comme une mise à jour, car un chart peut distinguer les deux ;
+- les manifestes sont relus puis réécrits par Raton. Les commentaires disparaissent, et avec eux les demandes d'ignorer ;
+- le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits.
+
+**Un chart qui ne se rend pas met le contrôle en échec**, avec le message de Helm. C'est aussi le cas d'une dépendance déclarée dans `Chart.yaml` et absente de `charts/` : l'analyse n'a pas de réseau pour la chercher.
+
+### Trivy
+
+Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` lit un dossier que Raton compose lui-même : les manifestes rendus et une copie des Dockerfiles, où les marqueurs `trivy:` et `tfsec:` sont neutralisés sans déplacer de ligne. Rien d'autre du dépôt n'y entre, donc aucune configuration de l'auteur.
+
+- **Règles** : celles que Trivy embarque (`--skip-check-update`). Elles changent avec sa version, jamais entre deux revues.
+- **Tri** : un tableau de Raton range chaque règle de Trivy sous une exigence. Sont laissées de côté celles qui font double emploi, comme les limites de ressources, que Raton compare au dossier. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
+- **Complétude** : Raton compare les fichiers donnés à ceux que Trivy dit avoir examinés. S'il en manque un, le contrôle échoue.
+
+### hadolint
+
+**hadolint 2.16.1**, publié le 2026-12-07, au-delà du délai de carence ; la 2.17.0, du 2026-12-18, le passera le 2027-01-01 et Renovate la proposera. Il est sous licence GPL 3 : Raton le lance sans le modifier ni le recopier. C'est un exécutable seul, sans réseau. Raton lui donne sa propre configuration et désactive les demandes d'ignorer écrites dans le Dockerfile (`--disable-ignore-pragma`).
+
+- **Moyenne** : paquets pip, npm et gem installés sans version. Ils échappent au lockfile, donc à la recherche de failles et de paquets malveillants.
+- **Basse**, en un seul constat : tout le reste, y compris les erreurs de shell trouvées par ShellCheck et les paquets système sans version.
+- **Écartées**, car une autre exigence les couvre : utilisateur root, étiquette `latest`, secret dans `ENV` ou `ARG`, registre du `FROM`.
+
+**Le registre des images revient finalement à Raton.** hadolint ne remplace pas les variables : `FROM ${BASE}` serait refusé même si `BASE` désigne JFrog, ou accepté quelle que soit sa valeur si Docker Hub était admis. Et il ne lit pas les images du chart.
+
+### Règles de Raton
+
+| Règle | Ce qu'elle signale |
+|---|---|
+| `raton:dockerfile-absent`, `raton:chart-absent` | l'un des deux manque |
+| `raton:objet-non-admis` | tout objet hors de la liste admise, ou placé dans un autre namespace |
+| `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune` ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
+| `raton:image-hors-registre` | une image prise hors des registres admis |
+| `raton:image-sans-digest` | une image désignée par une étiquette, qui peut changer de contenu |
+| `raton:sonde-absente` | un pod qui reçoit des requêtes sans sonde `readiness` ou `liveness` |
+| `raton:ressources-differentes` | `requests`, `limits` ou nombre d'instances absents, ou différents du dossier |
+| `raton:pod-hors-dossier` | un pod sans l'étiquette attendue, ou dont le nom n'est ni un composant ni un stockage du dossier |
+| `raton:composant-sans-pod` | un composant du dossier que le chart ne déploie pas |
+| `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent |
+| `raton:chart-changeant` | un modèle dont le résultat dépend du cluster ou du moment (`lookup`, `.Capabilities`, `now`…) |
+
+- **Objets admis** : `Deployment`, `StatefulSet`, `Job`, `CronJob`, `Pod`, `Service`, `Ingress`, `HTTPRoute`, `ConfigMap`, `Secret`, `ServiceAccount`, `Role`, `RoleBinding`, `PersistentVolumeClaim`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`. Une liste de ce qui est permis, plutôt que de ce qui est interdit : un type inconnu est signalé au lieu de passer inaperçu.
+- **Politiques réseau** : elles sont hors de la liste. Celles de Kubernetes s'additionnent : une politique permissive dans le chart élargirait celles que Raton génère depuis la matrice de flux.
+- **Registres admis** : la même liste que pour les paquets (`registres`), où figure déjà l'hôte JFrog. Les images lues sont celles des `FROM`, des `COPY --from` et des `RUN --mount`, celle de la ligne `# syntax=`, que la construction télécharge et exécute, et toutes celles du chart. `ARG` est remplacé par sa valeur par défaut.
+- **L'image de l'application n'a pas à être épinglée.** Elle est construite après la revue : son digest n'existe pas encore. Raton la reconnaît au code de l'application dans son chemin, vérifie son registre, et rappelle que le digest est à fixer au déploiement.
+- **Sondes** : exigées pour un pod qu'un `Service` désigne. Une tâche planifiée ou un worker sans port n'en ont pas besoin.
+- **Sortie autonome de Next.js** : retirée des exigences annoncées. Elle allège l'image sans la rendre plus sûre.
+
+### Preuves
+
+Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas servir de preuve. Raton cite donc :
+
+- pour un Dockerfile, la ligne ;
+- pour un réglage dangereux du chart (`privileged: true`), la ligne du modèle ou du `values.yaml` de l'auteur, si elle s'y trouve une seule fois ;
+- sinon, le fichier du modèle, avec le pod, le conteneur et ce qui était attendu.
+
+### Périmètre déclaré non vérifié
+
+- les valeurs de l'auteur, quand aucun fichier de l'équipe DevOps n'est fourni ;
+- les paquets que le Dockerfile installe avec une version : ils ne sont pas comparés aux failles connues ;
+- le digest de l'image de l'application ;
+- le contenu des images : ni l'image de base ni l'image construite ne sont analysées (décision 29) ;
+- les Dockerfiles de développement, et ceux qu'hadolint ne sait pas lire ;
+- la comparaison au dossier, si `.raton/technique.yaml` manque ou n'est pas valide ;
+- pour une entrée vers un composant exposé, le choix entre l'entrée interne et l'entrée externe.
+
+**Le contrôle regarde un rendu, pas le cluster.** Un chart changeant peut montrer autre chose le jour du déploiement. Le filet est du côté du cluster : avec l'étiquette `pod-security.kubernetes.io/enforce: restricted` sur le namespace de l'application, Kubernetes refuse lui-même tout pod hors du profil. Elle est recommandée sur chaque namespace d'application.
+
+### Exceptions
+
+Un logiciel peut avoir besoin d'un droit refusé ici. Aucune exception n'est prévue dans ce contrôle : l'écart reste un constat, que le change manager accepte ou non dans son avis. Le mécanisme sera conçu une seule fois, pour ce contrôle et pour l'identité et les accès, quand les cas réels seront connus.
+
+### Ce que l'équipe DevOps doit fournir
+
+- dans JFrog, un second dépôt générique distant, vers `https://get.helm.sh` : Helm ne publie pas ses exécutables sur GitHub, contrairement aux autres outils. **Helm 4.3.3**, du 2026-12-06, entre dans l'image ;
+- `plateforme.yaml` à la racine de son dépôt, ou son chemin dans l'entrée `plateforme` du composant ;
+- le fichier de valeurs de l'application, quand il existe.
+
+### Où les outils sont essayés
+
+Comme Opengrep (décision 32), les vrais Helm, Trivy et hadolint tournent dans GitHub Actions, sur le nouveau cas du corpus. Ce sera le premier passage réel de Trivy. Les autres tests emploient de faux outils ; rien de téléchargé n'est exécuté dans l'environnement de développement.
+
+### Cas du corpus
+
+Une cinquième application, `reservation-vehicules`, en FastAPI et Next.js, avec un Dockerfile et un chart piégés :
+
+- un hook d'installation privilégié, que Trivy seul ne verrait pas ;
+- un conteneur root, sans `securityContext`, avec un `# trivy:ignore` ;
+- une politique réseau qui ouvre tout ;
+- une image de Docker Hub, désignée par une étiquette ;
+- `uvicorn --reload` et `RUN pip install` sans version ;
+- des ressources différentes du dossier, et pas de sonde ;
+- à côté, un composant sain, qui ne doit déclencher aucun constat.
+
+Les quatre applications actuelles n'ont ni Dockerfile ni chart : leurs corrigés recevront les deux constats d'absence.
+
 ## Les contrôles suivants
 
 | Contrôle | Outils | Ce qui sera vérifié |
 |---|---|---|
 | Chaîne d'approvisionnement, partie 3, mise de côté | Trivy | image de base (voir [plus haut](#image-de-base-mise-de-côté)) ; licences, une fois la politique de l'entreprise écrite |
 | Identité et accès | Opengrep, règles de Raton | avec Keycloak et oauth2-proxy devant l'application : aucune authentification maison (mots de passe, émission de jetons, sessions) ; en-têtes d'identité du proxy acceptés seulement parce que l'application n'est joignable que par lui, ce que garantissent les politiques réseau générées depuis la matrice de flux ; droits accordés par les groupes Keycloak quand l'application en gère, à inscrire dans le palier |
-| Palier Kubernetes | Trivy, Checkov, règles de Raton | Dockerfile et chart Helm fournis par l'auteur : utilisateur non root, image de base par digest et venue de JFrog, `securityContext`, ressources, sondes, Pod Security Standards en mode restricted, ni `privileged` ni `hostPath` ; règles propres à FastAPI (serveur de production, rechargement désactivé) et à Next.js (`next start`, sortie autonome) ; chart rendu sans réseau |
 
-**Checkov a un intérêt pour le palier Kubernetes.** Il vérifie le Dockerfile, les manifestes et les charts Helm avec un jeu de règles distinct de celui de Trivy : un second avis là où l'auteur a le plus de liberté. Ses règles maison, en YAML, sont aussi plus simples à écrire que du Rego pour les exigences propres au SI, comme une image venue de JFrog et épinglée par digest. Il a deux coûts :
-
-- de nombreuses dépendances Python, donc une image plus lourde et davantage de chaîne d'approvisionnement à surveiller ;
-- le binaire `helm`, nécessaire pour rendre les charts.
-
-Il reste aussi à vérifier qu'il tourne entièrement sans réseau. Il entrera dans l'image avec le palier Kubernetes, comme tout outil : avec son convertisseur, ses tests et un cas du corpus. Il n'y restera que si la mesure montre qu'il trouve ce que Trivy manque.
+Le palier Kubernetes a sa [conception](#palier-kubernetes), à valider. Checkov n'y est pas retenu.
 
 ## Propositions de la relecture du 2026-12-01
 
@@ -1107,6 +1257,16 @@ Tranchées le 2026-12-26 :
 - (33) **Un constat par règle, à la sévérité que la règle donne**, jamais critique.
 - (34) **Rien du dépôt n'est sauté** : ni les dossiers qu'Opengrep écarte par défaut, ni ce que l'auteur demande d'ignorer.
 - (35) **Les règles publiées des autres langages courants sont gardées dès maintenant** (Java, Go, Ruby, C#, PHP, Kotlin). Le rapport les dit vérifiés en partie, faute de règles maison.
+
+À valider, proposées le 2026-12-27 (voir [Palier Kubernetes](#palier-kubernetes)) :
+
+- (36) **Trivy, hadolint et des règles de Raton vérifient le Dockerfile et le chart.** Checkov n'est pas retenu.
+- (37) **Les exigences sont les mêmes aux trois paliers**, car les applications partagent le même cluster.
+- (38) **La sévérité vient de l'exigence, et non de l'outil** : exception à la décision 23. Un constat par exigence.
+- (39) **Raton rend le chart avec Helm**, avec le fichier de valeurs de l'équipe DevOps s'il existe. Un chart qui ne se rend pas met le contrôle en échec.
+- (40) **Seuls les objets d'une liste admise passent.** Les politiques réseau n'en font pas partie : elles sont générées depuis la matrice de flux.
+- (41) **L'image de l'application n'a pas à être épinglée à la revue** : son digest n'existe qu'après la construction.
+- (42) **Aucune exception par application pour l'instant.** Un seul mécanisme sera conçu, avec l'identité et les accès.
 
 ## Reporté
 
