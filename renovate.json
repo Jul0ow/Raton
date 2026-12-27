@@ -25,6 +25,17 @@
       "datasourceTemplate": "artifactory",
       "registryUrlTemplate": "https://jfrog.example.com/artifactory/github/",
       "packageNameTemplate": "{{{depName}}}/releases/download/"
+    },
+    {
+      "customType": "regex",
+      "description": "Helm : ses exécutables ne sont pas sur GitHub. Renovate liste les archives du dépôt générique de JFrog qui reprend get.helm.sh, et lit la version dans leur nom.",
+      "managerFilePatterns": ["/^ci/outils\\.toml$/"],
+      "matchStrings": ["\\[outils\\.helm\\]\\nversion = \"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "helm",
+      "datasourceTemplate": "artifactory",
+      "registryUrlTemplate": "https://jfrog.example.com/artifactory/",
+      "packageNameTemplate": "helm/",
+      "extractVersionTemplate": "^helm-(?<version>v[0-9.]+)-linux-amd64\\.tar\\.gz$"
     }
   ],
   "packageRules": [

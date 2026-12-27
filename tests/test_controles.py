@@ -2078,10 +2078,27 @@ class TestImageEtPipeline(unittest.TestCase):
         )
         self.assertEqual(self.manifeste["outils"]["opengrep"]["format"], "binaire")
 
+    def test_adresses_de_hadolint_et_de_helm(self):
+        def adresse(nom, miroir):
+            return telecharger.adresse(self.manifeste["outils"][nom], "amd64", miroir)
+        self.assertEqual(adresse("hadolint", "https://github.com"),  # liste des sommes publiée, lue le 2026-12-27
+                         "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64")
+        self.assertEqual(self.manifeste["outils"]["hadolint"]["format"], "binaire")
+        self.assertEqual(adresse("helm", "https://get.helm.sh"), "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz")
+        self.assertEqual(telecharger.membre(self.manifeste["outils"]["helm"], "arm64"), "linux-arm64/helm")
+        self.assertEqual(telecharger.membre(self.manifeste["outils"]["trivy"], "arm64"), "trivy")
+        self.assertIsNone(telecharger.membre(self.manifeste["outils"]["hadolint"], "arm64"))
+
+    def test_image_installe_helm_de_son_miroir(self):
+        """Helm ne publie pas ses exécutables sur GitHub : il a son propre dépôt dans JFrog."""
+        self.assertRegex(self.dockerfile, r"ARG MIROIR_HELM=https://jfrog\.example\.com/artifactory/helm\n")
+        self.assertRegex(self.dockerfile, r'telecharger\.py helm "\$arch" /opt/raton/bin/helm \\\n'
+                                          r'\s+--manifeste \S+ --miroir "\$MIROIR_HELM"')
+
     def test_image_lit_le_manifeste(self):
         self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
         boucle = re.search(r"for outil in ([a-z -]+); do", self.dockerfile).group(1).split()
-        self.assertEqual(sorted(boucle), sorted(self.manifeste["outils"]))
+        self.assertEqual(sorted(boucle), sorted(nom for nom, e in self.manifeste["outils"].items() if "depot" in e))
         self.assertIn("telecharger.py verifier", self.dockerfile)
         sommes = re.findall(r"[0-9a-f]{64}", self.dockerfile)
         self.assertEqual(len(sommes), 1)  # le digest de l'image de base
@@ -2288,19 +2305,35 @@ class TestImageEtPipeline(unittest.TestCase):
 
     def test_renovate_lit_le_manifeste(self):
         config = json.loads(RENOVATE.read_text(encoding="utf-8"))
-        (gestionnaire,) = config["customManagers"]
+        gestionnaire, _ = config["customManagers"]
         self.assertTrue(any(re.search(m.strip("/"), "ci/outils.toml") for m in gestionnaire["managerFilePatterns"]))
         self.assertEqual(gestionnaire["datasourceTemplate"], "artifactory")  # dossiers de versions de JFrog, avec leur date
         # Renovate écrit les groupes nommés (?<nom>…), Python (?P<nom>…).
         motif = re.compile(gestionnaire["matchStrings"][0].replace("(?<", "(?P<"))
         trouves = {m["depName"]: m["currentValue"] for m in motif.finditer(MANIFESTE_OUTILS.read_text(encoding="utf-8"))}
-        self.assertEqual(trouves, {e["depot"]: e["version"] for e in self.manifeste["outils"].values()})
+        self.assertEqual(trouves, {e["depot"]: e["version"] for e in self.manifeste["outils"].values() if "depot" in e})
         # Renovate liste le dossier où la construction prend les archives.
         miroir = re.search(r"^ARG MIROIR_GITHUB=(\S+)$", self.dockerfile, re.M).group(1)
         self.assertEqual(gestionnaire["registryUrlTemplate"].rstrip("/"), miroir)
         outil = self.manifeste["outils"]["betterleaks"]
         dossier = gestionnaire["registryUrlTemplate"] + gestionnaire["packageNameTemplate"].replace("{{{depName}}}", outil["depot"])
         self.assertTrue(telecharger.adresse(outil, "amd64", miroir).startswith(dossier + outil["version"] + "/"))
+
+    def test_renovate_suit_helm(self):
+        """Les archives de Helm sont toutes dans un seul dossier : la version se lit dans leur nom."""
+        config = json.loads(RENOVATE.read_text(encoding="utf-8"))
+        _, helm = config["customManagers"]
+        self.assertTrue(any(re.search(m.strip("/"), "ci/outils.toml") for m in helm["managerFilePatterns"]))
+        self.assertEqual((helm["datasourceTemplate"], helm["depNameTemplate"]), ("artifactory", "helm"))
+        motif = re.compile(helm["matchStrings"][0].replace("(?<", "(?P<"))
+        (trouve,) = motif.finditer(MANIFESTE_OUTILS.read_text(encoding="utf-8"))
+        self.assertEqual(trouve["currentValue"], self.manifeste["outils"]["helm"]["version"])
+        miroir = re.search(r"^ARG MIROIR_HELM=(\S+)$", self.dockerfile, re.M).group(1)
+        self.assertEqual((helm["registryUrlTemplate"] + helm["packageNameTemplate"]).rstrip("/"), miroir)
+        version = re.compile(helm["extractVersionTemplate"].replace("(?<", "(?P<"))
+        self.assertEqual(version.match("helm-v4.3.3-linux-amd64.tar.gz")["version"], "v4.3.3")
+        for autre in ("helm-v4.3.3-linux-arm64.tar.gz", "helm-v4.4.0-rc.1-linux-amd64.tar.gz", "helm-v4.3.3-linux-amd64.tar.gz.sha256sum"):
+            self.assertIsNone(version.match(autre), autre)
 
     def test_tout_passe_par_jfrog(self):
         """Renovate et la construction ne joignent que JFrog : aucune autre adresse par défaut."""
@@ -2357,7 +2390,7 @@ class TestTelecharger(unittest.TestCase):
         chemin = self.rep / "outils.toml"
         chemin.write_text(
             "[outils.outil]\n"
-            f'depot = "{depot}"\n'
+            + (f'depot = "{depot}"\n' if depot is not None else "") +
             'version = "v1.0.0"\n'
             f'url = "{url}"\n'
             + (f'membre = "{membre}"\n' if membre is not None else "")
@@ -2415,6 +2448,32 @@ class TestTelecharger(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("de plus de", erreur)
         self.assertFalse((self.rep / "dest").exists())
+
+    def test_membre_selon_l_architecture(self):
+        archive(self.rep, "linux-x64/outil")
+        code, _, erreur = self.lancer(self.manifeste(membre="linux-{arch}/outil"), "outil", "amd64", str(self.rep / "dest"))
+        self.assertEqual(code, 0, erreur)
+        self.assertEqual((self.rep / "dest").read_bytes(), b"#!/bin/sh\necho outil\n")
+
+    def test_membre_mal_forme(self):
+        for membre in ("linux-{version}/outil", "../{arch}/outil", "/usr/bin/outil", "linux-{arch/outil"):
+            with self.subTest(membre=membre):
+                code, _, erreur = self.lancer(self.manifeste(membre=membre), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn("outils.outil : membre de l'archive mal formé", erreur)
+
+    def test_outil_sans_depot(self):
+        """Un outil qui n'est pas publié sur GitHub vient de son propre miroir, jamais d'une adresse directe."""
+        sain = "{miroir}/outil-{version}-{arch}.tar.gz"
+        code, _, erreur = self.lancer(self.manifeste(depot=None, url=sain), "verifier")
+        self.assertEqual(code, 0, erreur)
+        for url, message in (("https://get.example.com/outil-{version}-{arch}.tar.gz", "doit commencer par {miroir}/"),
+                             ("{miroir}/outil-{arch}.tar.gz", "doit contenir {arch}, et {version}"),
+                             ("{miroir}/{depot}/outil-{version}-{arch}.tar.gz", "sans dépôt")):
+            with self.subTest(url=url):
+                code, _, erreur = self.lancer(self.manifeste(depot=None, url=url), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn(message, erreur)
 
     def test_format_inconnu_refuse(self):
         code, _, erreur = self.lancer(self.manifeste(format_="zip"), "verifier")
