@@ -42,6 +42,7 @@ import dependances  # noqa: E402
 import raton_formats  # noqa: E402
 
 FICHE = RACINE / "corpus" / "notes-de-frais" / "qualification.yaml"
+PLATEFORME = RACINE / "corpus" / "plateforme.yaml"
 DOC = RACINE / "docs" / "controles.md"
 DOCKERFILE = RACINE / "ci" / "Dockerfile"
 COMPOSANT = RACINE / "templates" / "controles.yml"
@@ -344,7 +345,7 @@ class TestSuppressions(DepotTemporaire):
                                                   "rapport ; les failles connues, dans celui de Trivy."), c["description"])
         (self.depot / ".trivyignore").write_text("CVE-2025-29927\n")
         c, = controles.suppressions(self.depot, "trivy")
-        self.assertTrue(c["description"].endswith("Ce qu'il aurait caché figure donc dans ce rapport."))
+        self.assertTrue(c["description"].endswith("Ce qu'il aurait caché figure donc dans les rapports de Trivy."))  # failles, ou réglages
 
     def test_demandes_au_dela_de_la_limite_comptees(self):
         for i in range(23):
@@ -563,7 +564,14 @@ if CONFIG["echec"] == commande:
     print("FATAL échec de " + commande, file=sys.stderr)
     sys.exit(1)
 sortie = args[args.index("--output") + 1]
-if commande == "fs":
+if commande == "config":  # un résultat par fichier composé, comme le vrai
+    fichiers = {os.path.relpath(os.path.join(r, f), args[1]): open(os.path.join(r, f)).read() for r, _, fs in os.walk(args[1]) for f in fs}
+    with open(CONFIG["journal"] + ".lus", "w") as f:
+        json.dump(fichiers, f)
+    resultat = {"SchemaVersion": 2, "Results": [
+        {"Target": nom, "Class": "config", "Misconfigurations": [a for motif, a in CONFIG["reglages"] if motif in texte]}
+        for nom, texte in sorted(fichiers.items()) if not any(n in texte for n in CONFIG["non_lus"])]}
+elif commande == "fs":
     resultat = CONFIG["sortie"]
     for r in resultat.get("Results", []):
         r["Target"] = cible.rstrip("/") + "/" + r["Target"]
@@ -572,6 +580,51 @@ else:
     resultat = CONFIG["sbom"]
 with open(sortie, "w") as f:
     json.dump(resultat, f)
+'''
+
+FAUX_HELM = r'''#!/usr/bin/env python3
+import json, os, sys, time
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args[0] == "version":
+    print('version.BuildInfo{Version:"v4.3.3", GitCommit:"abc", GitTreeState:"clean", GoVersion:"go1.26.1"}')
+    sys.exit(0)
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "chart": sorted(os.listdir(args[2]))}) + "\n")
+if CONFIG["mode"] == "sans_fin":
+    time.sleep(60)
+if CONFIG["mode"] == "enorme":  # comme Helm : code 0 même quand sa sortie est coupée
+    try:
+        while True:
+            os.write(1, b"# rien\n" * 10000)
+    except OSError:
+        sys.exit(0)
+if CONFIG["mode"] == "memoire":
+    try:
+        bytearray(3 * 10**9)
+    except MemoryError:
+        print("fatal error: runtime: out of memory", file=sys.stderr)
+        sys.exit(2)
+print(CONFIG["stderr"], file=sys.stderr)
+print(CONFIG["rendu"])
+sys.exit(1 if CONFIG["mode"] == "echec" else 0)
+'''
+
+FAUX_HADOLINT = r'''#!/usr/bin/env python3
+import json, os, sys
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Haskell Dockerfile Linter 2.16.1")
+    sys.exit(0)
+fichiers = args[args.index("--config") + 2:]
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "config": open(args[args.index("--config") + 1]).read(),
+                        "lus": [open(f).read() for f in fichiers]}) + "\n")
+if CONFIG["echec"]:
+    print("hadolint: " + CONFIG["echec"], file=sys.stderr)
+    sys.exit(1)
+print("" if CONFIG["muet"] else json.dumps([{**a, "file": f} for f in fichiers for a in CONFIG["alertes"]]))
 '''
 
 DEPOT_GIT_AUTHENTIFIE = f"https://ci:{MOT_DE_PASSE}@jfrog.example.com/notes.git"
@@ -740,14 +793,24 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def installer_faux(self, echec=False, trivy=True, sortie_trivy=None, echec_trivy=None, osv=True, sortie_osv=None,
                        code_osv=0, stderr_osv="", sans_sortie_osv=False, opengrep=True, sortie_opengrep=sortie_opengrep(),
-                       code_opengrep=0, stderr_opengrep="", a_part=None):
+                       code_opengrep=0, stderr_opengrep="", a_part=None, reglages=(), non_lus=(), helm=True, rendu="", mode_helm="",
+                       stderr_helm="", hadolint=True, alertes=(), echec_hadolint="", hadolint_muet=False):
+        for nom, present, modele, config in (
+                ("helm", helm, FAUX_HELM, {"rendu": rendu, "mode": mode_helm, "stderr": stderr_helm}),
+                ("hadolint", hadolint, FAUX_HADOLINT, {"alertes": list(alertes), "echec": echec_hadolint, "muet": hadolint_muet})):
+            if present:
+                chemin = self.rep / f"faux-{nom}.json"
+                chemin.write_text(json.dumps({"journal": str(self.rep / f"journal-{nom}.jsonl"), **config}))
+                exe = self.bin / nom
+                exe.write_text(modele.replace("@CONFIG@", repr(str(chemin))))
+                exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         exe = self.bin / "betterleaks"
         exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         if trivy:
             config = self.rep / "faux-trivy.json"
-            config.write_text(json.dumps({"journal": str(self.journal_trivy), "echec": echec_trivy,
+            config.write_text(json.dumps({"journal": str(self.journal_trivy), "echec": echec_trivy, "reglages": list(reglages), "non_lus": list(non_lus),
                                           "sortie": sortie_trivy or SORTIE_TRIVY_VIDE, "sbom": SBOM}))
             exe = self.bin / "trivy"
             exe.write_text(FAUX_TRIVY.replace("@CONFIG@", repr(str(config))))
@@ -783,6 +846,7 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def analyser(self, **kw):
         kw.setdefault("bases", self.bases)
+        kw.setdefault("plateforme", PLATEFORME)
         return controles.analyser(self.depot, self.second, FICHE, self.sortie, **kw)
 
     def entree(self, m, controle, outil):
@@ -805,7 +869,7 @@ class TestAnalyser(AnalyseTemporaire):
             [(c["controle"], c.get("outil", {}).get("nom"), c["statut"]) for c in m["controles"][1:]],
             [("chaine_approvisionnement", "trivy", "fait"), ("chaine_approvisionnement", "raton", "fait"),
              ("chaine_approvisionnement", "osv-scanner", "fait"), ("sast", "opengrep", "fait"), ("identite_acces", None, "non_outille"),
-             ("palier_kubernetes", None, "non_outille")],
+             ("palier_kubernetes", "trivy", "fait"), ("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "raton", "fait")],
         )
         self.assertEqual(m["fiche"]["palier"], 3)
         rapport = raton_formats.charger(self.sortie / secrets["rapport"])
@@ -911,7 +975,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
     def lancer_main(self, *options):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return controles.main(["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE),
-                                   "--sortie", str(self.sortie), *options])
+                                   "--sortie", str(self.sortie), "--plateforme", str(PLATEFORME), *options])
 
     def test_bout_en_bout_trois_entrees(self):
         self.installer_faux(sortie_trivy=sortie_trivy_jinja())
@@ -1243,7 +1307,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         base_osv(self.bases, "npm", "2026-12-01T00:00:00Z")
         self.installer_faux()
         args = ["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE), "--sortie", str(self.sortie),
-                "--bases", str(self.bases)]
+                "--bases", str(self.bases), "--plateforme", str(PLATEFORME)]
         for valeur, code in (("30", 0), ("7", 1), ("0", 2), ("-1", 2), ("1000", 2)):
             with self.subTest(valeur=valeur), contextlib.redirect_stdout(io.StringIO()) as sortie, \
                     contextlib.redirect_stderr(io.StringIO()) as erreur:
@@ -1263,7 +1327,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
                 entree = self.entree(m, controle, outil)
                 self.assertEqual(entree["statut"], "echec")
                 self.assertRegex(entree["motif"], rf"^{outil}.* : ne démarre pas \(.+\)$")
-                self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait"},
+                self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait" and c["controle"] != "palier_kubernetes"},
                                  {"betterleaks", "trivy", "raton", "osv-scanner", "opengrep"} - {outil})
                 self.assertTrue((self.sortie / "execution.yaml").exists())
 
@@ -2198,7 +2262,7 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres", "age_base_osv"})  # registres : test_registres_du_composant
+        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres", "age_base_osv", "plateforme"})  # registres : test_registres_du_composant
         valeurs = {
             "base_trivy": (("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
                             "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64),
@@ -2209,6 +2273,8 @@ class TestImageEtPipeline(unittest.TestCase):
                           "https://jfrog.example.com/`id`", "http://jfrog.example.com/osv", "https://jfrog.example.com/a b",
                           "https://jfrog.example.com", "https://jfrog.example.com/../x", "https://jfrog.example.com/osv\n",
                           "https://u:p@jfrog.example.com/osv")),
+            "plateforme": (("plateforme.yaml", "raton/plateforme.yaml"),
+                           ('x" ; id ; "', "$(id)", "`id`", "a b", "-x", "/etc/passwd", "a/../../b", "../b", "p.yaml\n", "")),
             "age_base_osv": (("1", "7", "30", "299", "365"), ("0", "", "-1", "7 ; id", "$(id)", "7\n", "366", "1000", "1.5")),
         }
         for nom, (admises, refusees) in valeurs.items():

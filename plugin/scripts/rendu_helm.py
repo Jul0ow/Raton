@@ -306,14 +306,14 @@ def masquer(texte: str, secrets: Iterable[str]) -> str:
 CHAMPS_LIBRES = {"titre", "description", "attendu", "extrait", "element", "motif", "verifie"}
 
 
-def masquer_rapport(valeur, secrets: Iterable[str], libre: bool = False):
+def masquer_rapport(valeur, secrets: Iterable[str], libre: bool = False, tout: bool = False):
     """Le rapport sans aucun de ces secrets : le chart peut en recopier un dans le nom d'un objet.
-    Les chemins et les identifiants restent tels quels."""
+    Les chemins et les identifiants restent tels quels, sauf avec `tout`, pour la sortie d'un outil."""
     if isinstance(valeur, dict):
-        return {k: masquer_rapport(v, secrets, k in CHAMPS_LIBRES) for k, v in valeur.items()}
+        return {k: masquer_rapport(v, secrets, k in CHAMPS_LIBRES, tout) for k, v in valeur.items()}
     if isinstance(valeur, list):
-        return [masquer_rapport(v, secrets, libre) for v in valeur]
-    return masquer(valeur, secrets) if libre and isinstance(valeur, str) else valeur
+        return [masquer_rapport(v, secrets, libre, tout) for v in valeur]
+    return masquer(valeur, secrets) if (libre or tout) and isinstance(valeur, str) else valeur
 
 
 # --- Manifestes --------------------------------------------------------------------

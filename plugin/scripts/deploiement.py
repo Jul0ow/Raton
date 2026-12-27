@@ -23,6 +23,7 @@ from rapport_kubernetes import absence, constat, preuve_des_lignes, rapport, val
 from rendu_helm import Objet, Pod, Rendu, designer, nom_lisible, table
 
 TECHNIQUE = ".raton/technique.yaml"
+ECARTE = "développement, essai ou modèle, d'après son nom : à ne pas construire en production"  # d'un Dockerfile
 # Ce que l'application peut déployer : type → groupe d'API. Une liste de ce qui est permis, pour
 # qu'un type inconnu soit signalé au lieu de passer inaperçu.
 ADMIS = {
@@ -43,6 +44,7 @@ class Entree:
     technique: dict | None  # dossier de l'auteur, valide
     etiquette: str | None  # celle qui porte le nom du composant
     registres: tuple[str, ...]
+    connus: tuple[str, ...] = ()  # secrets trouvés par ailleurs, à ne pas citer
 
 
 # --- Lecture des objets --------------------------------------------------------------
@@ -322,10 +324,10 @@ def _images_du_chart(pods):
                 yield p, v["image"].get("reference"), f"{designer(p.objet)}, volume {nom_lisible(v.get('name'), 40)}"
 
 
-def _citer(lecteur, d: Dockerfile, ligne: int, sinon: str):
+def _citer(lecteur, d: Dockerfile, ligne: int, sinon: str, connus):
     """Preuve par l'instruction du Dockerfile qui contient cette ligne."""
     derniere = next((i.derniere for i in d.instructions if i.ligne <= ligne <= i.derniere), ligne)
-    return preuve_des_lignes(lecteur, d.fichier, ligne, derniere, valeurs_secretes(d.instructions)) or absence([f"{sinon} (ligne {ligne})"], None, d.fichier)
+    return preuve_des_lignes(lecteur, d.fichier, ligne, derniere, [*connus, *valeurs_secretes(d.instructions)]) or absence([f"{sinon} (ligne {ligne})"], None, d.fichier)
 
 
 def _images(e: Entree, pods, lecteur, limites):
@@ -333,9 +335,9 @@ def _images(e: Entree, pods, lecteur, limites):
     for d in e.dockerfiles:
         for i in d.images:
             if not _complete(i.reference) or hote(i.reference) not in admis:
-                hors.append(_citer(lecteur, d, i.ligne, "une image d'un registre admis"))
+                hors.append(_citer(lecteur, d, i.ligne, "une image d'un registre admis", e.connus))
             elif not _DIGEST.match(i.reference.partition("@")[2]):
-                sans_digest.append(_citer(lecteur, d, i.ligne, "une image désignée par son digest"))
+                sans_digest.append(_citer(lecteur, d, i.ligne, "une image désignée par son digest", e.connus))
     for p, reference, lieu in _images_du_chart(pods):
         if not _complete(reference):
             hors.append(absence(["une image complète ; valeur vide ou manquante"], lieu, p.objet.modele))
@@ -448,7 +450,7 @@ def _serveur(e: Entree, pods, lecteur):
         fautives = [c for c in commandes if commande_de_developpement(c.texte, scripts)]
         if not fautives and commande_de_developpement(" ".join(c.texte for c in commandes), scripts):
             fautives = commandes[-1:]
-        preuves += [_citer(lecteur, d, c.ligne, "une commande de production") for c in fautives]
+        preuves += [_citer(lecteur, d, c.ligne, "une commande de production", e.connus) for c in fautives]
     avec_npm = [s for f in fichiers_dependances(e.depot) if Path(f).name == "package.json" and (s := _scripts(lecteur, f))] if pods else []
     for p in pods:
         for c in _tables(p.spec.get("containers")) + _tables(p.spec.get("initContainers")):
@@ -499,7 +501,7 @@ def _chart_changeant(e: Entree, lecteur):
         if Path(fichier).name == "NOTES.txt":  # affiché à l'installation, jamais déployé
             continue
         for ligne in dict.fromkeys(ligne for ligne, _ in appels_changeants(texte)):
-            preuves.append(preuve_des_lignes(lecteur, fichier, ligne) or absence([f"un modèle au résultat constant (ligne {ligne})"], None, fichier))
+            preuves.append(preuve_des_lignes(lecteur, fichier, ligne, connus=e.connus) or absence([f"un modèle au résultat constant (ligne {ligne})"], None, fichier))
     yield constat("raton:chart-changeant", "deploiement", "moyenne", "Chart dont le résultat change", (
         "Ce modèle dépend du cluster, de la date ou du hasard : ce qui sera déployé peut différer de ce qui a été relu. Remplacer l'appel par une valeur "
         "donnée dans values.yaml ; un mot de passe tiré au hasard se crée dans un objet Secret géré à part."), preuves)
@@ -530,6 +532,6 @@ def rapport_raton(e: Entree, commit: str, date: str | None = None) -> dict:
     """Rapport `raton/rapport/v0` des règles de Raton."""
     trouves, limites = regles(e)
     verifie = [d.fichier for d in e.dockerfiles] or ([] if e.rendu else ["présence d'un Dockerfile et d'un chart"])
-    non_verifie = [*((f, "développement, essai ou modèle, d'après son nom : à ne pas construire en production") for f in e.ecartes), *limites,
+    non_verifie = [*((f, ECARTE) for f in e.ecartes), *limites,
                    *(rendu_helm.non_verifies(e.rendu) if e.rendu else ()), ("contenu des images", "ni l'image de base ni l'image construite ne sont analysées")]
     return rapport(("raton", VERSION_RATON), commit, "R", trouves, verifie, non_verifie, e.rendu, date)

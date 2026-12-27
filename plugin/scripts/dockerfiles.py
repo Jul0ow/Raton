@@ -59,6 +59,11 @@ class Dockerfile:
     etapes: int
 
 
+def est_dockerfile(nom: str) -> bool:
+    """Ce nom de fichier est-il celui d'un Dockerfile, à examiner ou non ?"""
+    return bool(_NOM.match(nom)) and not nom.lower().endswith(".dockerignore")
+
+
 def trouver(depot: Path) -> tuple[list[str], list[str]]:
     """(Dockerfiles à examiner, Dockerfiles écartés), chemins relatifs triés. Sont écartés, par
     leur nom, ceux du développement et de la CI, les modèles et les notes. Ni les liens
@@ -70,7 +75,7 @@ def trouver(depot: Path) -> tuple[list[str], list[str]]:
                          and not dependances.dossier_de_dependances(os.path.join(racine, r), r))
         for nom in fichiers:
             m = _NOM.match(nom)
-            if not m or nom.lower().endswith(".dockerignore") or not stat.S_ISREG(os.lstat(os.path.join(racine, nom)).st_mode):
+            if not m or not est_dockerfile(nom) or not stat.S_ISREG(os.lstat(os.path.join(racine, nom)).st_mode):
                 continue
             ecarte = _ECARTE.search(m["apres"] or m["avant"] or "") or ".devcontainer" in rel.parts
             (ecartes if ecarte else examines).append((rel / nom).as_posix())

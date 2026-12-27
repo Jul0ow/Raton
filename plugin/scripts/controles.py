@@ -35,6 +35,7 @@ import json
 import mmap
 import os
 import re
+import resource
 import shutil
 import stat
 import subprocess
@@ -49,14 +50,21 @@ import yaml
 
 import bases_osv
 import constats
+import convertisseur_hadolint
 import convertisseur_opengrep
 import convertisseur_osv
 import convertisseur_trivy
+import convertisseur_trivy_config
 import copie_opengrep
 import dependances
 import dependances_npm
 import dependances_python
+import deploiement
+import dockerfiles
+import dossier
+import flux
 import qualification
+import rendu_helm
 from dependances_modele import JETON_LONG, Inventaire
 from raton_formats import ErreurFormat, charger, erreurs_schema
 
@@ -81,6 +89,8 @@ AGE_BASE_OSV_MAX = 7  # jours, par défaut : la base change chaque jour
 FICHIERS_MAX = 50_000
 DELAI_OUTIL = 1800  # secondes
 DELAI_A_PART = 600  # pour les fichiers aux lignes géantes
+DELAI_HELM = 60
+MEMOIRE_HELM = 4 * 1024**3  # octets
 PREUVES_MAX = 20  # par constat, comme le schéma
 EXTRAIT_LONG = 600  # au-delà, on ne cite que la ligne du secret, ou un morceau
 BASES_MAX = 1000
@@ -237,7 +247,7 @@ FICHIERS_SUPPRESSION = {
         ".trivyignore.yaml": ("une liste de failles à ignorer",
                               "Raton lance trivy depuis un répertoire vide avec --ignorefile \"\", qui ne lit aucune liste"),
         "trivy-secret.yaml": ("une configuration de sa recherche de secrets",
-                              "Raton ne lance trivy que pour les failles des dépendances (--scanners vuln)"),
+                              "Raton ne lance pas sa recherche de secrets"),
     },
     # osv-scanner lit un osv-scanner.toml dans chaque dossier analysé, pour les fichiers de ce
     # dossier : Raton les cherche dans tout l'arbre (PARTOUT).
@@ -251,11 +261,14 @@ FICHIERS_SUPPRESSION = {
                            "Raton donne à opengrep un autre nom de fichier d'exclusion, tiré au hasard "
                            "(--semgrepignore-filename)"),
     },
+    "hadolint": {nom: ("une liste de règles à ignorer", "Raton lance hadolint avec sa propre configuration (--config), qui remplace celle du dépôt")
+                 for nom in (".hadolint.yaml", ".hadolint.yml")},
 }
 # Où chercher ce que le fichier aurait caché. Le rapport d'osv-scanner n'a que les paquets
 # malveillants (décision 27) : une faille ignorée se lit dans celui de Trivy.
 CACHE = {"osv-scanner": "Les paquets malveillants qu'il aurait cachés figurent donc dans ce rapport ; les failles connues, "
-                        "dans celui de Trivy."}
+                        "dans celui de Trivy.",
+         "trivy": "Ce qu'il aurait caché figure donc dans les rapports de Trivy."}
 CACHE_PAR_DEFAUT = "Ce qu'il aurait caché figure donc dans ce rapport."
 # Fichiers que l'outil lit dans chaque dossier, pas seulement à la racine.
 PARTOUT = {"osv-scanner.toml", ".semgrepignore"}
@@ -265,10 +278,13 @@ MEME_SANS_EXTRAIT = {".semgrepignore": "aucune demande d'ignorer des fichiers"}
 # présente. Une entrée de Betterleaks 1.x est une empreinte de gitleaks,
 # fichier:règle:ligne ou commit:fichier:règle:ligne ; toute autre ligne est ignorée.
 LISTES_EXCEPTIONS = {"betterleaks": (".betterleaksignore", ".gitleaksignore")}
-# Pour chaque outil : le motif des marqueurs, et l'option qui les lui fait ignorer.
+# Pour chaque outil : le motif des marqueurs, et l'option qui les lui fait ignorer. Trivy n'en a
+# pas : Raton les défait dans ce qu'il lui donne à lire (dockerfiles.neutraliser).
 MARQUEURS_SUPPRESSION = {
     "betterleaks": (re.compile(r"(?:better|git)leaks:allow"), "--ignore-gitleaks-allow"),
     "opengrep": (re.compile(r"(?i)\b(?:nosem|nosemgrep|noopengrep)\b"), "--disable-nosem"),
+    "hadolint": (re.compile(r"(?i)^\s*#\s*hadolint\s+(?:global\s+)?ignore\s*="), "--disable-ignore-pragma"),
+    "trivy": (re.compile(r"(?i)\b(?:trivy|tfsec):ignore"), None),
 }
 COMMENTAIRE = re.compile(r"#|//|/\*|<!--")
 
@@ -295,8 +311,11 @@ def _marqueur(outil, relatif, ligne, connus=()):
     marqueur que dans le code qu'il lit : on le cherche dans les commentaires. La citation s'arrête
     au marqueur : la suite du commentaire est libre, un secret peut s'y trouver."""
     motif = MARQUEURS_SUPPRESSION[outil][0]
+    if outil in ("hadolint", "trivy") and not dockerfiles.est_dockerfile(os.path.basename(relatif)) \
+            and not (outil == "trivy" and relatif.lower().endswith((".yaml", ".yml", ".tpl", ".json"))):
+        return None  # il ne lit pas ce fichier
     if outil != "opengrep":
-        return m.group(0) if (m := motif.search(ligne)) else None
+        return m.group(0).strip() if (m := motif.search(ligne)) else None
     if os.path.splitext(relatif)[1].lower() not in convertisseur_opengrep.LANGAGE_DE:
         return None
     m = motif.search(ligne, c.end()) if (c := COMMENTAIRE.search(ligne)) else None
@@ -337,12 +356,13 @@ def _emplacements(depot: Path, nom: str) -> list[str]:
     return trouves
 
 
-def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
+def suppressions(depot: Path, outil: str, connus: Collection[str] = (), fichiers: bool = True, marqueurs: bool = True):
     """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant).
-    `connus` : secrets trouvés par ailleurs, à ne pas citer."""
+    `connus` : secrets trouvés par ailleurs, à ne pas citer. Trivy sert à deux contrôles : le
+    premier signale ses fichiers, le second les marqueurs."""
     depot, res, connus = Path(depot), [], convertisseur_opengrep.secrets_connus(connus)
     lue = _liste_lue(depot, outil)
-    for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
+    for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items() if fichiers else ():
         cites, autres = [], 0  # seuls comptent les fichiers qui ont un effet et que le format admet
         for relatif in _emplacements(depot, nom):
             lignes = _lignes_du_depot(depot, relatif)
@@ -387,9 +407,11 @@ def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
         if autres:
             cites[-1]["description"] += f" {autres} autre(s) {nom} du dépôt contiennent aussi des entrées, sans constat."
     marqueur, option = MARQUEURS_SUPPRESSION.get(outil, (None, None))
-    if marqueur:
+    if marqueur and marqueurs:
+        neutralisation = (f"Raton lance {outil} avec l'option {option}, qui lui fait ignorer ces marqueurs" if option
+                          else f"Raton les défait dans la copie qu'il donne à {outil}")
         trouves = []
-        for rel, lignes in fichiers_texte(depot, sans_dependances=outil == "opengrep"):  # comme la copie qu'il lit
+        for rel, lignes in fichiers_texte(depot, sans_dependances=outil != "betterleaks"):  # comme la copie qu'il lit
             for i, l in enumerate(lignes, 1):
                 if texte := _marqueur(outil, rel, l, connus):
                     trouves.append((rel, i, texte))
@@ -403,8 +425,8 @@ def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
                 "confiance": "elevee",
                 "titre": f"Le code demande à {outil} d'ignorer {len(trouves)} ligne(s)",
                 "description": (
-                    f"Le marqueur « {marqueur.search(trouves[0][2]).group(0)} » demande à {outil} de ne pas signaler une ligne. Raton lance "
-                    f"{outil} avec l'option {option}, qui lui fait ignorer ces marqueurs : ces lignes ont été analysées "
+                    f"Le marqueur « {marqueur.search(trouves[0][2]).group(0)} » demande à {outil} de ne pas signaler une ligne. "
+                    f"{neutralisation} : ces lignes ont été analysées "
                     "comme les autres. Une IA qui fait taire un outil au lieu de corriger le problème laisse ce genre de marque."
                     + (f" {len(trouves)} lignes, {min(len(citees), PREUVES_MAX)} citée(s)."
                        if len(trouves) > min(len(citees), PREUVES_MAX) else "")
@@ -728,11 +750,28 @@ def _environnement(travail):
     }
 
 
-def _executer(argv, travail, delai=DELAI_OUTIL):
-    return subprocess.run(
-        [str(a) for a in argv], cwd=travail, env=_environnement(travail), stdin=subprocess.DEVNULL,
-        capture_output=True, timeout=delai, check=False,
-    )
+def _borner(taille_max, memoire_max):
+    """Appelée dans le processus de l'outil, avant lui : bornes que le système lui impose."""
+    for limite, valeur in ((resource.RLIMIT_FSIZE, taille_max), (resource.RLIMIT_AS, memoire_max)):
+        if valeur:
+            plafond = resource.getrlimit(limite)[1]
+            valeur = valeur if plafond == resource.RLIM_INFINITY else min(valeur, plafond)
+            resource.setrlimit(limite, (valeur, valeur))
+
+
+def _executer(argv, travail, delai=DELAI_OUTIL, sortie=None, taille_max=None, memoire_max=None):
+    """Lance un outil. Avec `sortie`, sa sortie standard va dans ce fichier. `taille_max` borne
+    alors chaque fichier qu'il écrit, erreurs comprises, et `memoire_max` sa mémoire, en octets."""
+    argv = [str(a) for a in argv]
+    commun = {"cwd": travail, "env": _environnement(travail), "stdin": subprocess.DEVNULL, "timeout": delai, "check": False}
+    if sortie is None:
+        return subprocess.run(argv, capture_output=True, **commun)
+    erreurs = Path(f"{sortie}.erreurs")
+    with open(sortie, "wb") as s, open(erreurs, "wb") as e:
+        res = subprocess.run(argv, stdout=s, stderr=e, preexec_fn=lambda: _borner(taille_max, memoire_max), **commun)
+    with open(erreurs, "rb") as e:
+        res.stderr = e.read(TAILLE_TEXTE_MAX)
+    return res
 
 
 def _erreur_lancement(quoi, erreur):
@@ -924,7 +963,7 @@ def chaine_trivy(depot, commit, travail, contexte):
         rapport = convertisseur_trivy.rapport_trivy(
             depot, commit, outil["version"], sortie, base=_date_metadata(Path(bases) / "trivy" / "db" / "metadata.json"),
             racines=[copie],
-            supplementaires=suppressions(depot, "trivy"),
+            supplementaires=suppressions(depot, "trivy", marqueurs=False),
             non_verifies=[(d, dependances.ECARTE) for d in ecartes])
         bom = convertisseur_trivy.brut_trivy(_charger_objet_json(sbom))
     except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour de Trivy) ne doit pas empêcher le manifeste
@@ -1239,9 +1278,198 @@ def code_opengrep(depot, commit, travail, contexte):
     return Resultat("sast", "fait", None, outil, rapport, {"opengrep.json": brut})
 
 
+# --- Palier Kubernetes ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Deploiement:
+    """Ce que les trois outils du palier Kubernetes lisent du dépôt."""
+    dockerfiles: tuple[str, ...]
+    ecartes: tuple[str, ...]  # Dockerfiles de développement
+    chart: str | None = None
+    helm: str | None = None  # version
+    rendu: rendu_helm.Rendu | None = None
+    echec: str | None = None  # le chart n'a pas pu être rendu
+
+    def sans_secret(self, texte: str) -> str:
+        """Le texte sans jeton, ni secret que le chart aurait recopié du fichier de l'équipe DevOps."""
+        return rendu_helm.masquer(masquer_jetons(texte), self.rendu.secrets if self.rendu else ())
+
+
+def _rendre_chart(depot, contexte, travail):
+    chart = rendu_helm.trouver(depot, contexte.get("chart"))
+    if chart is None:
+        return {}
+    exe, valeurs = shutil.which("helm"), contexte.get("valeurs")
+    if not exe:
+        raise rendu_helm.ErreurRendu("helm introuvable dans l'image")
+
+    def lancer(argv, sortie):
+        return _executer([exe, *argv[1:]], travail, DELAI_HELM, sortie, taille_max=rendu_helm.RENDU_MAX, memoire_max=MEMOIRE_HELM)
+    version = _version(exe, travail)
+    rendu = rendu_helm.rendre(depot, chart, Path(valeurs).resolve() if valeurs else None, contexte["application"], travail, lancer)
+    return {"chart": chart, "helm": version, "rendu": rendu}
+
+
+def _deploiement(depot, contexte) -> Deploiement:
+    """Dockerfiles et chart du dépôt, lus et rendus une fois pour les trois outils. Le rendu
+    contient les secrets du fichier de l'équipe DevOps : il n'est écrit que dans des répertoires
+    temporaires, effacés à la fin."""
+    if "deploiement" not in contexte:
+        lus, ecartes = dockerfiles.trouver(depot)
+        with tempfile.TemporaryDirectory(prefix="raton-helm-") as travail:
+            try:
+                chart = _rendre_chart(depot, contexte, Path(travail).resolve())
+            except rendu_helm.ErreurRendu as e:
+                chart = {"echec": str(e)}
+            except Exception as e:  # noqa: BLE001 — un chart inattendu ne doit pas empêcher le manifeste
+                chart = {"echec": f"lecture du chart : {type(e).__name__}"}  # le message pourrait citer une valeur
+        contexte["deploiement"] = Deploiement(tuple(lus), tuple(ecartes), **chart)
+    return contexte["deploiement"]
+
+
+def _lire_dockerfiles(lire, depot, fichiers):
+    """lire(depot, fichier) pour chacun ; l'erreur nomme le fichier."""
+    res = []
+    for f in fichiers:
+        try:
+            res.append(lire(depot, f))
+        except (dockerfiles.ErreurDockerfile, OSError) as e:
+            raise ErreurConversion(f"{f} : {e.strerror if isinstance(e, OSError) else e}") from None
+    return tuple(res)
+
+
+def palier_trivy(depot, commit, travail, contexte):
+    """Palier Kubernetes, réglages dangereux : Trivy sur une copie des Dockerfiles et sur les objets
+    que donne le chart, un par fichier, sans les demandes d'ignorer. Il part d'un répertoire vide,
+    avec ses règles intégrées, sans réseau. Il saute sans le dire un fichier qu'il ne sait pas lire :
+    Raton vérifie qu'il les a tous examinés."""
+    exe = shutil.which("trivy")
+    if not exe:
+        return Resultat("palier_kubernetes", "echec", "trivy introuvable dans l'image", {"nom": "trivy", "version": "inconnue"})
+    outil = {"nom": "trivy", "version": _version(exe, travail) or "inconnue"}
+    d = _deploiement(depot, contexte)
+    if d.echec:
+        return Resultat("palier_kubernetes", "echec", d.echec, outil)
+    vide, json_trivy, connus = travail / "vide", travail / "trivy.json", contexte.get("secrets_connus", ())
+    vide.mkdir()
+    try:
+        _lire_dockerfiles(dockerfiles.lire_texte, depot, d.dockerfiles)
+        composition = convertisseur_trivy_config.composer(depot, d.dockerfiles, d.rendu, travail / "a-lire")
+        sortie = {}
+        if composition.dockerfiles or composition.objets:
+            res = _executer([exe, "config", composition.dossier, "--misconfig-scanners", "dockerfile,kubernetes", "--skip-check-update",
+                             "--cache-dir", travail / "cache", "--skip-version-check", "--disable-telemetry", "--config", "", "--ignorefile", "",
+                             "--format", "json", "--output", json_trivy], vide)
+            if res.returncode != 0:
+                return Resultat("palier_kubernetes", "echec", f"trivy config : {d.sans_secret(_erreur_outil(res))}", outil)
+            sortie = _charger_objet_json(json_trivy)
+            if manquants := convertisseur_trivy_config.manquants(sortie, composition):
+                return Resultat("palier_kubernetes", "echec", d.sans_secret(f"Trivy n'a pas examiné : {', '.join(manquants)}"), outil)
+        rapport = convertisseur_trivy_config.rapport_trivy_config(
+            depot, commit, outil["version"], sortie, composition, d.rendu, ignores=[(f, deploiement.ECARTE) for f in d.ecartes],
+            supplementaires=suppressions(depot, "trivy", connus, fichiers=False), connus=connus)
+        brut = rendu_helm.masquer_rapport(convertisseur_trivy_config.brut_trivy_config(sortie), d.rendu.secrets if d.rendu else (), tout=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return Resultat("palier_kubernetes", "echec", _erreur_lancement("trivy config", e), outil)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour de Trivy) ne doit pas empêcher le manifeste
+        return Resultat("palier_kubernetes", "echec", d.sans_secret(f"conversion : {e}")[:300], outil)
+    return Resultat("palier_kubernetes", "fait", None, outil, rapport, {"trivy-reglages.json": brut} if sortie else {})
+
+
+def palier_hadolint(depot, commit, travail, contexte):
+    """Palier Kubernetes, bonnes pratiques des Dockerfiles : hadolint sur une copie de chacun, avec la
+    configuration de Raton. --disable-ignore-pragma ignore les marqueurs de l'auteur. Sa mémoire n'est
+    pas bornée : il réserve un téraoctet d'adresses à son démarrage, sans s'en servir."""
+    exe = shutil.which("hadolint")
+    if not exe:
+        return Resultat("palier_kubernetes", "echec", "hadolint introuvable dans l'image", {"nom": "hadolint", "version": "inconnue"})
+    outil = {"nom": "hadolint", "version": _version(exe, travail, ("--version",)) or "inconnue"}
+    d, connus, json_hadolint = _deploiement(depot, contexte), contexte.get("secrets_connus", ()), travail / "hadolint.json"
+    try:
+        copies, sortie = {}, []
+        for n, (f, texte) in enumerate(zip(d.dockerfiles, _lire_dockerfiles(dockerfiles.lire_texte, depot, d.dockerfiles))):
+            copies[f"a-lire/{n}/Dockerfile"] = f
+            (travail / "a-lire" / str(n)).mkdir(parents=True)
+            (travail / "a-lire" / str(n) / "Dockerfile").write_text(texte, encoding="utf-8")
+        if copies:
+            (travail / "hadolint.yaml").write_text("failure-threshold: none\n", encoding="utf-8")
+            res = _executer([exe, "--no-color", "--no-fail", "--format", "json", "--disable-ignore-pragma", "--config", travail / "hadolint.yaml",
+                             *copies], travail, sortie=json_hadolint, taille_max=TAILLE_SORTIE_MAX)
+            if res.returncode != 0:
+                return Resultat("palier_kubernetes", "echec", f"hadolint : {_erreur_outil(res)}", outil)
+            if not json_hadolint.read_bytes().strip():
+                raise ErreurConversion("hadolint n'a rien écrit")
+            sortie = _charger_json(json_hadolint)
+        rapport = convertisseur_hadolint.rapport_hadolint(
+            depot, commit, outil["version"], sortie, copies, ignores=[(f, deploiement.ECARTE) for f in d.ecartes],
+            supplementaires=suppressions(depot, "hadolint", connus), connus=connus)
+        brut = rendu_helm.masquer_rapport(convertisseur_hadolint.brut_hadolint(sortie, copies), connus, tout=True)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return Resultat("palier_kubernetes", "echec", _erreur_lancement("hadolint", e), outil)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'hadolint) ne doit pas empêcher le manifeste
+        return Resultat("palier_kubernetes", "echec", f"conversion : {masquer_jetons(str(e))}"[:300], outil)
+    return Resultat("palier_kubernetes", "fait", None, outil, rapport, {"hadolint.json": brut} if copies else {})
+
+
+def _plateforme(chemin):
+    """plateforme.yaml de l'équipe DevOps, valide."""
+    if not chemin or not Path(chemin).is_file():
+        raise ErreurConversion(f"description de la plateforme introuvable : {Path(chemin).name if chemin else 'option --plateforme'}")
+    plateforme = charger(Path(chemin))
+    if erreurs := flux.valider_plateforme(plateforme):
+        raise ErreurConversion(f"{Path(chemin).name} : description de la plateforme invalide ({erreurs[0]})")
+    return plateforme
+
+
+def _technique(depot):
+    """Dossier technique de l'auteur ; None s'il manque ou n'est pas valide."""
+    chemin, erreur = constats._fichier_du_depot(Path(depot), deploiement.TECHNIQUE)
+    if erreur:
+        return None
+    try:
+        technique = charger(chemin)
+        format_, erreurs, _ = dossier.valider_document(technique)
+    except (ErreurFormat, OSError, ValueError):
+        return None
+    return technique if format_ == "raton/technique/v0" and not erreurs else None
+
+
+def palier_raton(depot, commit, travail, contexte):
+    """Palier Kubernetes, règles de Raton : ce que les outils ne savent pas, parce que c'est propre à
+    l'entreprise ou au dossier de l'auteur. Lecture seule, aucun outil lancé hors du rendu du chart."""
+    outil = {"nom": "raton", "version": dependances.VERSION_RATON}
+    d = _deploiement(depot, contexte)
+    if d.echec:
+        return Resultat("palier_kubernetes", "echec", d.echec, outil)
+    try:
+        plateforme = _plateforme(contexte.get("plateforme"))
+        entree = deploiement.Entree(
+            Path(depot), contexte["application"], _lire_dockerfiles(dockerfiles.lire, depot, d.dockerfiles), d.ecartes, d.rendu, _technique(depot),
+            plateforme.get("etiquette_composant"), tuple(contexte["registres"]), tuple(convertisseur_opengrep.secrets_connus(contexte.get("secrets_connus", ()))))
+        rapport = deploiement.rapport_raton(entree, commit)
+    except Exception as e:  # noqa: BLE001 — un échec de Raton ne doit pas passer pour une absence de constat
+        return Resultat("palier_kubernetes", "echec", f"règles de Raton : {d.sans_secret(str(e))}"[:300], outil)
+    return Resultat("palier_kubernetes", "fait", None, outil, rapport)
+
+
+def _manifeste_du_deploiement(contexte):
+    """Avec quoi le chart a été rendu : l'avis ne vaut que pour ces valeurs."""
+    d, res = contexte["deploiement"], {}
+    if d.rendu:
+        res["chart"] = d.chart
+        if d.helm:
+            res["helm"] = d.helm
+    for nom in ("valeurs", "plateforme"):
+        chemin = contexte.get(nom)
+        if chemin and Path(chemin).is_file():
+            res[nom] = {"fichier": Path(chemin).name, "empreinte": _empreinte(chemin)}
+    return res
+
+
 # Les outils de chaque contrôle, dans l'ordre : chacun donne une entrée du manifeste.
 OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton, chaine_osv),
-          "sast": (code_opengrep,)}
+          "sast": (code_opengrep,), "palier_kubernetes": (palier_trivy, palier_hadolint, palier_raton)}
 
 
 # --- Bases préparées --------------------------------------------------------------
@@ -1341,11 +1569,14 @@ def registres_admis(texte):
 
 
 def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, application=None,
-             registres: Sequence[str] | None = None, age_base_osv: int = AGE_BASE_OSV_MAX):
+             registres: Sequence[str] | None = None, age_base_osv: int = AGE_BASE_OSV_MAX, valeurs: Path | None = None,
+             chart: str | None = None, plateforme: Path | None = None):
     """Lance les contrôles déterministes exigés par la fiche et écrit, dans SORTIE, les
     rapports, les sorties masquées des outils, le SBOM et execution.yaml. Renvoie le
     manifeste. `registres` : les registres admis, ceux de dependances.py par défaut ;
-    `age_base_osv` : l'âge, en jours, au-delà duquel la base d'OSV est refusée."""
+    `age_base_osv` : l'âge, en jours, au-delà duquel la base d'OSV est refusée. Pour le palier
+    Kubernetes : `plateforme`, sa description ; `valeurs`, le fichier de valeurs du chart que tient
+    l'équipe DevOps ; `chart`, son dossier si le dépôt en a plusieurs."""
     depot, sortie = Path(depot), Path(sortie)
     lu = constats.commit_du_depot(depot)
     if lu != commit:
@@ -1359,6 +1590,10 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
         "bases": Path(bases) if bases else None,
         "registres": list(dependances.REGISTRES_PAR_DEFAUT if registres is None else registres),
         "age_base_osv": age_base_osv,
+        "application": code,
+        "valeurs": valeurs,
+        "chart": chart,
+        "plateforme": plateforme,
     }
     if n := _nombre_de_commits(depot, commit):
         contexte["commits"] = n
@@ -1376,7 +1611,7 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
         manifeste["historique"]["commits"] = contexte["commits"]
     if bases:
         manifeste["bases"] = inventaire(Path(bases))
-    if "chaine_approvisionnement" in exigences["controles"]:
+    if {"chaine_approvisionnement", "palier_kubernetes"} & set(exigences["controles"]):
         manifeste["registres"] = contexte["registres"]
     entrees = []
     for controle in CONTROLES_DETERMINISTES:
@@ -1393,6 +1628,8 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
                 (sortie / "sbom.cdx.json").write_text(json.dumps(res.sbom, ensure_ascii=False, indent=1), encoding="utf-8")
                 manifeste["sbom"] = "sbom.cdx.json"
             entrees.append(entree)
+    if "deploiement" in contexte and (deploye := _manifeste_du_deploiement(contexte)):
+        manifeste["deploiement"] = deploye
     manifeste["controles"] = entrees
     erreurs = valider_execution(manifeste)
     if erreurs:
@@ -1456,7 +1693,7 @@ def _cmd_analyser(args):
     if not 1 <= args.age_base_osv <= 365:
         raise ErreurFormat("--age-base-osv : un nombre de jours entre 1 et 365 est attendu")
     manifeste = analyser(args.depot, args.commit, args.fiche, args.sortie, args.bases, args.image, args.application,
-                         registres, args.age_base_osv)
+                         registres, args.age_base_osv, args.valeurs, args.chart, args.plateforme)
     code = 0
     for c in manifeste["controles"]:
         detail = c.get("motif") or f"{c['constats']} constat(s), {c['verification']['refutes']} réfuté(s)"
@@ -1492,7 +1729,7 @@ def _cmd_convertir(args):
             raise ErreurFormat("convertir trivy : --resultat est obligatoire")
         sortie = _charger_objet_json(Path(args.resultat))
         _dump(convertisseur_trivy.rapport_trivy(Path(args.depot), args.commit, args.version, sortie,
-                                                supplementaires=suppressions(Path(args.depot), "trivy")))
+                                                supplementaires=suppressions(Path(args.depot), "trivy", marqueurs=False)))
         return 0
     arbre = _charger_json(Path(args.arbre)) if args.arbre else None
     historique = _charger_json(Path(args.historique)) if args.historique else None
@@ -1545,6 +1782,9 @@ def main(argv=None):
     p.add_argument("--age-base-osv", type=int, default=AGE_BASE_OSV_MAX, metavar="JOURS",
                    help="âge de la base d'OSV au-delà duquel la recherche de paquets malveillants échoue "
                         "(défaut : %(default)s)")
+    p.add_argument("--plateforme", default="plateforme.yaml", help="description de la plateforme, tenue par l'équipe DevOps (défaut : %(default)s)")
+    p.add_argument("--valeurs", help="fichier de valeurs du chart, tenu par l'équipe DevOps ; ses secrets ne sont écrits nulle part")
+    p.add_argument("--chart", help="dossier du chart dans le dépôt, s'il en contient plusieurs")
     p.set_defaults(func=_cmd_analyser)
     p = sous.add_parser("convertir", help="convertir une sortie d'outil en rapport")
     p.add_argument("outil", choices=["betterleaks", "trivy", "osv-scanner", "opengrep"])

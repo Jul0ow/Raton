@@ -59,11 +59,25 @@
       "type": "array",
       "minItems": 1,
       "maxItems": 50,
-      "description": "Registres admis pour la chaîne d'approvisionnement : noms d'hôtes en minuscules, sans schéma ni port. Présent quand la fiche exige ce contrôle.",
+      "description": "Registres admis, pour la chaîne d'approvisionnement et pour les images du palier Kubernetes : noms d'hôtes en minuscules, sans schéma ni port. Présent quand la fiche exige l'un de ces contrôles.",
       "items": {
         "type": "string",
         "maxLength": 253,
         "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+      }
+    },
+    "deploiement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Avec quoi le chart de l'auteur a été rendu : l'avis ne vaut que pour ces valeurs. Présent quand la fiche exige le palier Kubernetes.",
+      "properties": {
+        "chart": {
+          "$ref": "urn:raton:schema:constat:v0#/$defs/chemin",
+          "description": "Dossier du chart rendu, relatif à la racine du dépôt. Absent si le dépôt n'en a pas, ou s'il n'a pas pu être rendu."
+        },
+        "helm": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Version de Helm." },
+        "valeurs": { "$ref": "#/$defs/fichier", "description": "Fichier de valeurs de l'équipe DevOps, quand il y en a un." },
+        "plateforme": { "$ref": "#/$defs/fichier", "description": "Description de la plateforme." }
       }
     },
     "sbom": {
@@ -124,6 +138,15 @@
     }
   },
   "$defs": {
-    "empreinte": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+    "empreinte": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "fichier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fichier", "empreinte"],
+      "properties": {
+        "fichier": { "$ref": "urn:raton:schema:constat:v0#/$defs/chemin", "description": "Son nom, sans son dossier." },
+        "empreinte": { "$ref": "#/$defs/empreinte" }
+      }
+    }
   }
 }
