@@ -302,6 +302,19 @@ def masquer(texte: str, secrets: Iterable[str]) -> str:
     return masquer_identifiants_url(texte)
 
 
+CHAMPS_LIBRES = {"titre", "description", "attendu", "extrait", "element", "motif", "verifie"}
+
+
+def masquer_rapport(valeur, secrets: Iterable[str], libre: bool = False):
+    """Le rapport sans aucun de ces secrets : le chart peut en recopier un dans le nom d'un objet.
+    Les chemins et les identifiants restent tels quels."""
+    if isinstance(valeur, dict):
+        return {k: masquer_rapport(v, secrets, k in CHAMPS_LIBRES) for k, v in valeur.items()}
+    if isinstance(valeur, list):
+        return [masquer_rapport(v, secrets, libre) for v in valeur]
+    return masquer(valeur, secrets) if libre and isinstance(valeur, str) else valeur
+
+
 # --- Manifestes --------------------------------------------------------------------
 
 _SEPARATEUR = re.compile(r"(?m)^---[ \t]*")
@@ -373,7 +386,29 @@ def pods(objets: Iterable[Objet]) -> list[Pod]:
     return res
 
 
+def nom_lisible(valeur, longueur: int = 60) -> str:
+    """Un nom choisi par l'auteur, sur une ligne, sans accent grave, coupé."""
+    texte = " ".join(str(valeur if valeur is not None else "sans nom").replace("`", "'").split()) or "sans nom"
+    return texte if len(texte) <= longueur else texte[:longueur - 1] + "…"
+
+
+def designer(objet: Objet) -> str:
+    """« Deployment api »."""
+    return f"{nom_lisible(objet.doc.get('kind'), 40)} {nom_lisible(table(objet.doc.get('metadata')).get('name'))}"
+
+
 # --- Rendu -------------------------------------------------------------------------
+
+
+def non_verifies(rendu: Rendu) -> list[tuple[str, str]]:
+    """(élément, motif) de ce que ce rendu ne dit pas de la production."""
+    res = [(f"valeurs fictives du chart : {nom_lisible(cle, 150)}", "l'équipe DevOps doit donner la vraie, puis relancer le contrôle")
+           for cle in rendu.fictives]
+    res += [(f"valeurs de {REVUE} sans effet : {nom_lisible(cle, 140)}", f"{VALEURS} donne déjà cette valeur ; {REVUE} complète, il ne corrige pas")
+            for cle in rendu.ignorees]
+    if not rendu.devops:
+        res.append(("valeurs de production du chart", "l'équipe DevOps n'a pas fourni son fichier de valeurs : celles de l'auteur ont servi"))
+    return res + [("chart déployé sous un autre nom", "rendu avec le code de l'application comme nom et comme namespace")]
 
 
 def _helm(lancer: Lancer, argv, sortie: Path, a_masquer) -> str:

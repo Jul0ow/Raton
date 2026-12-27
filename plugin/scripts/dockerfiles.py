@@ -130,7 +130,7 @@ def _remplacer(texte, valeurs):
     return _VARIABLE.sub(valeur, texte)
 
 
-def _affectations(texte):
+def affectations(texte: str) -> list[tuple[str, str | None]]:
     """(nom, valeur ou None) de chaque élément d'un ARG ou d'un ENV."""
     elements = mots(texte)
     if len(elements) > 1 and "=" not in elements[0]:  # ancienne forme : ENV NOM valeur
@@ -212,13 +212,16 @@ def _images_citees(nom, texte):
     return []
 
 
-def lire(depot: Path, fichier: str) -> Dockerfile:
-    """Instructions et images d'un Dockerfile du dépôt. Lève ErreurDockerfile s'il ne se lit pas."""
+def lire_texte(depot: Path, fichier: str) -> str:
     chemin = Path(depot) / fichier
     if chemin.stat().st_size > TAILLE_MAX:
         raise ErreurDockerfile("fichier de plus de 1 Mo")
-    texte = chemin.read_bytes().decode("utf-8", errors="replace").removeprefix("\ufeff")
-    lignes = [ligne.removesuffix("\r") for ligne in texte.split("\n")]
+    return chemin.read_bytes().decode("utf-8", errors="replace").removeprefix("\ufeff")
+
+
+def lire(depot: Path, fichier: str) -> Dockerfile:
+    """Instructions et images d'un Dockerfile du dépôt. Lève ErreurDockerfile s'il ne se lit pas."""
+    lignes = [ligne.removesuffix("\r") for ligne in lire_texte(depot, fichier).split("\n")]
     directives = _directives(lignes)
     images, instructions, etape = [], [], -1
     if "syntax" in directives:
@@ -238,7 +241,7 @@ def lire(depot: Path, fichier: str) -> Dockerfile:
             if len(arguments) >= 3 and arguments[1].lower() == "as":
                 noms[arguments[2].lower()] = etape
         elif nom in ("ARG", "ENV"):
-            for cle, valeur in _affectations(brut):
+            for cle, valeur in affectations(brut):
                 valeur = globales.get(cle) if valeur is None else _remplacer(valeur, connues)
                 if valeur is not None:
                     connues[cle] = valeur
