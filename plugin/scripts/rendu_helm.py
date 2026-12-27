@@ -1,0 +1,438 @@
+"""Rendu du chart Helm de l'auteur : trouver le chart, compléter ses valeurs, lancer Helm et
+relire les manifestes obtenus.
+
+Le chart vient du dépôt relu. Helm travaille sur une copie sans liens symboliques, car il les
+suit. Il est lancé par l'appelant (`lancer`), qui borne sa durée, sa mémoire et sa sortie et ne
+lui donne aucune variable du job. Le rendu est fait deux fois, comme une installation puis comme
+une mise à jour : un chart peut distinguer les deux.
+
+Le YAML est lu comme par Helm (YAML 1.1 de Go), pas comme par PyYAML : `privileged: y` y vaut
+vrai, et `2026-01-01` y reste un texte.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import posixpath
+import re
+import shutil
+import stat
+import subprocess
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+import dependances
+from dependances_modele import JETON_LONG, MASQUE, masquer_identifiants_url
+
+RENDU_MAX = 10_000_000  # octets
+NOEUDS_MAX = 200_000  # valeurs d'un document YAML, alias développés
+NOEUDS_RENDU_MAX = 500_000  # valeurs de tout le rendu
+FUSIONS_MAX = 100  # tables fusionnées à la fois par « << »
+CHART_MAX = 50_000_000  # octets copiés
+TEXTE_MAX = 1_000_000  # octets d'un modèle gardé pour les preuves
+SECRET_MIN = 8  # caractères : en deçà, une valeur se retrouve partout
+ERREUR_MAX = 300
+VALEURS, REVUE = "values.yaml", "values-revue.yaml"
+
+Lancer = Callable[[list, Path], subprocess.CompletedProcess]
+
+
+class ErreurRendu(ValueError):
+    """Le chart ne peut pas être rendu ou relu. Le message est le motif d'échec du contrôle."""
+
+
+@dataclass(frozen=True)
+class Objet:
+    doc: dict
+    modele: str | None  # chemin, dans le dépôt, du fichier qui l'a produit
+    mise_a_jour_seule: bool
+
+
+@dataclass(frozen=True)
+class Pod:
+    objet: Objet
+    etiquettes: dict
+    spec: dict
+    instances: int | None  # None : autant que de nœuds, ou nombre illisible
+
+
+@dataclass(frozen=True)
+class Rendu:
+    chart: str
+    objets: tuple[Objet, ...]
+    fictives: tuple[str, ...]  # valeurs de values-revue.yaml que l'équipe DevOps n'a pas données
+    ignorees: tuple[str, ...]  # celles que values.yaml donnait déjà
+    devops: bool  # l'équipe DevOps a fourni un fichier de valeurs
+    secrets: frozenset[str]  # à masquer dans tout ce qui sort
+    textes: dict[str, str]  # modèles et values.yaml, par chemin dans le dépôt, pour les preuves
+
+
+# --- YAML lu comme par Helm ----------------------------------------------------
+
+
+class _Chargeur(yaml.SafeLoader):
+    yaml_implicit_resolvers: dict = {}
+    noeuds = 0
+
+    def compose_node(self, parent, index):
+        self.noeuds += 1
+        if self.noeuds > NOEUDS_MAX:
+            raise ErreurRendu("trop gros une fois développé")
+        return super().compose_node(parent, index)
+
+    def flatten_mapping(self, node):
+        for cle, valeur in node.value:
+            if cle.tag == "tag:yaml.org,2002:merge" and isinstance(valeur, yaml.SequenceNode) and len(valeur.value) > FUSIONS_MAX:
+                raise ErreurRendu("trop gros une fois développé")
+        super().flatten_mapping(node)
+        if len(node.value) > NOEUDS_MAX:
+            raise ErreurRendu("trop gros une fois développé")
+
+    def construct_mapping(self, node, deep=False):
+        self.flatten_mapping(node)
+        res = {}
+        for cle, valeur in node.value:
+            # En texte tout de suite : pour Python, les clés 1 et vrai n'en font qu'une.
+            res[_cle(self.construct_object(cle, deep=True))] = self.construct_object(valeur, deep=deep)
+        return res
+
+
+def _cle(cle):
+    """Une clé est toujours un texte pour Kubernetes."""
+    if isinstance(cle, bool):
+        return "true" if cle else "false"
+    return "null" if cle is None else str(cle)
+
+
+def _nombre(chargeur, node):
+    texte = chargeur.construct_scalar(node).replace("_", "")
+    signe, chiffres = (texte[0], texte[1:]) if texte[:1] in "+-" else ("", texte)
+    if re.fullmatch(r"0[0-7]+", chiffres):
+        return int(signe + chiffres, 8)
+    try:
+        return int(texte, 0)
+    except ValueError:
+        return float(texte)
+
+
+_VRAI = ("y", "yes", "true", "on")
+_Chargeur.add_constructor("tag:yaml.org,2002:bool", lambda c, n: c.construct_scalar(n).lower() in _VRAI)
+_Chargeur.add_constructor("tag:yaml.org,2002:int", _nombre)
+_Chargeur.add_constructor("tag:yaml.org,2002:timestamp", lambda c, n: c.construct_scalar(n))
+for _etiquette, _motif, _debuts in (
+    ("bool", r"(?:y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON|n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$", "yYtToOnNfF"),
+    ("null", r"(?:~|null|Null|NULL|)$", "~nN"),
+    ("merge", r"<<$", "<"),
+    ("int", r"[-+]?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)$", "-+0123456789"),
+    ("float", r"[-+]?(?:\.[0-9_]+|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9]+)?$|[-+]?\.(?:inf|Inf|INF)$|\.(?:nan|NaN|NAN)$", "-+.0123456789"),
+):
+    _Chargeur.add_implicit_resolver(f"tag:yaml.org,2002:{_etiquette}", re.compile(_motif), [*_debuts, *([""] if _etiquette == "null" else [])])
+
+
+def _compter(valeur) -> int:
+    """Nombre de valeurs, alias développés. Refuse au-delà de NOEUDS_MAX : un petit fichier peut
+    en décrire une énorme."""
+    pile, vus = [valeur], 0
+    while pile:
+        v = pile.pop()
+        vus += 1
+        if vus > NOEUDS_MAX or len(pile) > NOEUDS_MAX:
+            raise ErreurRendu("trop gros une fois développé")
+        if isinstance(v, dict):
+            pile.extend(v.values())
+        elif isinstance(v, (list, tuple, set)):
+            pile.extend(v)
+    return vus
+
+
+def lire_yaml(texte: str) -> list:
+    """Documents d'un texte YAML, lus comme par Helm."""
+    try:
+        documents = list(yaml.load_all(texte, _Chargeur))  # noqa: S506 — dérivé de SafeLoader
+        _compter(documents)
+        return documents
+    except yaml.YAMLError as e:
+        lieu = getattr(e, "problem_mark", None)
+        raise ErreurRendu(f"YAML invalide{f', ligne {lieu.line + 1}' if lieu else ''} : {getattr(e, 'problem', None) or 'illisible'}"[:200]) from None
+    except RecursionError:
+        raise ErreurRendu("YAML trop imbriqué") from None
+    except (ValueError, OverflowError) as e:
+        raise e if isinstance(e, ErreurRendu) else ErreurRendu(f"YAML invalide : {type(e).__name__}") from None
+
+
+# --- Chart et valeurs ----------------------------------------------------------
+
+
+def _charts(depot):
+    res = []
+    for racine, reps, fichiers in os.walk(depot, followlinks=False):
+        rel = Path(racine).relative_to(depot)
+        ici = "Chart.yaml" in fichiers and stat.S_ISREG(os.lstat(os.path.join(racine, "Chart.yaml")).st_mode)
+        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git") and not (ici and r == "charts")
+                         and not os.path.islink(os.path.join(racine, r)) and not dependances.dossier_de_dependances(os.path.join(racine, r), r))
+        if ici:
+            res.append(rel.as_posix())
+    return sorted(res)
+
+
+def trouver(depot: Path, choisi: str | None = None) -> str | None:
+    """Dossier du chart à déployer, relatif au dépôt (« . » pour la racine) ; None s'il n'y en a
+    pas. `choisi` départage quand il y en a plusieurs."""
+    trouves = _charts(Path(depot))
+    if choisi:
+        if (normal := posixpath.normpath(choisi)) in trouves:
+            return normal
+        raise ErreurRendu(f"RATON_CHART désigne « {choisi[:100]} », qui n'est pas un chart du dépôt ; charts trouvés : "
+                          f"{', '.join(trouves[:10]) or 'aucun'}")
+    if len(trouves) > 1:
+        raise ErreurRendu(f"plusieurs charts ({', '.join(trouves[:10])}) : la variable RATON_CHART doit désigner celui qui sera déployé")
+    return trouves[0] if trouves else None
+
+
+def _vide(valeur):
+    return valeur is None or valeur in ("", {}, []) and not isinstance(valeur, (bool, int, float))
+
+
+def completer(auteur: dict, revue: dict, chemin: str = "") -> tuple[dict, list[str]]:
+    """(ce que values-revue.yaml ajoute à values.yaml, valeurs ignorées car déjà données). La
+    revue complète, elle ne corrige pas : sinon l'auteur y mettrait un réglage plus sûr que le vrai."""
+    complement, ignorees = {}, []
+    for cle, valeur in revue.items():
+        ici = f"{chemin}{cle}"
+        if cle not in auteur or _vide(auteur[cle]):
+            complement[cle] = valeur
+        elif isinstance(valeur, dict) and isinstance(auteur[cle], dict):
+            dessous, autres = completer(auteur[cle], valeur, ici + ".")
+            ignorees += autres
+            if dessous:
+                complement[cle] = dessous
+        elif valeur != auteur[cle]:
+            ignorees.append(ici)
+    return complement, ignorees
+
+
+def fictives(complement: dict, devops: dict, chemin: str = "") -> list[str]:
+    """Valeurs du complément que l'équipe DevOps n'a pas remplacées."""
+    res = []
+    for cle, valeur in complement.items():
+        ici = f"{chemin}{cle}"
+        if isinstance(valeur, dict) and valeur and isinstance(devops.get(cle, {}), dict):
+            res += fictives(valeur, devops.get(cle, {}), ici + ".")
+        elif cle not in devops:
+            res.append(ici)
+    return res
+
+
+def _lire_valeurs(chemin: Path, nom: str) -> dict:
+    try:
+        texte = chemin.read_bytes().decode("utf-8", errors="replace")
+        valeurs = next(iter(lire_yaml(texte)), None)
+    except OSError as e:
+        raise ErreurRendu(f"{nom} : illisible ({e.strerror or type(e).__name__})") from None
+    except ErreurRendu as e:
+        raise ErreurRendu(f"{nom} : {e}") from None
+    if valeurs is None:
+        return {}
+    if not isinstance(valeurs, dict):
+        raise ErreurRendu(f"{nom} : table de valeurs attendue")
+    return valeurs
+
+
+def _copier(source: Path, dest: Path) -> None:
+    """Copie le chart sans liens symboliques ni fichiers spéciaux : Helm suivrait un lien, et
+    ferait entrer un fichier du job dans le rendu."""
+    total = 0
+    for racine, reps, fichiers in os.walk(source, followlinks=False):
+        rel = Path(racine).relative_to(source)
+        reps[:] = [r for r in reps if not os.path.islink(os.path.join(racine, r)) and not (rel == Path(".") and r == ".git")]
+        (dest / rel).mkdir(parents=True, exist_ok=True)
+        for nom in fichiers:
+            st = os.lstat(os.path.join(racine, nom))
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            total += st.st_size
+            if total > CHART_MAX:
+                raise ErreurRendu(f"chart de plus de {CHART_MAX // 1_000_000} Mo")
+            shutil.copyfile(os.path.join(racine, nom), dest / rel / nom)
+
+
+# --- Secrets à masquer -----------------------------------------------------------
+
+_NOM_SECRET = re.compile(r"(?i)passw|passphrase|^pass$|pwd|mdp|mot_?de_?passe|secret|token|jeton|api[_-]?key|cle_?api|private[_-]?key|"
+                         r"access[_-]?key|credential|identifiants|auth(?!or|eu)|bearer|signature|dsn")
+
+
+def _textes(valeur, seulement_secrets, secret=False):
+    """Valeurs simples d'une table, en texte ; avec `seulement_secrets`, celles données à un nom de secret."""
+    if isinstance(valeur, dict):
+        nomme = isinstance(valeur.get("name"), str) and _NOM_SECRET.search(valeur["name"])
+        for cle, v in valeur.items():
+            yield from _textes(v, seulement_secrets, secret or bool(_NOM_SECRET.search(str(cle))) or bool(nomme and cle == "value"))
+    elif isinstance(valeur, list):
+        for v in valeur:
+            yield from _textes(v, seulement_secrets, secret)
+    elif isinstance(valeur, (str, int, float)) and not isinstance(valeur, bool) and (secret or not seulement_secrets):
+        yield str(valeur)
+
+
+def _secrets_rendus(objets):
+    for o in objets:
+        if o.doc.get("kind") == "Secret":
+            for valeur in _textes([o.doc.get("data"), o.doc.get("stringData")], False):
+                yield valeur
+                try:
+                    yield base64.b64decode(valeur, validate=True).decode("utf-8")
+                except (binascii.Error, ValueError):
+                    pass
+
+
+def _longs(valeurs: Iterable[str]) -> frozenset[str]:
+    return frozenset(v for v in valeurs if len(v) >= SECRET_MIN)
+
+
+def masquer(texte: str, secrets: Iterable[str]) -> str:
+    for s in sorted(secrets, key=len, reverse=True):
+        texte = texte.replace(s, MASQUE)
+    return masquer_identifiants_url(texte)
+
+
+# --- Manifestes --------------------------------------------------------------------
+
+_SEPARATEUR = re.compile(r"(?m)^---[ \t]*")
+_SOURCE = re.compile(r"\A\s*# Source: [^/\n]+/(.+?)[ \t]*$", re.M)
+
+
+def _developper(doc, profondeur=0):
+    """Les objets d'un document : une liste de Kubernetes en contient d'autres."""
+    if isinstance(doc.get("kind"), str) and doc["kind"].endswith("List") and isinstance(doc.get("items"), list) and profondeur < 20:
+        for element in doc["items"]:
+            if isinstance(element, dict):
+                yield from _developper(element, profondeur + 1)
+    else:
+        yield doc
+
+
+def lire_manifestes(texte: str, chart: str, fichiers: frozenset[str], mise_a_jour_seule: bool = False) -> list[Objet]:
+    """Objets d'une sortie de « helm template ». `fichiers` : ceux du chart ; un commentaire
+    « # Source » qui n'en désigne aucun est ignoré."""
+    res, noeuds = [], 0
+    for morceau in _SEPARATEUR.split(texte):
+        m = _SOURCE.match(morceau)
+        modele = posixpath.normpath(posixpath.join(chart, m[1])) if m else None
+        modele = modele if modele in fichiers else None
+        try:
+            documents = lire_yaml(morceau)
+            noeuds += _compter(documents)
+            if noeuds > NOEUDS_RENDU_MAX:
+                raise ErreurRendu("rendu trop gros une fois développé")
+            for doc in documents:
+                if doc is None:
+                    continue
+                if not isinstance(doc, dict):
+                    raise ErreurRendu("un document n'est pas un objet")
+                res += [Objet(d, modele, mise_a_jour_seule) for d in _developper(doc)]
+        except ErreurRendu as e:
+            raise ErreurRendu(f"manifeste illisible ({modele or 'modèle inconnu'}) : {e}") from None
+    return res
+
+
+def table(valeur) -> dict:
+    """La table donnée, ou une table vide : le chart peut mettre n'importe quoi n'importe où."""
+    return valeur if isinstance(valeur, dict) else {}
+
+
+def _nombre_d_instances(spec, champ):
+    n = spec.get(champ, 1)
+    n = 1 if n is None else n
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
+def pods(objets: Iterable[Objet]) -> list[Pod]:
+    """Pods que ces objets créent, avec le nombre voulu."""
+    res = []
+    for o in objets:
+        type_, spec = o.doc.get("kind"), table(o.doc.get("spec"))
+        if type_ == "Pod":
+            modele, instances = o.doc, 1
+        elif type_ in ("Deployment", "StatefulSet", "ReplicaSet", "ReplicationController"):
+            modele, instances = table(spec.get("template")), _nombre_d_instances(spec, "replicas")
+        elif type_ == "DaemonSet":
+            modele, instances = table(spec.get("template")), None
+        elif type_ in ("Job", "CronJob"):
+            tache = table(table(spec.get("jobTemplate")).get("spec")) if type_ == "CronJob" else spec
+            modele, instances = table(tache.get("template")), _nombre_d_instances(tache, "parallelism")
+        else:
+            continue
+        res.append(Pod(o, table(table(modele.get("metadata")).get("labels")), table(modele.get("spec")), instances))
+    return res
+
+
+# --- Rendu -------------------------------------------------------------------------
+
+
+def _helm(lancer: Lancer, argv, sortie: Path, a_masquer) -> str:
+    try:
+        res = lancer(argv, sortie)
+    except subprocess.TimeoutExpired as e:
+        raise ErreurRendu(f"le chart ne se rend pas : délai de {e.timeout:g} s dépassé") from None
+    except OSError as e:
+        raise ErreurRendu(f"helm ne démarre pas ({e.strerror or type(e).__name__})") from None
+    erreur = (res.stderr or b"").decode("utf-8", errors="replace")
+    if "out of memory" in erreur[:2000]:
+        raise ErreurRendu("le chart ne se rend pas : il demande plus de mémoire que Raton n'en accorde à Helm")
+    if res.returncode != 0:
+        lignes = [ligne.strip() for ligne in erreur.splitlines() if ligne.strip() and not ligne.startswith("Use --debug")]
+        texte = JETON_LONG.sub(MASQUE, masquer(" / ".join(lignes).removeprefix("Error: "), a_masquer))
+        raise ErreurRendu(f"le chart ne se rend pas : {texte[:ERREUR_MAX] or f'code de sortie {res.returncode}'}")
+    # Helm rend 0 même quand l'écriture de sa sortie échoue : seule la taille le dit.
+    if sortie.stat().st_size >= RENDU_MAX:
+        raise ErreurRendu(f"le chart ne se rend pas : sortie de plus de {RENDU_MAX // 1_000_000} Mo")
+    return sortie.read_bytes().decode("utf-8", errors="replace")
+
+
+def rendre(depot: Path, chart: str, valeurs: Path | None, application: str, travail: Path, lancer: Lancer) -> Rendu:
+    """Rend le chart avec les valeurs de l'auteur, celles de values-revue.yaml pour ce qui
+    manque, puis celles de l'équipe DevOps. Lève ErreurRendu, dont le message ne contient aucune
+    valeur de l'équipe DevOps."""
+    copie = Path(travail) / "chart"
+    _copier(Path(depot) / chart, copie)
+    en_place = {p.relative_to(copie).as_posix(): p for p in copie.rglob("*") if p.is_file()}
+    fichiers = {posixpath.normpath(posixpath.join(chart, r)): p for r, p in en_place.items()}
+
+    def lues(nom):
+        return _lire_valeurs(en_place[nom], posixpath.normpath(posixpath.join(chart, nom))) if nom in en_place else {}
+    complement, ignorees = completer(lues(VALEURS), lues(REVUE))
+    devops = _lire_valeurs(Path(valeurs), "fichier de valeurs de l'équipe DevOps") if valeurs else {}
+    argv = ["helm", "template", application, str(copie), "--namespace", application, "--include-crds"]
+    if complement:
+        chemin = Path(travail) / "complement.yaml"
+        chemin.write_text(json.dumps(complement), encoding="utf-8")  # du JSON : aucun texte n'y passe pour un booléen
+        argv += ["--values", str(chemin)]
+    if valeurs:
+        argv += ["--values", str(valeurs)]
+    a_masquer = _longs(_textes(devops, False))
+    objets, vus, precedent = [], set(), None
+    for numero, options in enumerate(([], ["--is-upgrade"])):
+        texte = _helm(lancer, [*argv, *options], Path(travail) / f"rendu-{numero}.yaml", a_masquer)
+        if texte == precedent:
+            continue
+        precedent = texte
+        try:
+            lus = lire_manifestes(texte, chart, frozenset(fichiers), mise_a_jour_seule=bool(options))
+        except ErreurRendu as e:
+            raise ErreurRendu(masquer(str(e), a_masquer)) from None
+        for o in lus:
+            cle = (o.modele, json.dumps(o.doc, sort_keys=True, default=str))
+            if cle not in vus:
+                vus.add(cle)
+                objets.append(o)
+    textes = {r: p.read_bytes().decode("utf-8", errors="replace") for r, p in sorted(fichiers.items())
+              if ("templates" in Path(r).parts or p.name == VALEURS) and p.stat().st_size <= TEXTE_MAX}
+    return Rendu(chart, tuple(objets), tuple(fictives(complement, devops)), tuple(ignorees), bool(valeurs),
+                 _longs([*_textes(devops, True), *_secrets_rendus(objets)]), textes)
