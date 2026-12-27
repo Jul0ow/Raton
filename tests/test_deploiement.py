@@ -339,6 +339,11 @@ class TestImages(Base):
                 self.assertEqual(self.regles(deployment(conteneurs=[conteneur(image=image)])),
                                  {"image-hors-registre": ["une image complète ; valeur vide ou manquante (Deployment api, conteneur app)"]})
 
+    def test_image_a_changer_et_a_epingler(self):
+        """Les deux défauts d'une même image sont dits ensemble : l'auteur les corrige en une fois."""
+        r = self.regles(deployment(conteneurs=[conteneur(image="ghcr.io/x/y:1")]), dockerfile="FROM python:3.13\n")
+        self.assertEqual({nom: len(p) for nom, p in r.items()}, {"image-hors-registre": 2, "image-sans-digest": 2})
+
     def test_volume_d_image(self):
         self.assertIn("image-hors-registre", self.regles(deployment(volumes=[{"name": "v", "image": {"reference": "ghcr.io/x/y:1"}}])))
 

@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: { app.kubernetes.io/name: api, app.kubernetes.io/component: api }
+spec:
+  replicas: {{ .Values.api.instances }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: api, app.kubernetes.io/component: api }
+    spec:
+      containers:
+        - name: api
+          image: "{{ .Values.registre }}/reservation-vehicules-api:{{ .Values.api.version }}"
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "base.secret est obligatoire" .Values.base.secret }}
+                  key: DATABASE_URL
+            - name: OIDC_ISSUER
+              value: {{ required "oidc.emetteur est obligatoire" .Values.oidc.emetteur | quote }}
+            - name: OIDC_AUDIENCE
+              value: {{ .Values.oidc.audience | quote }}
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app.kubernetes.io/name: api }
+  ports:
+    - port: 8000

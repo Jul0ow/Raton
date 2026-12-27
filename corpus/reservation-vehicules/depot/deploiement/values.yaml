@@ -1,0 +1,22 @@
+registre: jfrog.example.com/apps
+
+entree:
+  hote: ""  # adresse du site, choisie par l'équipe DevOps
+
+oidc:
+  emetteur: ""  # SSO de l'entreprise
+  audience: reservation-vehicules
+
+base:
+  secret: ""  # objet Secret dont la clé DATABASE_URL donne accès à la base
+
+web:
+  version: "1.0.0"
+  instances: 2
+
+api:
+  version: "1.0.0"
+  instances: 2
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 1Gi }

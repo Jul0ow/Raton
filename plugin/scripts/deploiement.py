@@ -334,9 +334,10 @@ def _images(e: Entree, pods, lecteur, limites):
     admis, hors, sans_digest, de_l_application = set(e.registres), [], [], False
     for d in e.dockerfiles:
         for i in d.images:
-            if not _complete(i.reference) or hote(i.reference) not in admis:
+            complete = _complete(i.reference)
+            if not complete or hote(i.reference) not in admis:
                 hors.append(_citer(lecteur, d, i.ligne, "une image d'un registre admis", e.connus))
-            elif not _DIGEST.match(i.reference.partition("@")[2]):
+            if complete and not _DIGEST.match(i.reference.partition("@")[2]):
                 sans_digest.append(_citer(lecteur, d, i.ligne, "une image désignée par son digest", e.connus))
     for p, reference, lieu in _images_du_chart(pods):
         if not _complete(reference):
@@ -345,7 +346,7 @@ def _images(e: Entree, pods, lecteur, limites):
         hote_, chemin = _segments(reference)
         if hote_ not in admis:
             hors.append(absence([f"une image d'un registre admis, et non « {nom_lisible(reference)} »"], lieu, p.objet.modele))
-        elif any(s == e.application or s.startswith(e.application + "-") for s in chemin):
+        if any(s == e.application or s.startswith(e.application + "-") for s in chemin):
             de_l_application = True
         elif not _DIGEST.match(reference.partition("@")[2]):
             sans_digest.append(absence([f"`{nom_lisible(reference.partition('@')[0], 100)}@sha256:…`"], lieu, p.objet.modele))
