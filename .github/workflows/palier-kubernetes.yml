@@ -12,7 +12,6 @@ on:
       - .github/workflows/palier-kubernetes.yml
       - ci/essayer_corpus.py
       - ci/outils.toml
-      - ci/relever_outils.py
       - ci/requirements-image.txt
       - ci/telecharger.py
       - corpus/**
@@ -47,5 +46,8 @@ jobs:
           prendre helm https://get.helm.sh "$HELM_SHA256"
           prendre trivy https://github.com "$TRIVY_SHA256"
           prendre hadolint https://github.com "$HADOLINT_SHA256"
-      - name: Relever les sorties des outils (provisoire)
-        run: PATH="$RUNNER_TEMP/bin:$PATH" python3 -I ci/relever_outils.py trivy
+      - name: Lancer chaque outil
+        run: |
+          "$RUNNER_TEMP/bin/helm" version
+          "$RUNNER_TEMP/bin/trivy" version
+          "$RUNNER_TEMP/bin/hadolint" --version

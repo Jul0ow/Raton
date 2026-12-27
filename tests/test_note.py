@@ -62,6 +62,21 @@ def constat(id_, categorie="vulnerabilite", severite="haute", confiance="elevee"
     }
 
 
+def execution(*entrees, commit=SHA, application="notes-de-frais"):
+    """Manifeste d'une exécution, avec (contrôle, outil, statut) pour chaque outil lancé."""
+    controles = []
+    for controle, outil, statut in entrees:
+        e = {"controle": controle, "outil": {"nom": outil, "version": "1.0.0"}, "statut": statut}
+        if statut == "fait":
+            e |= {"rapport": f"rapports/{controle}-{outil}.yaml", "constats": 0,
+                  "verification": {"verifies": 0, "refutes": 0, "non_verifiables": 0}}
+        else:
+            e["motif"] = "chart illisible"
+        controles.append(e)
+    return {"format": "raton/execution/v0", "application": application, "commit": commit, "date": "2026-12-27T10:00:00Z",
+            "fiche": {"empreinte": "sha256:" + "0" * 64, "palier": 3}, "controles": controles}
+
+
 def rapports_du_corrige():
     """Ce que produiraient les contrôles s'ils trouvaient tout le corrigé du cas."""
     attendu = raton_formats.charger(NOTES / "attendu.yaml")
@@ -185,6 +200,29 @@ class TestNoter(unittest.TestCase):
         n = note.noter(fiche(), rapports)
         self.assertEqual((n["provisoire"], n["controles_manquants"]), (False, []))
 
+    def test_un_outil_en_echec_rend_la_note_provisoire(self):
+        """Le rapport d'hadolint ne cache pas l'échec de Trivy sur le même contrôle."""
+        rapports = [rapport(c, []) for c in fiche()["exigences"]["controles"]]
+        for statut in ("echec", "non_outille"):
+            with self.subTest(statut=statut):
+                n = note.noter(fiche(), rapports, execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", statut)))
+                self.assertEqual((n["provisoire"], n["controles_manquants"]), (True, ["palier_kubernetes"]))
+                self.assertEqual((n["total"], n["lettre"]), (100, "A"))  # un échec ne fait pas perdre de points
+                self.assertEqual(raton_formats.erreurs_schema(n, (note.FORMAT,)), (note.FORMAT, []))
+        n = note.noter(fiche(), rapports, execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", "fait")))
+        self.assertEqual((n["provisoire"], n["controles_manquants"]), (False, []))
+
+    def test_echec_d_un_controle_non_exige(self):
+        f = fiche()
+        f["exigences"]["controles"].remove("palier_kubernetes")
+        n = note.noter(f, [rapport(c, []) for c in f["exigences"]["controles"]], execution(("palier_kubernetes", "trivy", "echec")))
+        self.assertFalse(n["provisoire"])
+
+    def test_execution_d_une_autre_revue_refusee(self):
+        for autre, message in ((execution(commit="0" * 40), "autre commit"), (execution(application="autre-application"), "autre application")):
+            with self.subTest(message=message), self.assertRaisesRegex(raton_formats.ErreurFormat, message):
+                note.noter(fiche(), [rapport("sast", [])], autre)
+
     def test_un_seul_commit(self):
         with self.assertRaisesRegex(raton_formats.ErreurFormat, "plusieurs commits"):
             note.noter(fiche(), [rapport("sast", []), rapport("secrets", [], commit="0" * 40)])
@@ -237,6 +275,18 @@ class TestLigneDeCommande(unittest.TestCase):
             self.assertIn("note C (provisoire)", sortie)
             code, sortie, _ = self.lancer("noter", str(NOTES / "qualification.yaml"), r, "--json")
             self.assertEqual(json.loads(sortie)["lettre"], "C")
+
+    def test_avec_l_execution(self):
+        with tempfile.TemporaryDirectory() as rep:
+            r = self.ecrire(rep, "r.yaml", rapport("sast", []))
+            e = self.ecrire(rep, "execution.yaml", execution(("sast", "opengrep", "fait"), ("sast", "autre", "echec")))
+            code, sortie, erreur = self.lancer("noter", str(NOTES / "qualification.yaml"), r, "--execution", e, "--json")
+            self.assertEqual(code, 0, erreur)
+            self.assertIn("sast", json.loads(sortie)["controles_manquants"])
+            invalide = self.ecrire(rep, "e.yaml", {"format": "raton/execution/v0"})
+            code, _, erreur = self.lancer("noter", str(NOTES / "qualification.yaml"), r, "--execution", invalide)
+            self.assertEqual(code, 2)
+            self.assertIn("e.yaml", erreur)
 
     def test_fiche_brouillon_refusee(self):
         brouillon = fiche()

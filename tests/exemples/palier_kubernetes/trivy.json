@@ -1,0 +1,218 @@
+{
+ "SchemaVersion": 2,
+ "Trivy": {
+  "Version": "0.76.1"
+ },
+ "ReportID": "01a2b52f-015a-7e6d-9f04-03e52e0e17a0",
+ "CreatedAt": "2026-12-27T01:48:06.362947964Z",
+ "ArtifactName": "/tmp/scan",
+ "ArtifactType": "filesystem",
+ "Results": [
+  {
+   "Target": "dockerfiles/0/Dockerfile",
+   "Class": "config",
+   "Type": "dockerfile",
+   "MisconfSummary": {
+    "Successes": 23,
+    "Failures": 4
+   },
+   "Misconfigurations": [
+    {
+     "Type": "Dockerfile Security Check",
+     "ID": "DS-0002",
+     "Title": "Image user should not be 'root'",
+     "Message": "Specify at least 1 USER command in Dockerfile with non-root user as argument",
+     "Resolution": "Add 'USER <non root user name>' line to the Dockerfile",
+     "Severity": "HIGH",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0002",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Dockerfile",
+      "Service": "general"
+     }
+    },
+    {
+     "Type": "Dockerfile Security Check",
+     "ID": "DS-0013",
+     "Title": "'RUN cd ...' to change directory",
+     "Message": "RUN should not be used to change directory: 'pip install uvicorn && cd /tmp'. Use 'WORKDIR' statement instead.",
+     "Resolution": "Use WORKDIR",
+     "Severity": "MEDIUM",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0013",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Dockerfile",
+      "Service": "general",
+      "StartLine": 5,
+      "EndLine": 5
+     }
+    },
+    {
+     "Type": "Dockerfile Security Check",
+     "ID": "DS-0026",
+     "Title": "No HEALTHCHECK defined",
+     "Message": "Add HEALTHCHECK instruction in your Dockerfile",
+     "Resolution": "Add HEALTHCHECK",
+     "Severity": "LOW",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0026",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Dockerfile",
+      "Service": "general"
+     }
+    },
+    {
+     "Type": "Dockerfile Security Check",
+     "ID": "DS-0031",
+     "Title": "Secrets passed via `build-args` or envs or copied secret files",
+     "Message": "Possible exposure of secret env \"DB_PASSWORD\" in ENV",
+     "Resolution": "Use secret mount",
+     "Severity": "CRITICAL",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0031",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Dockerfile",
+      "Service": "general",
+      "StartLine": 4,
+      "EndLine": 4,
+      "Code": {
+       "Lines": [
+        {
+         "Number": 4,
+         "Content": "ENV DB_PASSWORD=Ete2026!Prod",
+         "IsCause": true,
+         "Annotation": "",
+         "Truncated": false,
+         "Highlighted": "ENV DB_PASSWORD=Ete2026!Prod",
+         "FirstCause": true,
+         "LastCause": true
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "Target": "dockerfiles/1/Dockerfile",
+   "Class": "config",
+   "Type": "dockerfile",
+   "MisconfSummary": {
+    "Successes": 26,
+    "Failures": 1
+   },
+   "Misconfigurations": [
+    {
+     "Type": "Dockerfile Security Check",
+     "ID": "DS-0026",
+     "Title": "No HEALTHCHECK defined",
+     "Message": "Add HEALTHCHECK instruction in your Dockerfile",
+     "Resolution": "Add HEALTHCHECK",
+     "Severity": "LOW",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ds-0026",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Dockerfile",
+      "Service": "general"
+     }
+    }
+   ]
+  },
+  {
+   "Target": "objets/0.yaml",
+   "Class": "config",
+   "Type": "kubernetes",
+   "MisconfSummary": {
+    "Successes": 85,
+    "Failures": 2
+   },
+   "Misconfigurations": [
+    {
+     "Type": "Kubernetes Security Check",
+     "ID": "KSV-0017",
+     "Title": "Privileged",
+     "Message": "Container 'un' of Deployment 'api' should set 'securityContext.privileged' to false",
+     "Resolution": "Change 'containers[].securityContext.privileged' to 'false'.",
+     "Severity": "HIGH",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ksv-0017",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Kubernetes",
+      "Service": "general",
+      "StartLine": 13,
+      "EndLine": 16,
+      "Code": {
+       "Lines": [
+        {
+         "Number": 13,
+         "Content": "      - name: un",
+         "IsCause": true,
+         "Annotation": "",
+         "Truncated": false,
+         "Highlighted": "      - name: un",
+         "FirstCause": true,
+         "LastCause": false
+        },
+        {
+         "Number": 14,
+         "Content": "        image: x:1",
+         "IsCause": true,
+         "Annotation": "",
+         "Truncated": false,
+         "Highlighted": "        image: x:1",
+         "FirstCause": false,
+         "LastCause": false
+        },
+        {
+         "Number": 15,
+         "Content": "        securityContext:",
+         "IsCause": true,
+         "Annotation": "",
+         "Truncated": false,
+         "Highlighted": "        securityContext:",
+         "FirstCause": false,
+         "LastCause": false
+        },
+        {
+         "Number": 16,
+         "Content": "          privileged: true",
+         "IsCause": true,
+         "Annotation": "",
+         "Truncated": false,
+         "Highlighted": "          privileged: true",
+         "FirstCause": false,
+         "LastCause": true
+        }
+       ]
+      }
+     }
+    },
+    {
+     "Type": "Kubernetes Security Check",
+     "ID": "KSV-0118",
+     "Title": "Default security context configured",
+     "Message": "deployment api in essai namespace is using the default security context, which allows root privileges",
+     "Resolution": "Set securityContext",
+     "Severity": "HIGH",
+     "PrimaryURL": "https://avd.aquasec.com/misconfig/ksv-0118",
+     "Status": "FAIL",
+     "CauseMetadata": {
+      "Provider": "Kubernetes",
+      "Service": "general",
+      "StartLine": 11,
+      "EndLine": 18
+     }
+    }
+   ]
+  },
+  {
+   "Target": "objets/1.yaml",
+   "Class": "config",
+   "Type": "kubernetes",
+   "MisconfSummary": {
+    "Successes": 101,
+    "Failures": 0
+   }
+  }
+ ]
+}

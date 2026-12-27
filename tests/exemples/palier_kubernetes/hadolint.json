@@ -1,0 +1,58 @@
+[
+ {
+  "code": "DL3064",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 4,
+  "message": "Potentially sensitive data should not be used in the `ARG` or `ENV` commands"
+ },
+ {
+  "code": "DL3013",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 5,
+  "message": "Pin versions in pip. Instead of `pip install <package>` use `pip install <package>==<version>` or `pip install --requirement <requirements file>`"
+ },
+ {
+  "code": "SC2164",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 5,
+  "message": "Use 'cd ... || exit' or 'cd ... || return' in case cd fails."
+ },
+ {
+  "code": "DL3042",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 5,
+  "message": "Avoid use of cache directory with pip. Use `pip install --no-cache-dir <package>`"
+ },
+ {
+  "code": "DL3003",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 5,
+  "message": "Use WORKDIR to switch to a directory"
+ },
+ {
+  "code": "DL3013",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/0/Dockerfile",
+  "level": "warning",
+  "line": 7,
+  "message": "Pin versions in pip. Instead of `pip install <package>` use `pip install <package>==<version>` or `pip install --requirement <requirements file>`"
+ },
+ {
+  "code": "DL1000",
+  "column": 1,
+  "file": "/tmp/scan/dockerfiles/2/Dockerfile",
+  "level": "error",
+  "line": 2,
+  "message": "unexpected 'C'\nexpecting '#', '\\', ADD, ARG, CMD, COPY, ENTRYPOINT, ENV, EXPOSE, FROM, HEALTHCHECK, LABEL, MAINTAINER, ONBUILD, RUN, SHELL, STOPSIGNAL, USER, VOLUME, WORKDIR, a pragma, at least one space, or end of input"
+ }
+]
