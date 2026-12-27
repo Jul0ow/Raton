@@ -14,7 +14,7 @@
 
 - **Aucun outil téléchargé ne s'exécute dans l'environnement de développement.** Les tests emploient de faux outils ; les vrais tournent dans GitHub Actions et à la construction de l'image.
 - Versions : `helm` v4.3.3 (archive `helm-v4.3.3-linux-{amd64,arm64}.tar.gz`, membre `linux-{arch}/helm`), `hadolint` v2.16.1 (exécutables seuls `hadolint-linux-x86_64` et `hadolint-linux-arm64`), `trivy` v0.76.1 (déjà dans l'image).
-- Sommes pour GitHub Actions : hadolint x86_64 `a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244` ; trivy Linux-64bit `c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0` ; helm linux-amd64 : à relever à la tâche 1.
+- Sommes pour GitHub Actions : hadolint x86_64 `a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244` ; trivy Linux-64bit `c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0` ; helm linux-amd64 `6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656` (publiée par get.helm.sh, relevée le 2026-12-27).
 - Helm : `template <application> <copie du chart> --namespace <application> --include-crds [--is-upgrade] [--values complement.yaml] [--values <fichier DevOps>]`, lancé deux fois. Délai de 60 s, rendu de 10 Mo au plus, mémoire bornée à 4 Gio (`RLIMIT_AS`).
 - Trivy : `config <dossier composé> --misconfig-scanners dockerfile,kubernetes --skip-check-update --cache-dir <vide> --skip-version-check --disable-telemetry --config "" --ignorefile "" --format json --output <sortie>`, lancé depuis un répertoire vide.
 - hadolint : `--no-color --no-fail --format json --disable-ignore-pragma --config <fichier de Raton> <copies>…`.
