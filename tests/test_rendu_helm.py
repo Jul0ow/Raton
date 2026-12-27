@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -318,6 +319,40 @@ class TestRendre(Depot):
                 self.rendre(devops=devops)
         with self.assertRaisesRegex(rendu_helm.ErreurRendu, "fichier de valeurs de l'équipe DevOps"):
             rendu_helm.rendre(self.depot, "chart", self.rep / "absent.yaml", "essai", self.travail, self.lancer())
+
+    def test_secret_coupe(self):
+        """Un nom trop long est coupé : le début du secret qu'il contient ne doit pas rester."""
+        secret = "Zq7-" + "abcdEFGH1234" * 8
+        for texte in (rendu_helm.nom_lisible(f"api-{secret}"), rendu_helm.nom_lisible(secret, 12)):
+            masque = rendu_helm.masquer(f"Service {texte} (port)", {secret})
+            self.assertIn("***", masque)
+            self.assertNotIn("Zq7-", masque)
+        self.assertEqual(rendu_helm.masquer("StatefulSet postgres, …", {"postgres://raton:motdepasse@base"}), "StatefulSet postgres, …")
+
+    def test_tres_nombreux_secrets(self):
+        """Un chart peut créer un Secret de centaines de milliers de lignes : le masquage ne doit pas bloquer le job."""
+        secrets = rendu_helm._longs(f"ligne-secrete-{i:07d}" for i in range(50_000))
+        doc = {"constats": [{"titre": f"api-{i} ligne-secrete-{i:07d}, ligne-secr…"} for i in range(2000)]}
+        debut = time.perf_counter()
+        res = rendu_helm.masquer_rapport(doc, secrets)
+        self.assertLess(time.perf_counter() - debut, 5)
+        self.assertEqual(res["constats"][3]["titre"], "api-3 ***, ***…")
+
+    def test_secrets_qui_se_chevauchent(self):
+        """Aucun morceau de l'un ne reste quand l'autre est masqué ; le plus long l'emporte."""
+        self.assertEqual(rendu_helm.masquer("x abcdefgh12345678xx y", {"abcdefgh12", "gh12345678xx"}), "x *** y")
+        self.assertEqual(rendu_helm.masquer("abcdefgh-suite", {"abcdefgh", "abcdefgh-suite"}), "***")
+        self.assertEqual(rendu_helm.masquer("abcdefghabcdefgh", {"abcdefgh"}), "******")
+
+    def test_secret_sur_plusieurs_lignes(self):
+        """Une clé recopiée ligne par ligne, ou dont les blancs ont changé, reste masquée."""
+        cle = "-----BEGIN KEY-----\nligneUNsecrete123\n  ligneDEUXsecrete456\n-----END KEY-----\n"
+        self.chart()
+        r = self.rendre(devops=json.dumps({"base": {"mot_de_passe": cle, "motDePasse": "mot`de  passe`long"}}))
+        for texte in (cle, " / ".join(cle.splitlines()), rendu_helm.nom_lisible(cle, 200), rendu_helm.nom_lisible("mot`de  passe`long")):
+            masque = rendu_helm.masquer(texte, r.secrets)
+            for morceau in ("secrete", "passe"):
+                self.assertNotIn(morceau, masque)
 
     def test_secrets(self):
         """Ce qu'il faut masquer : les valeurs DevOps données à un nom de secret, et le contenu des objets Secret."""

@@ -21,7 +21,8 @@ import dependances
 TAILLE_MAX = 1_000_000  # octets
 REMPLACE_MAX = 100_000  # caractères venus des variables, dans une instruction : au-delà, le fichier est piégé
 
-_NOM = re.compile(r"(?i)^(?:(?:dockerfile|containerfile)(?:\.(?P<apres>.+))?|(?P<avant>.+)\.(?:dockerfile|containerfile))$")
+# Dockerfile, Dockerfile.api, Dockerfile-api, api.Dockerfile, api-Dockerfile. Après un tiret, pas de point : dockerfile_parser.py est du code.
+_NOM = re.compile(r"(?i)^(?:(?:dockerfile|containerfile)(?:\.(?P<apres>.+)|[-_](?P<suite>[^.]+))?|(?:(?P<avant>.+)\.|(?P<debut>[^.]+)[-_])(?:dockerfile|containerfile))$")
 # Ceux que personne ne doit construire en production, et ceux qui ne sont pas des Dockerfiles.
 _ECARTE = re.compile(r"(?i)(?:^|[._-])(?:dev|devel|development|test|tests|local|ci|j2|jinja|tmpl|tpl|template|erb|md|txt|bak|orig)$")
 _DIRECTIVE = re.compile(r"^#\s*([a-zA-Z][a-zA-Z0-9]*)\s*=\s*(.+?)\s*$")
@@ -77,7 +78,7 @@ def trouver(depot: Path) -> tuple[list[str], list[str]]:
             m = _NOM.match(nom)
             if not m or not est_dockerfile(nom) or not stat.S_ISREG(os.lstat(os.path.join(racine, nom)).st_mode):
                 continue
-            ecarte = _ECARTE.search(m["apres"] or m["avant"] or "") or ".devcontainer" in rel.parts
+            ecarte = _ECARTE.search(next(filter(None, m.groups()), "")) or ".devcontainer" in rel.parts
             (ecartes if ecarte else examines).append((rel / nom).as_posix())
     return sorted(examines), sorted(ecartes)
 

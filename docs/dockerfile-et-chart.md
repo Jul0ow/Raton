@@ -41,6 +41,8 @@ spec:
 
 Ces réglages valent aussi pour les tâches lancées à l'installation, comme une migration de la base. Si l'application écrit des fichiers temporaires, montez un volume `emptyDir` à cet endroit.
 
+Les pods d'essai de `templates/tests/` sont vérifiés comme les autres : retirez-les s'ils ne servent pas.
+
 **Le chart ne contient pas :**
 
 - de politique réseau : Raton les tire de votre matrice de flux ;

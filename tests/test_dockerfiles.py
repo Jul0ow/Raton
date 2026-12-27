@@ -35,14 +35,15 @@ class Depot(unittest.TestCase):
 
 class TestTrouver(Depot):
     def test_noms_reconnus(self):
-        noms = ["Dockerfile", "api/Containerfile", "Dockerfile.api", "web.Dockerfile", "web/dockerfile", "Dockerfile.api.v2"]
-        for nom in [*noms, "Dockerfile.dockerignore", "NotreDockerfile", "docker-compose.yml", ".git/Dockerfile", "node_modules/a/Dockerfile"]:
+        noms = ["Dockerfile", "api/Containerfile", "Dockerfile.api", "web.Dockerfile", "web/dockerfile", "Dockerfile.api.v2",
+                "Dockerfile-api", "Dockerfile_web", "worker-Dockerfile", "batch_containerfile"]
+        for nom in [*noms, "Dockerfile.dockerignore", "NotreDockerfile", "dockerfile_parser.py", "build-dockerfile.sh", "docker-compose.yml", ".git/Dockerfile", "node_modules/a/Dockerfile"]:
             self.ecrire(nom)
         self.assertEqual(dockerfiles.trouver(self.depot), (sorted(noms), []))
 
     def test_noms_ecartes(self):
         """Développement, modèles et documentation : pas examinés, mais nommés."""
-        noms = ["Dockerfile.dev", "test.Dockerfile", "Dockerfile.api-local", "ci/Dockerfile.CI", ".devcontainer/Dockerfile",
+        noms = ["Dockerfile.dev", "test.Dockerfile", "Dockerfile.api-local", "ci/Dockerfile.CI", ".devcontainer/Dockerfile", "Dockerfile-dev", "test_Dockerfile",
                 "Dockerfile.j2", "Dockerfile.md"]
         for nom in noms:
             self.ecrire(nom)

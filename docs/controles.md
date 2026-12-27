@@ -1024,7 +1024,7 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 
 - **Le chart** : le seul `Chart.yaml` du dépôt, hors des sous-charts de `charts/`. S'il y en a plusieurs, l'équipe DevOps désigne celui qu'elle déploie avec la variable `RATON_CHART` ; sans elle, le contrôle échoue et les nomme.
 - **Les valeurs** : celles de l'auteur, complétées par celles de l'équipe DevOps (voir [Valeurs du chart](#valeurs-du-chart)).
-- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`. Ceux de développement et les modèles, dont le nom finit par `dev`, `test`, `local`, `ci`, `template`, `bak`… ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
+- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`, avec un point, un tiret ou un `_`. Ceux de développement et les modèles, dont le nom finit par `dev`, `test`, `local`, `ci`, `template`, `bak`… ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
 - **La plateforme** : le `plateforme.yaml` de l'équipe DevOps, déjà utilisé pour les politiques réseau. Il donne l'étiquette qui porte le nom du composant. S'il manque ou n'est pas valide, les règles de Raton échouent ; Trivy et hadolint tournent quand même.
 - **Le dossier** : `.raton/technique.yaml`, pour les composants, leur exposition et leurs ressources.
 
@@ -1058,7 +1058,7 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 - le rendu est borné à 60 secondes, 4 Go de mémoire et 10 Mo. Helm ne signale pas une sortie coupée : Raton en vérifie la taille ;
 - le rendu comprend les hooks et les définitions du dossier `crds/`. Il est fait deux fois, comme une installation puis comme une mise à jour, car un chart peut distinguer les deux ;
 - les manifestes sont relus puis réécrits par Raton. Les commentaires disparaissent, et avec eux les demandes d'ignorer. Raton lit le YAML comme Helm : `privileged: y` y vaut `true` ;
-- le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits ni leurs messages, et une valeur secrète du fichier est masquée partout où le chart la recopie, jusque dans une erreur de Helm.
+- le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits ni leurs messages, et une valeur secrète du fichier est masquée partout où le chart la recopie, jusque dans une erreur de Helm, même coupée ou étalée sur plusieurs lignes. En dessous de 8 caractères, elle ne l'est pas : elle se confondrait avec du texte ordinaire.
 
 **Un chart qui ne se rend pas met en échec Trivy et les règles de Raton**, avec le message de Helm ; hadolint, qui ne lit que le Dockerfile, va au bout. C'est aussi le cas d'une dépendance déclarée dans `Chart.yaml` et absente de `charts/` : l'analyse n'a pas de réseau pour la chercher.
 

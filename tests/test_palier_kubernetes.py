@@ -276,6 +276,19 @@ class TestOutilsIsoles(Palier):
             if chemin.is_file():
                 self.assertNotIn("marque-du-rendu", chemin.read_text(), chemin.name)
 
+    def test_long_secret_des_valeurs_masque(self):
+        """Les noms longs sont coupés dans le rapport : aucun début du secret n'y reste."""
+        secret = "coffre-fort-" + "9f8e7d" * 40
+        valeurs = self.ecrire("valeurs.yaml", f"base:\n  motDePasse: {secret}\n", self.rep)
+        rendu = RENDU.replace("name: api", f"name: {secret}").replace("notes-de-frais/api:1", f"{secret}/api:1").replace("kind: Service\n", f"kind: {secret}\n")
+        for faux in ({"rendu": rendu}, {"rendu": rendu, "non_lus": ["Deployment"]}):
+            with self.subTest(**{k: v for k, v in faux.items() if k != "rendu"}), contextlib.redirect_stdout(io.StringIO()):
+                self.palier(faux, valeurs=valeurs)
+                for chemin in self.sortie.rglob("*"):
+                    if chemin.is_file():
+                        self.assertNotIn("coffre-fort-", chemin.read_text(), chemin.name)
+                self.assertIn("***", (self.sortie / "rapports" / "palier_kubernetes-raton.yaml").read_text())
+
     def test_secret_des_valeurs_masque(self):
         """Le chart de l'auteur recopie un secret de l'équipe DevOps dans un nom d'objet, une image et un message d'erreur."""
         secret = "coffre-fort-9f8e7d"

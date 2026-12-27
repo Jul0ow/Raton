@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import bisect
 import json
 import os
 import posixpath
@@ -21,7 +22,7 @@ import re
 import shutil
 import stat
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,7 @@ FUSIONS_MAX = 100  # tables fusionnées à la fois par « << »
 CHART_MAX = 50_000_000  # octets copiés
 TEXTE_MAX = 1_000_000  # octets d'un modèle gardé pour les preuves
 SECRET_MIN = 8  # caractères : en deçà, une valeur se retrouve partout
+DEBUT_MIN = 4  # caractères d'un secret reconnus juste avant « … »
 ERREUR_MAX = 300
 VALEURS, REVUE = "values.yaml", "values-revue.yaml"
 
@@ -45,6 +47,11 @@ Lancer = Callable[[list, Path], subprocess.CompletedProcess]
 
 class ErreurRendu(ValueError):
     """Le chart ne peut pas être rendu ou relu. Le message est le motif d'échec du contrôle."""
+
+
+def couper(texte: str, longueur: int) -> str:
+    """Le texte, coupé s'il est trop long. « … » le montre : `masquer` y cherche un secret entamé."""
+    return texte if len(texte) <= longueur else texte[:longueur - 1] + "…"
 
 
 @dataclass(frozen=True)
@@ -160,7 +167,7 @@ def lire_yaml(texte: str) -> list:
         return documents
     except yaml.YAMLError as e:
         lieu = getattr(e, "problem_mark", None)
-        raise ErreurRendu(f"YAML invalide{f', ligne {lieu.line + 1}' if lieu else ''} : {getattr(e, 'problem', None) or 'illisible'}"[:200]) from None
+        raise ErreurRendu(couper(f"YAML invalide{f', ligne {lieu.line + 1}' if lieu else ''} : {getattr(e, 'problem', None) or 'illisible'}", 200)) from None
     except RecursionError:
         raise ErreurRendu("YAML trop imbriqué") from None
     except (ValueError, OverflowError) as e:
@@ -294,21 +301,66 @@ def _secrets_rendus(objets):
 
 
 def _longs(valeurs: Iterable[str]) -> frozenset[str]:
-    return frozenset(v for v in valeurs if len(v) >= SECRET_MIN)
+    """Valeurs à masquer, sous les formes où elles ressortent : entières, comme un nom lisible, et
+    ligne par ligne."""
+    return frozenset(f for v in valeurs for f in (v, _sur_une_ligne(v), *(ligne.strip() for ligne in v.splitlines())) if len(f) >= SECRET_MIN)
 
 
-def masquer(texte: str, secrets: Iterable[str]) -> str:
-    for s in sorted(secrets, key=len, reverse=True):
-        texte = texte.replace(s, MASQUE)
-    return masquer_identifiants_url(texte)
+class Secrets:
+    """Secrets à masquer, rangés pour que le temps ne dépende pas de leur nombre : le chart de
+    l'auteur peut en créer des centaines de milliers."""
+
+    def __init__(self, valeurs: Iterable[str]):
+        self.tous = {v for v in valeurs if v}
+        self.tries = sorted(self.tous)
+        longueurs: dict[str, set[int]] = {}
+        for v in self.tous:
+            longueurs.setdefault(v[:DEBUT_MIN], set()).add(len(v))
+        self.longueurs = {debut: sorted(l, reverse=True) for debut, l in longueurs.items()}
+
+    def _entame(self, debut: str) -> bool:
+        """Un secret commence-t-il ainsi ?"""
+        i = bisect.bisect_left(self.tries, debut)
+        return i < len(self.tries) and self.tries[i].startswith(debut)
+
+    def reperer(self, texte: str) -> Iterator[tuple[int, int]]:
+        """(début, fin) de chaque secret du texte, et de chaque secret entamé juste avant « … »."""
+        for i in range(len(texte)):
+            for n in self.longueurs.get(texte[i:i + DEBUT_MIN], ()):
+                if i + n <= len(texte) and texte[i:i + n] in self.tous:
+                    yield i, i + n
+                    break
+        fin = texte.find("…")
+        precedent = 0
+        while fin >= 0:
+            if (i := next((i for i in range(precedent, fin - DEBUT_MIN + 1) if self._entame(texte[i:fin])), None)) is not None:
+                yield i, fin
+            precedent, fin = fin + 1, texte.find("…", fin + 1)
+
+
+def masquer(texte: str, secrets: Iterable[str] | Secrets) -> str:
+    """Le texte sans aucun de ces secrets, ni le début de l'un d'eux là où le texte a été coupé."""
+    secrets = secrets if isinstance(secrets, Secrets) else Secrets(secrets)
+    zones: list[list[int]] = []
+    for debut, fin in sorted(secrets.reperer(texte)):
+        if zones and debut < zones[-1][1]:  # deux secrets qui se chevauchent
+            zones[-1][1] = max(zones[-1][1], fin)
+        else:
+            zones.append([debut, fin])
+    res, i = [], 0
+    for debut, fin in zones:
+        res += [texte[i:debut], MASQUE]
+        i = fin
+    return masquer_identifiants_url("".join(res) + texte[i:])
 
 
 CHAMPS_LIBRES = {"titre", "description", "attendu", "extrait", "element", "motif", "verifie"}
 
 
-def masquer_rapport(valeur, secrets: Iterable[str], libre: bool = False, tout: bool = False):
+def masquer_rapport(valeur, secrets: Iterable[str] | Secrets, libre: bool = False, tout: bool = False):
     """Le rapport sans aucun de ces secrets : le chart peut en recopier un dans le nom d'un objet.
     Les chemins et les identifiants restent tels quels, sauf avec `tout`, pour la sortie d'un outil."""
+    secrets = secrets if isinstance(secrets, Secrets) else Secrets(secrets)
     if isinstance(valeur, dict):
         return {k: masquer_rapport(v, secrets, k in CHAMPS_LIBRES, tout) for k, v in valeur.items()}
     if isinstance(valeur, list):
@@ -389,8 +441,11 @@ def pods(objets: Iterable[Objet]) -> list[Pod]:
 
 def nom_lisible(valeur, longueur: int = 60) -> str:
     """Un nom choisi par l'auteur, sur une ligne, sans accent grave, coupé."""
-    texte = " ".join(str(valeur if valeur is not None else "sans nom").replace("`", "'").split()) or "sans nom"
-    return texte if len(texte) <= longueur else texte[:longueur - 1] + "…"
+    return couper(_sur_une_ligne(str(valeur if valeur is not None else "")) or "sans nom", longueur)
+
+
+def _sur_une_ligne(texte: str) -> str:
+    return " ".join(texte.replace("`", "'").split())
 
 
 def designer(objet: Objet) -> str:

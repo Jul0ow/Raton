@@ -12,7 +12,7 @@ import rendu_helm
 from convertisseur_opengrep import masquer_extrait
 from convertisseur_trivy import _Lecteur, maintenant
 from dependances_modele import MASQUE
-from rendu_helm import Rendu, nom_lisible
+from rendu_helm import Rendu, couper, nom_lisible
 
 PREUVES_MAX = 20
 TEXTE_MAX = 200  # caractères d'un « attendu » ou d'un élément du périmètre
@@ -25,7 +25,7 @@ NOM_SECRET = re.compile(r"(?i)passw|passphrase|(?:^|[_.-])pass(?:$|[_.-])|pwd|md
 def absence(attendus: Sequence[str], lieu: str | None, emplacement: str | None) -> dict | None:
     """Preuve « ce qui était attendu, et où » : autant de réglages que la place le permet."""
     fin = f" ({lieu})" if lieu else ""
-    texte = attendus[0][:TEXTE_MAX - len(fin)]
+    texte = couper(attendus[0], TEXTE_MAX - len(fin))
     for i, suivant in enumerate(attendus[1:], 1):
         reste = "" if i == len(attendus) - 1 else ", …"
         if len(texte) + 2 + len(suivant) + len(reste) + len(fin) > TEXTE_MAX:
@@ -91,8 +91,8 @@ def rapport(outil: tuple[str, str], commit: str, prefixe: str, trouves: Iterable
         "commit": commit,
         "date": date or maintenant(),
         "perimetre": {
-            "verifie": [v[:TEXTE_MAX] for v in verifie],
-            "non_verifie": [{"element": e[:TEXTE_MAX], "motif": m[:TEXTE_MAX]} for e, m in non_verifie],
+            "verifie": [couper(v, TEXTE_MAX) for v in verifie],
+            "non_verifie": [{"element": couper(e, TEXTE_MAX), "motif": couper(m, TEXTE_MAX)} for e, m in non_verifie],
         },
         "constats": [{"id": f"{prefixe}{i:02d}", **c} for i, c in enumerate(trouves, 1)],
     }
