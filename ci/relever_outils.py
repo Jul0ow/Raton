@@ -138,6 +138,8 @@ def main():
             (rep / nom).write_text(texte)
         vide = rep / "vide"
         vide.mkdir()
+        if "trivy" in sys.argv:
+            return trivy_et_hadolint(rep, vide)
         versions = [lancer(a, rep)[:3] for a in (["helm", "version"], ["trivy", "version"], ["hadolint", "--version"])]
         dire("versions", repr(versions))
         rendre = ["helm", "template", "essai", str(rep / "chart"), "--namespace", "essai", "--include-crds"]
@@ -146,11 +148,17 @@ def main():
         for cas in ("dependance", "echec", "nul", "gros", "long"):
             code, sortie, err, duree = lancer(["helm", "template", "essai", str(rep / cas), "--namespace", "essai"], vide, 4 << 30, 10_000_000)
             dire(f"helm {cas}", f"code {code}, {duree:.1f} s, {len(sortie)} car.\n{sortie[:200]}\n--- stderr\n{err[:1200]}")
+    return 0
+
+
+def trivy_et_hadolint(rep, vide):
         json_trivy = rep / "trivy.json"
         code, sortie, err, duree = lancer(
             ["trivy", "config", str(rep / "scan"), "--misconfig-scanners", "dockerfile,kubernetes", "--skip-check-update", "--cache-dir",
              str(rep / "cache"), "--skip-version-check", "--disable-telemetry", "--config", "", "--ignorefile", "", "--format", "json",
              "--output", str(json_trivy)], vide)
+        dire("trivy cause", json.dumps([m for r in json.loads(json_trivy.read_text())["Results"] for m in r.get("Misconfigurations", [])
+                                        if m["ID"] in ("KSV-0017", "DS-0031")], ensure_ascii=False))
         dire("trivy", f"code {code}, {duree:.1f} s\n{sortie[:300]}\n--- stderr\n{err[:2500]}")
         doc = json.loads(json_trivy.read_text())
         premier = next((m for r in doc["Results"] for m in r.get("Misconfigurations", [])), None)
@@ -164,7 +172,7 @@ def main():
         dire("hadolint", repr(lancer(
             ["hadolint", "--no-color", "--no-fail", "--format", "json", "--disable-ignore-pragma", "--config", str(rep / "hadolint.yaml"),
              *(str(p) for p in sorted((rep / "scan/dockerfiles").glob("*/Dockerfile")))], vide)))
-    return 0
+        return 0
 
 
 if __name__ == "__main__":

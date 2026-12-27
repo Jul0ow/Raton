@@ -48,4 +48,4 @@ jobs:
           prendre trivy https://github.com "$TRIVY_SHA256"
           prendre hadolint https://github.com "$HADOLINT_SHA256"
       - name: Relever les sorties des outils (provisoire)
-        run: PATH="$RUNNER_TEMP/bin:$PATH" python3 -I ci/relever_outils.py
+        run: PATH="$RUNNER_TEMP/bin:$PATH" python3 -I ci/relever_outils.py trivy
