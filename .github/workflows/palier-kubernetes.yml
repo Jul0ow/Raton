@@ -53,8 +53,9 @@ jobs:
           "$RUNNER_TEMP/bin/hadolint" --version
       - name: Installer la bibliothèque YAML de Raton
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet --no-deps --require-hashes --only-binary :all: -r ci/requirements-image.txt
+          # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
       - name: Relevé provisoire, constats
         run: PATH="$RUNNER_TEMP/bin:$PATH" "$RUNNER_TEMP/venv/bin/python3" -I ci/relever_outils.py constats
       - name: Relevé provisoire, sorties
