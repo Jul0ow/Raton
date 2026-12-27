@@ -945,7 +945,7 @@ Ces quatre applications sont petites et écrites par Raton : la mesure ne dit ri
 
 ## Palier Kubernetes
 
-Statut : **validé** le 2026-12-27 (décisions 36 à 42), à construire. Les options, les règles et le comportement des outils ont été lus dans leur code et leur documentation, sans rien exécuter.
+Statut : **validé** le 2026-12-27 (décisions 36 à 42), à construire selon le [plan](superpowers/plans/2026-12-27-palier-kubernetes.md). Les options, les règles et le comportement des outils ont été lus dans leur code et leur documentation, sans rien exécuter.
 
 L'auteur fournit un Dockerfile et un chart Helm. Avant que l'équipe DevOps les déploie, ce contrôle répond à deux questions : mettent-ils le cluster en danger, et correspondent-ils au dossier ?
 
@@ -1000,7 +1000,7 @@ Un chart ne se remplit souvent qu'avec des valeurs que seule la mise en producti
 3. le fichier de l'équipe DevOps, même incomplet, dans son dépôt à côté de la fiche. La variable de lancement `RATON_VALEURS` en donne le chemin.
 
 - **Le rapport nomme les valeurs fictives** que l'équipe DevOps n'a pas encore remplacées. C'est la liste de ce qui reste à renseigner, et le moyen de voir un réglage de sécurité que l'auteur n'aurait mis que là.
-- **Si le rendu échoue quand même**, le contrôle échoue et cite l'erreur de Helm. Un contrôle en échec ne fait pas perdre de points : la note reste provisoire.
+- **Si le rendu échoue quand même**, le contrôle échoue et cite l'erreur de Helm. Un contrôle en échec ne fait pas perdre de points : la note reste provisoire, même si un autre outil du même contrôle a réussi.
 - **Une valeur manquante ne fait pas toujours échouer Helm** : le champ peut rester vide, sans erreur. Raton le signale pour les champs qu'il vérifie, comme l'image.
 - **Quand les valeurs finales existent**, l'équipe DevOps relance le contrôle sur le même commit, avant de déployer.
 
@@ -1049,11 +1049,11 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 |---|---|
 | `raton:dockerfile-absent`, `raton:chart-absent` | l'un des deux manque |
 | `raton:objet-non-admis` | tout objet hors de la liste admise, ou placé dans un autre namespace |
-| `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune` ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
+| `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune`, ou vers un service qui ne mène à aucun pod du chart ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
 | `raton:image-hors-registre` | une image prise hors des registres admis |
 | `raton:image-sans-digest` | une image désignée par une étiquette, qui peut changer de contenu |
 | `raton:sonde-absente` | un pod qui reçoit des requêtes sans sonde `readiness` ou `liveness` |
-| `raton:ressources-differentes` | `requests`, `limits` ou nombre d'instances absents, ou différents du dossier |
+| `raton:ressources-differentes` | `requests` ou `limits` absents ou différents du dossier ; nombre d'instances différent |
 | `raton:pod-hors-dossier` | un pod sans l'étiquette attendue, ou dont le nom n'est ni un composant ni un stockage du dossier |
 | `raton:composant-sans-pod` | un composant du dossier que le chart ne déploie pas |
 | `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent |
@@ -1082,7 +1082,8 @@ Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas serv
 - le contenu des images : ni l'image de base ni l'image construite ne sont analysées (décision 29) ;
 - les Dockerfiles de développement, et ceux qu'hadolint ne sait pas lire ;
 - la comparaison au dossier, si `.raton/technique.yaml` manque ou n'est pas valide ;
-- pour une entrée vers un composant exposé, le choix entre l'entrée interne et l'entrée externe.
+- pour une entrée vers un composant exposé, le choix entre l'entrée interne et l'entrée externe ;
+- un chart qui se comporterait autrement sous un autre nom : le rendu est fait avec le code de l'application comme nom et comme namespace.
 
 **Le contrôle regarde un rendu, pas le cluster.** Un chart changeant peut montrer autre chose le jour du déploiement. Le filet est du côté du cluster : avec l'étiquette `pod-security.kubernetes.io/enforce: restricted` sur le namespace de l'application, Kubernetes refuse lui-même tout pod hors du profil. Elle est recommandée sur chaque namespace d'application.
 
