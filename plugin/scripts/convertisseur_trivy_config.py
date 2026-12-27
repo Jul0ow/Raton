@@ -22,14 +22,12 @@ import constats
 import dockerfiles
 import rendu_helm
 from convertisseur_opengrep import masquer_extrait
-from convertisseur_trivy import _Lecteur, _masquer, maintenant
+from convertisseur_trivy import _Lecteur, _masquer
 from dependances_modele import MASQUE
+from rapport_kubernetes import EXTRAIT_MAX, NOM_SECRET, absence, constat, preuve_des_lignes, rapport, valeurs_secretes
 from raton_formats import ErreurFormat
 from rendu_helm import Objet, Rendu, designer, nom_lisible, table
 
-PREUVES_MAX = 20
-ATTENDU_MAX = 200
-EXTRAIT_MAX = 1000
 # Types que Trivy examine et que l'application peut avoir : l'absence de l'un d'eux dans sa
 # réponse est un échec. Les autres sont signalés par les règles de Raton.
 EXAMINES = {
@@ -178,8 +176,6 @@ def brut_trivy_config(sortie: dict) -> dict:
 
 # --- Secrets : nom et valeur -------------------------------------------------------------
 
-_NOM_FORT = re.compile(r"(?i)passw|passphrase|(?:^|[_.-])pass(?:$|[_.-])|pwd|mdp|mot_?de_?passe|secret|token|jeton|api[_-]?key|cle[_-]?api|"
-                       r"private[_-]?key|access[_-]?key|credential|(?:^|[_-])auth$")
 _NOM_CLE = re.compile(r"(?i)(?:^|[_-])key(?:$|[_-])")
 _NOM_ANNEXE = re.compile(r"(?i)(?:name|nom|file|fichier|path|chemin|dir|url|uri|endpoint|type|algorithm|algo|header|length|size|issuer|audience|scope|scopes)$")
 _VALEUR_ANODINE = re.compile(r"(?i)(?:true|false|yes|no|on|off|null|none|[\d.]{1,5}[smhd]?|/[\w./-]*|[a-z][a-z0-9+.-]*://[^@\s]*|\$[({].*)$")
@@ -191,11 +187,11 @@ def secret_plausible(nom: str, valeur: str | None) -> bool:
     if _NOM_ANNEXE.search(nom):
         return False
     if valeur is None:
-        return bool(_NOM_FORT.search(nom))
+        return bool(NOM_SECRET.search(nom))
     valeur = valeur.strip().strip("'\"").strip()
     if not valeur or _VALEUR_ANODINE.match(valeur):
         return False
-    return bool(_NOM_FORT.search(nom) or _NOM_CLE.search(nom) and len(valeur) >= 16 and re.search(r"\d", valeur) and re.search(r"[a-zA-Z]", valeur))
+    return bool(NOM_SECRET.search(nom) or _NOM_CLE.search(nom) and len(valeur) >= 16 and re.search(r"\d", valeur) and re.search(r"[a-zA-Z]", valeur))
 
 
 _LIGNE_CLE = re.compile(r"\s*[\"']?([\w.-]{1,100})[\"']?\s*[:=](.*)")
@@ -286,45 +282,6 @@ def _ligne_du_modele(regle, objet, textes):
     return None
 
 
-def absence(attendus: Sequence[str], lieu: str | None, emplacement: str | None) -> dict | None:
-    """Preuve « ce qui était attendu, et où » : autant de réglages que la place le permet."""
-    fin = f" ({lieu})" if lieu else ""
-    texte = attendus[0][:ATTENDU_MAX - len(fin)]
-    for i, suivant in enumerate(attendus[1:], 1):
-        reste = "" if i == len(attendus) - 1 else ", …"
-        if len(texte) + 2 + len(suivant) + len(reste) + len(fin) > ATTENDU_MAX:
-            texte += ", …" if len(texte) + 3 + len(fin) <= ATTENDU_MAX else ""
-            break
-        texte += ", " + suivant
-    preuve = {"type": "absence", "attendu": texte + fin}
-    return constats.preuve_au_format({**preuve, "emplacement": emplacement} if emplacement else preuve)
-
-
-def _cacher(texte, nom, valeur):
-    """Le texte, où la valeur donnée à ce nom est remplacée par ***."""
-    i = texte.find(valeur, texte.find(nom) + len(nom)) if nom in texte else -1
-    return texte if i < 0 else texte[:i] + MASQUE + texte[i + len(valeur):]
-
-
-def preuve_du_dockerfile(lecteur: _Lecteur, fichier: str, debut, fin, connus: Collection[str] = (),
-                         secret: tuple[str, str] | None = None) -> dict | None:
-    """Lignes du Dockerfile, sans leurs secrets ; None si elles n'existent pas. `secret` : le nom et
-    la valeur que l'alerte dénonce."""
-    lignes = lecteur.lignes(fichier) or []
-    if not isinstance(debut, int) or not 1 <= debut <= len(lignes):
-        return None
-    fin = min(fin if isinstance(fin, int) and fin >= debut else debut, len(lignes), debut + constats.PLAGE_MAX - 1)
-    texte = "\n".join(lignes[debut - 1:fin])
-    if secret:
-        texte = _cacher(texte, *secret)
-    texte = rendu_helm.masquer(texte, [c for c in connus if len(c) >= rendu_helm.SECRET_MIN])
-    extrait = masquer_extrait(texte, secret is not None, connus)[:EXTRAIT_MAX].strip()
-    extrait = re.sub(r"(?<!\*)\*{1,2}$", "", extrait)
-    if len("".join(extrait.replace(MASQUE, "").split())) < constats.EXTRAIT_MIN or extrait.count(MASQUE) > constats.MASQUES_MAX:
-        return None
-    return constats.preuve_au_format({"type": "code", "fichier": fichier, "lignes": [debut, fin], "extrait": extrait})
-
-
 # --- Constats ----------------------------------------------------------------------------------
 
 
@@ -392,19 +349,19 @@ def _preuves_d_un_dockerfile(resultat, fichier, lecteur, connus):
     except dockerfiles.ErreurDockerfile:
         instructions = ()
     valeurs = {(i.ligne, nom): valeur for i in instructions if i.nom in ("ARG", "ENV") for nom, valeur in dockerfiles.affectations(i.texte)}
-    connus = [*connus, *(v for (_, nom), v in valeurs.items() if v and _NOM_FORT.search(nom))]
+    connus = [*connus, *valeurs_secretes(instructions)]
     absents, res = {}, []
     for a in _alertes(resultat):
         preuve = None
         if a.regle != "DS-0031":
-            preuve = preuve_du_dockerfile(lecteur, fichier, a.debut, a.fin, connus)
+            preuve = preuve_des_lignes(lecteur, fichier, a.debut, a.fin, connus)
         else:
             nomme = _NOM_CITE.search(a.message)
             cle = (a.debut, nomme[1]) if nomme else None
             if cle in valeurs and not secret_plausible(cle[1], valeurs[cle]):
                 continue
             if valeurs.get(cle):
-                preuve = preuve_du_dockerfile(lecteur, fichier, a.debut, a.fin, connus, (cle[1], valeurs[cle]))
+                preuve = preuve_des_lignes(lecteur, fichier, a.debut, a.fin, connus, (cle[1], valeurs[cle]))
                 preuve = preuve if preuve and MASQUE in preuve["extrait"] else None
             if not preuve:
                 detail = f"{nom_lisible(nomme[1], 60)}, " if nomme else ""
@@ -418,10 +375,7 @@ def _preuves_d_un_dockerfile(resultat, fichier, lecteur, connus):
 
 def _constat(regle, preuves):
     e = EXIGENCES.get(regle, _INCONNUE)
-    preuves = list({repr(p): p for p in preuves if p}.values())
-    suite = f" Vu à {len(preuves)} endroits, dont {PREUVES_MAX} cités." if len(preuves) > PREUVES_MAX else ""
-    return {"regle": regle, "categorie": e.categorie, "severite": e.severite, "confiance": "elevee", "titre": e.titre,
-            "description": e.description + suite, **({"cwe": e.cwe} if e.cwe else {}), "preuves": preuves[:PREUVES_MAX]}
+    return constat(regle, e.categorie, e.severite, e.titre, e.description, preuves, e.cwe)
 
 
 def rapport_trivy_config(depot: Path, commit: str, version: str, sortie: dict, composition: Composition, rendu: Rendu | None,
@@ -441,22 +395,8 @@ def rapport_trivy_config(depot: Path, commit: str, version: str, sortie: dict, c
             continue
         for exigence, preuve in trouvees:
             par_exigence[exigence].append(preuve)
-    trouves = [c for nom, preuves in par_exigence.items() if (c := _constat(nom, preuves))["preuves"]] + [dict(c) for c in supplementaires]
-    verifie = [f[:ATTENDU_MAX] for f in composition.dockerfiles.values()]
-    if rendu:
-        n = len(rendu.objets)
-        verifie.append(f"chart « {nom_lisible(rendu.chart, 120)} » rendu par Helm : {n} objet{'s' if n > 1 else ''}")
-    rapport = {
-        "format": "raton/rapport/v0",
-        "controle": "palier_kubernetes",
-        "producteur": {"type": "outil", "nom": "trivy", "version": str(version)[:100]},
-        "commit": commit,
-        "date": date or maintenant(),
-        "perimetre": {
-            "verifie": verifie or ["aucun Dockerfile ni chart dans le dépôt"],
-            "non_verifie": [{"element": e[:ATTENDU_MAX], "motif": m[:ATTENDU_MAX]} for e, m in (
-                *ignores, *(rendu_helm.non_verifies(rendu) if rendu else ()), ("contenu des images", "ni l'image de base ni l'image construite ne sont analysées"))],
-        },
-        "constats": [{"id": f"T{i:02d}", **c} for i, c in enumerate(trouves, 1)],
-    }
-    return rendu_helm.masquer_rapport(rapport, rendu.secrets if rendu else ())
+    trouves = [c for nom, preuves in par_exigence.items() if (c := _constat(nom, preuves))] + [dict(c) for c in supplementaires]
+    verifie = list(composition.dockerfiles.values()) or ([] if rendu else ["aucun Dockerfile ni chart dans le dépôt"])
+    non_verifie = [*ignores, *(rendu_helm.non_verifies(rendu) if rendu else ()),
+                   ("contenu des images", "ni l'image de base ni l'image construite ne sont analysées")]
+    return rapport(("trivy", version), commit, "T", trouves, verifie, non_verifie, rendu, date)
