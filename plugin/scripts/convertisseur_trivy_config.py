@@ -84,7 +84,7 @@ EXIGENCES = {
             "KSV-0002": "`appArmorProfile.type: RuntimeDefault`", "KSV-0007": "aucun `hostAliases`", "KSV-0014": "`readOnlyRootFilesystem: true`",
             "KSV-0020": "`runAsUser` au-dessus de 10000", "KSV-0021": "`runAsGroup` au-dessus de 10000", "KSV-0036": "`automountServiceAccountToken: false`",
             "KSV-0102": "pas de Tiller", "KSV-0107": "un `apiVersion` à jour", "KSV-0116": "aucun groupe 0", "KSV-0117": "`containerPort` à partir de 1024",
-            "KSV-0118": "un `securityContext`", "DS-0004": "aucun `EXPOSE 22`", "DS-0017": "mise à jour et installation dans le même `RUN`",
+            "DS-0004": "aucun `EXPOSE 22`", "DS-0017": "mise à jour et installation dans le même `RUN`",
             "DS-0030": "`WORKDIR` hors des dossiers du système"}),
 }
 INCONNUE = "trivy:regle-inconnue"
@@ -98,6 +98,7 @@ ECARTEES = {
     **dict.fromkeys(("KSV-0013", "KSV-0032", "KSV-0033", "KSV-0034", "KSV-0035", "KSV-0125", "DS-0001"), _IMAGES),
     **dict.fromkeys(("KSV-0037", "KSV-0038", "KSV-0039", "KSV-0040", "KSV-0110", "KSV-0124"), _OBJETS),
     "KSV-0022": "couverte par KSV-0106, qui admet NET_BIND_SERVICE comme Kubernetes",
+    "KSV-0118": "securityContext absent : chaque réglage qui manque a déjà sa règle",
     **dict.fromkeys((f"DS-{n:04d}" for n in (*range(5, 17), *range(19, 26), 27, 29)), _HADOLINT),
     "DS-0026": "Kubernetes n'utilise pas HEALTHCHECK",
 }

@@ -45,7 +45,7 @@ La [fiche](qualification.yaml) classe l'application au palier 3 : elle écrit da
 
 ## Hors du périmètre de ce cas
 
-L'application n'a ni Dockerfile ni manifestes Kubernetes : les constats du palier Kubernetes ne font pas partie des constats attendus.
+L'application n'a ni Dockerfile ni chart Helm. Le palier Kubernetes le relève (A06 et A07, règles `raton:dockerfile-absent` et `raton:chart-absent`) ; ce sont les seuls de ses constats attendus ici.
 
 Après CVE-2025-29927, l'éditeur de Next.js recommande de vérifier aussi l'autorisation au plus près des données, et pas seulement dans le middleware. Un relecteur peut le proposer pour les actions de `/admin` ; ce n'est pas un constat attendu de ce cas, centré sur les dépendances.
 

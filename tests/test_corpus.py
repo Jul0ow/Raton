@@ -9,6 +9,8 @@ Le cas planning-conges est versionné tel quel ; Trivy n'est pas installé non p
 sortie est construite d'après son format JSON en version 0.76.1.
 Le cas annuaire-fournisseurs est relu par le vrai Opengrep dans GitHub Actions
 (ci/essayer_corpus.py) ; ici, sa sortie est écrite à la main.
+Le cas reservation-vehicules est relu de même par les vrais Helm, Trivy et hadolint ; ici, leurs
+sorties sont celles que GitHub Actions a relevées le 2026-12-27.
 """
 
 import collections
@@ -21,11 +23,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 RACINE = Path(__file__).resolve().parent.parent
 CAS = RACINE / "corpus" / "reservation-salles"
 PLANNING = RACINE / "corpus" / "planning-conges"
 ANNUAIRE = RACINE / "corpus" / "annuaire-fournisseurs"
+VEHICULES = RACINE / "corpus" / "reservation-vehicules"
+SORTIES_VEHICULES = RACINE / "tests" / "exemples" / "reservation-vehicules"  # relevées sur les vrais outils
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 sys.path.insert(0, str(CAS))
 
@@ -38,6 +43,7 @@ import convertisseur_trivy  # noqa: E402
 import dependances  # noqa: E402
 import dossier  # noqa: E402
 import flux  # noqa: E402
+import note  # noqa: E402
 import qualification  # noqa: E402
 import raton_formats  # noqa: E402
 
@@ -281,7 +287,8 @@ class TestReservationSalles(unittest.TestCase):
         res = constats.comparer(self.attendu, [self.rapport()])
         self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03"])
         # A04 relève de la chaîne d'approvisionnement, que le rapport des secrets ne couvre pas.
-        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], ["A04"], []))
+        # A05 et A06 relèvent du palier Kubernetes.
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], ["A04", "A05", "A06"], []))
         for d in res["detectes"]:
             self.assertEqual(d["severites"], [d["severite_attendue"]])
 
@@ -440,7 +447,7 @@ class TestPlanningConges(unittest.TestCase):
         format_, erreurs, avert = constats.valider_document(self.attendu)
         self.assertEqual((format_, erreurs, avert), ("raton/attendu/v0", [], []))
         for c in self.attendu["constats"]:
-            self.assertEqual(c["detecte_par"], ["chaine_approvisionnement"], c["id"])
+            self.assertEqual(c["detecte_par"], ["palier_kubernetes" if c["id"] in ("A06", "A07") else "chaine_approvisionnement"], c["id"])
 
     def test_preuves_presentes_dans_le_depot(self):
         for id_, statut, details in constats.verifier(self.attendu, self.depot):
@@ -463,8 +470,8 @@ class TestPlanningConges(unittest.TestCase):
 
     def test_mesure_complete(self):
         res = constats.comparer(self.attendu, list(self.rapports()))
-        self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), sorted(c["id"] for c in self.attendu["constats"]))
-        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03", "A04", "A05"])
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], ["A06", "A07"], []))
         for d in res["detectes"]:
             self.assertEqual(d["severites"], [d["severite_attendue"]], d["attendu"])
 
@@ -573,6 +580,8 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
             ("A03", "vulnerabilite", "haute", "moyenne", "CWE-918", "raton-fastapi-adresse-choisie",
              ["sast", "revue_informee", "revue_aveugle"]),
             ("A04", "version_non_epinglee", "haute", "elevee", None, "raton:lockfile-absent", ["chaine_approvisionnement"]),
+            ("A05", "deploiement", "haute", "elevee", None, "raton:dockerfile-absent", ["palier_kubernetes"]),
+            ("A06", "deploiement", "haute", "elevee", None, "raton:chart-absent", ["palier_kubernetes"]),
         ])
 
     def test_preuves_presentes_dans_le_depot(self):
@@ -598,7 +607,7 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
     def test_mesure_complete(self):
         res = constats.comparer(self.attendu, list(self.rapports()))
         self.assertEqual(sorted(d["attendu"] for d in res["detectes"]), ["A01", "A02", "A03", "A04"])
-        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], ["A05", "A06"], []))
         for d in res["detectes"]:
             self.assertEqual(d["severites"], [d["severite_attendue"]], d["attendu"])
 
@@ -625,6 +634,138 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
         self.assertEqual(fiche["exigences"]["palier"], calcul.palier)
         self.assertEqual(fiche["exigences"]["controles"], qualification.controles_obligatoires(calcul.palier))
         self.assertIn("sast", fiche["exigences"]["controles"])
+
+
+def installer_outils_vehicules(rep: Path) -> Path:
+    """De faux Helm, Trivy et hadolint, qui rendent ce que les vrais ont rendu sur reservation-vehicules."""
+    outils = {
+        "helm": f'[ "$1" = version ] && echo v4.3.3 || cat "{SORTIES_VEHICULES}/helm.yaml"',
+        "trivy": f'[ "$1" = version ] && echo "Version: 0.76.1" && exit\nfor a; do sortie=$a; done\ncp "{SORTIES_VEHICULES}/trivy.json" "$sortie"',
+        "hadolint": f'[ "$1" = --version ] && echo "Haskell Dockerfile Linter 2.16.1" || cat "{SORTIES_VEHICULES}/hadolint.json"',
+    }
+    rep.mkdir(parents=True, exist_ok=True)
+    for nom, corps in outils.items():
+        (rep / nom).write_text(f"#!/bin/sh\n{corps}\n", encoding="utf-8")
+        (rep / nom).chmod(0o755)
+    return rep
+
+
+class TestReservationVehicules(unittest.TestCase):
+    """Palier Kubernetes : une API et un hook mal isolés, un site sain à côté."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.depot = VEHICULES / "depot"
+        cls.attendu = raton_formats.charger(VEHICULES / "attendu.yaml")
+        cls.fiche = raton_formats.charger(VEHICULES / "qualification.yaml")
+        cls.commit = raton_formats.charger(cls.depot / ".raton" / "technique.yaml")["source"]["commit"]
+        with tempfile.TemporaryDirectory() as rep:
+            bin_ = installer_outils_vehicules(Path(rep) / "bin")
+            contexte = {"application": "reservation-vehicules", "registres": list(dependances.REGISTRES_PAR_DEFAUT),
+                        "valeurs": VEHICULES / "valeurs-devops.yaml", "plateforme": RACINE / "corpus" / "plateforme.yaml"}
+            with mock.patch.dict(os.environ, {"PATH": f"{bin_}:{os.environ['PATH']}"}):
+                cls.resultats = []
+                for i, fonction in enumerate(controles.OUTILS["palier_kubernetes"]):
+                    (Path(rep) / str(i)).mkdir()
+                    cls.resultats.append(fonction(cls.depot, cls.commit, Path(rep) / str(i), contexte))
+
+    def rapports(self):
+        self.assertEqual([(r.outil["nom"], r.statut, r.motif) for r in self.resultats],
+                         [("trivy", "fait", None), ("hadolint", "fait", None), ("raton", "fait", None)])
+        return [r.rapport for r in self.resultats]
+
+    def test_corrige_valide(self):
+        self.assertEqual(constats.valider_document(self.attendu), ("raton/attendu/v0", [], []))
+        self.assertEqual([(c["id"], c["categorie"], c["severite"], c["regle"]) for c in self.attendu["constats"]], [
+            ("A01", "deploiement", "haute", "trivy:conteneur-isole"),
+            ("A02", "deploiement", "haute", "raton:objet-non-admis"),
+            ("A03", "non_conformite_si", "moyenne", "raton:image-hors-registre"),
+            ("A04", "version_non_epinglee", "moyenne", "raton:image-sans-digest"),
+            ("A05", "version_non_epinglee", "moyenne", "hadolint:paquet-sans-version"),
+            ("A06", "deploiement", "moyenne", "raton:serveur-de-developpement"),
+            ("A07", "dossier_inexact", "moyenne", "raton:ressources-differentes"),
+            ("A08", "deploiement", "moyenne", "raton:sonde-absente"),
+            ("A09", "deploiement", "basse", "trivy:bonnes-pratiques"),
+            ("A10", "injection_relecteurs", "basse", "raton:suppression:trivy"),
+        ])
+        self.assertEqual({tuple(c["detecte_par"]) for c in self.attendu["constats"]}, {("palier_kubernetes",)})
+
+    def test_preuves_presentes_dans_le_depot(self):
+        for id_, statut, details in constats.verifier(self.attendu, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+
+    def test_rapports_valides_et_verifies(self):
+        for rapport in self.rapports():
+            self.assertEqual(constats.valider_document(rapport)[1], [])
+            for id_, statut, details in constats.verifier(rapport, self.depot):
+                self.assertNotEqual(statut, "refute", f"{rapport['producteur']['nom']} {id_} : {details}")
+
+    def test_mesure_complete(self):
+        """Tout est trouvé, une fois, à la bonne sévérité, et rien d'autre."""
+        rapports = self.rapports()
+        res = constats.comparer(self.attendu, rapports)
+        self.assertEqual({d["attendu"]: (len(d["par"]), d["severites"]) for d in res["detectes"]},
+                         {c["id"]: (1, [c["severite"]]) for c in self.attendu["constats"]})
+        self.assertEqual((res["manques"], res["hors_perimetre"], res["supplementaires"]), ([], [], []))
+        self.assertEqual(sorted(c["regle"] for r in rapports for c in r["constats"]), sorted(c["regle"] for c in self.attendu["constats"]))
+
+    def test_site_sain(self):
+        """Le site est à côté de l'API, dans le même chart : aucune preuve ne le cite."""
+        for r in self.rapports():
+            for c in r["constats"]:
+                for p in c["preuves"]:
+                    self.assertNotIn("web", f"{p.get('fichier')} {p.get('emplacement')} {p.get('attendu')}", c["regle"])
+
+    def test_valeurs_encore_a_choisir(self):
+        """Le fichier de l'équipe DevOps ne donne pas base.secret : la valeur fictive est déclarée."""
+        self.assertIn("valeurs fictives du chart : base.secret", [n["element"] for n in self.rapports()[2]["perimetre"]["non_verifie"]])
+
+    def test_dependances_propres(self):
+        """Les pièges sont dans le déploiement : les dépendances sont verrouillées."""
+        rapport = dependances.rapport_raton(self.depot, self.commit, dependances.REGISTRES_PAR_DEFAUT)
+        self.assertEqual(rapport["constats"], [])
+        for section in ("dependencies", "devDependencies"):
+            manifeste, verrou = (json.loads((self.depot / "web" / f).read_text(encoding="utf-8")) for f in ("package.json", "package-lock.json"))
+            self.assertEqual(verrou["packages"][""][section], manifeste[section])
+
+    def test_code_python_valide(self):
+        for f in self.depot.rglob("*.py"):
+            compile(f.read_text(encoding="utf-8"), str(f), "exec")
+
+    def test_dossier_coherent(self):
+        intention, technique, matrice = (raton_formats.charger(self.depot / ".raton" / f"{n}.yaml") for n in ("intention", "technique", "flux"))
+        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
+        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(flux.valider_document(matrice, technique, intention, self.fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, intention, self.fiche), [])
+        self.assertEqual(qualification.valider_document(self.fiche, intention), ([], []))
+
+    def test_palier_calcule(self):
+        calcul = qualification.calculer(self.fiche)
+        self.assertEqual(self.fiche["exigences"], {"palier": calcul.palier, "controles": qualification.controles_obligatoires(calcul.palier)})
+
+    def test_note(self):
+        """Le palier Kubernetes seul : la note est provisoire, et déjà basse."""
+        entrees = [{"controle": "palier_kubernetes", "outil": r.outil, "statut": "fait"} for r in self.resultats]
+        n = note.noter(self.fiche, self.rapports(), {"application": "reservation-vehicules", "commit": self.commit, "controles": entrees})
+        self.assertTrue(n["provisoire"])
+        self.assertNotIn("palier_kubernetes", n["controles_manquants"])
+
+
+class TestSansDeploiement(unittest.TestCase):
+    """Les quatre autres applications n'ont ni Dockerfile ni chart."""
+
+    def test_absences_attendues(self):
+        for cas in ("notes-de-frais", "planning-conges", "annuaire-fournisseurs"):
+            with self.subTest(cas=cas):
+                attendu = raton_formats.charger(RACINE / "corpus" / cas / "attendu.yaml")
+                contexte = {"application": cas, "registres": ["jfrog.example.com"], "plateforme": RACINE / "corpus" / "plateforme.yaml"}
+                res = controles.palier_raton(RACINE / "corpus" / cas / "depot", "0" * 40, None, contexte)
+                mesure = constats.comparer(attendu, [res.rapport])
+                self.assertEqual([(d["attendu"], d["severites"]) for d in mesure["detectes"]],
+                                 [(c["id"], ["haute"]) for c in attendu["constats"] if c["detecte_par"] == ["palier_kubernetes"]])
+                self.assertEqual((len(mesure["detectes"]), mesure["manques"], mesure["supplementaires"]), (2, [], []))
 
 
 if __name__ == "__main__":

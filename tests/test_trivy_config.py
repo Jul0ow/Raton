@@ -152,7 +152,7 @@ class TestObjets(Base):
     def test_severite_de_l_exigence(self):
         self.composer(rendu=self.rendu(deploiement()))
         self.alerte("objets/0.yaml", "KSV-0106", debut=9, Severity="LOW")
-        self.alerte("objets/0.yaml", "KSV-0118", debut=9, Severity="HIGH")
+        self.alerte("objets/0.yaml", "KSV-0014", debut=9, Severity="HIGH")
         self.assertEqual([(c["regle"], c["severite"]) for c in self.constats()], [("trivy:conteneur-isole", "haute"), ("trivy:bonnes-pratiques", "basse")])
 
     def test_regle_inconnue(self):
@@ -164,6 +164,13 @@ class TestObjets(Base):
     def test_regle_ecartee(self):
         self.composer(rendu=self.rendu(deploiement()))
         self.alerte("objets/0.yaml", "KSV-0011", "KSV-0110", "KCV-0001")
+        self.assertEqual(self.constats(), [])
+
+    def test_absence_de_security_context(self):
+        """Trivy signale aussi un pod sans securityContext dont tous les conteneurs sont bien réglés :
+        chaque réglage qui manque a déjà sa règle."""
+        self.composer(rendu=self.rendu(deploiement()))
+        self.alerte("objets/0.yaml", "KSV-0118")
         self.assertEqual(self.constats(), [])
 
     def test_reglage_dangereux_cite_au_modele(self):
@@ -326,7 +333,7 @@ class TestSortieReelle(Base):
         self.assertEqual(tc.manquants(sortie, self.c), [])
         self.resultats = sortie["Results"]
         self.assertEqual([(c["id"], c["regle"], len(c["preuves"])) for c in self.constats()],
-                         [("T01", "trivy:conteneur-isole", 2), ("T02", "trivy:secret-en-clair", 1), ("T03", "trivy:bonnes-pratiques", 1)])
+                         [("T01", "trivy:conteneur-isole", 2), ("T02", "trivy:secret-en-clair", 1)])
         self.assertNotIn(SECRET, json.dumps(tc.brut_trivy_config(sortie)))
 
     def test_sortie_inattendue(self):

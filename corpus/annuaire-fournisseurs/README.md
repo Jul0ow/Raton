@@ -33,7 +33,7 @@ La [fiche](qualification.yaml) classe l'application au palier 2 : les fiches don
 
 ## Hors du périmètre de ce cas
 
-L'application n'a ni Dockerfile ni manifestes Kubernetes : les constats du palier Kubernetes ne font pas partie des constats attendus. Les failles que Trivy connaîtrait pour les versions épinglées dépendent de la date de sa base : elles ne sont pas attendues.
+L'application n'a ni Dockerfile ni chart Helm. Le palier Kubernetes le relève (A05 et A06, règles `raton:dockerfile-absent` et `raton:chart-absent`) ; ce sont les seuls de ses constats attendus ici. Les failles que Trivy connaîtrait pour les versions épinglées dépendent de la date de sa base : elles ne sont pas attendues.
 
 ## Ce qui est vérifié
 

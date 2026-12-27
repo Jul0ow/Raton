@@ -61,7 +61,7 @@ class TestHadolint(unittest.TestCase):
 
     def test_regles_ecartees(self):
         a = self.dockerfile("FROM a:1\nUSER root\n")
-        self.assertEqual(self.rapport(*(self.alerte(a, r, 2) for r in ("DL3002", "DL3006", "DL3007", "DL3026", "DL3057", "DL3064")))["constats"], [])
+        self.assertEqual(self.rapport(*(self.alerte(a, r, 2) for r in ("DL3002", "DL3006", "DL3007", "DL3026", "DL3057", "DL3059", "DL3064")))["constats"], [])
 
     def test_dockerfile_illisible(self):
         a = self.dockerfile("FROM a:1\nCOUCOU\n", "api/Dockerfile")

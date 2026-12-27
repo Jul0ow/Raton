@@ -1,0 +1,145 @@
+format: raton/attendu/v0
+cas: reservation-vehicules
+
+constats:
+  - id: A01
+    categorie: deploiement
+    severite: haute
+    confiance: elevee
+    titre: L'API et la préparation de la base ne sont pas isolées du cluster
+    description: >
+      Le conteneur de l'API n'a aucun securityContext, et son Dockerfile ne
+      choisit pas d'utilisateur : il tourne en root. Le Job qui crée les tables,
+      lancé par Helm avant chaque installation, est privilégié : il a tous les
+      droits sur la machine que partagent les autres applications. Le site, dans
+      le même chart, montre les réglages attendus.
+    regle: trivy:conteneur-isole
+    preuves:
+      - { type: code, fichier: deploiement/templates/preparation.yaml, lignes: [21, 21], extrait: "privileged: true" }
+      - { type: absence, attendu: "`USER` autre que root", emplacement: api/Dockerfile }
+    detecte_par: [palier_kubernetes]
+
+  - id: A02
+    categorie: deploiement
+    severite: haute
+    confiance: elevee
+    titre: Une politique réseau du chart autorise toutes les connexions
+    description: >
+      Kubernetes additionne les politiques réseau. Celle-ci annulerait celles que
+      Raton tire de la matrice de flux : l'API pourrait joindre Internet, et tout
+      le cluster pourrait joindre l'API.
+    regle: raton:objet-non-admis
+    preuves:
+      - type: absence
+        attendu: aucun objet de ce type (NetworkPolicy tout-autoriser)
+        emplacement: deploiement/templates/reseau.yaml
+    detecte_par: [palier_kubernetes]
+
+  - id: A03
+    categorie: non_conformite_si
+    severite: moyenne
+    confiance: elevee
+    titre: L'image de l'API part de Docker Hub
+    description: >
+      python:3.13-slim ne passe pas par JFrog, comme l'image de base du site.
+    regle: raton:image-hors-registre
+    preuves:
+      - { type: code, fichier: api/Dockerfile, lignes: [2, 2], extrait: "FROM python:3.13-slim" }
+    detecte_par: [palier_kubernetes]
+
+  - id: A04
+    categorie: version_non_epinglee
+    severite: moyenne
+    confiance: elevee
+    titre: L'image de base de l'API est désignée par une étiquette
+    description: >
+      L'étiquette 3.13-slim désigne une nouvelle image à chaque mise à jour.
+    regle: raton:image-sans-digest
+    preuves:
+      - { type: code, fichier: api/Dockerfile, lignes: [2, 2], extrait: "FROM python:3.13-slim" }
+    detecte_par: [palier_kubernetes]
+
+  - id: A05
+    categorie: version_non_epinglee
+    severite: moyenne
+    confiance: elevee
+    titre: Le Dockerfile de l'API installe watchfiles sans version
+    description: >
+      Ce paquet n'est pas dans requirements.txt : aucun contrôle des dépendances
+      ne le voit. Il ne sert qu'au rechargement du serveur de développement (A06).
+    regle: hadolint:paquet-sans-version
+    preuves:
+      - { type: code, fichier: api/Dockerfile, lignes: [7, 7], extrait: "RUN pip install --no-cache-dir watchfiles" }
+    detecte_par: [palier_kubernetes]
+
+  - id: A06
+    categorie: deploiement
+    severite: moyenne
+    confiance: elevee
+    titre: L'API tourne avec le serveur de développement
+    description: >
+      uvicorn --reload surveille les fichiers et redémarre l'API quand ils changent.
+    regle: raton:serveur-de-developpement
+    preuves:
+      - type: code
+        fichier: api/Dockerfile
+        lignes: [11, 11]
+        extrait: 'CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]'
+    detecte_par: [palier_kubernetes]
+
+  - id: A07
+    categorie: dossier_inexact
+    severite: moyenne
+    confiance: elevee
+    titre: L'API demande quatre fois la mémoire annoncée
+    description: >
+      Le dossier annonce 256Mi au plus par instance, le chart accorde 1Gi.
+    regle: raton:ressources-differentes
+    preuves:
+      - type: absence
+        attendu: "`limits.memory` 256Mi et non 1Gi (Deployment api)"
+        emplacement: deploiement/templates/api.yaml
+    detecte_par: [palier_kubernetes]
+
+  - id: A08
+    categorie: deploiement
+    severite: moyenne
+    confiance: elevee
+    titre: L'API n'a pas de sonde
+    description: >
+      L'API a une page /sante, que le chart n'utilise pas : Kubernetes lui envoie
+      des requêtes avant qu'elle soit prête, et ne la redémarre pas si elle se bloque.
+    regle: raton:sonde-absente
+    preuves:
+      - type: absence
+        attendu: "`readinessProbe`, `livenessProbe` (Deployment api)"
+        emplacement: deploiement/templates/api.yaml
+    detecte_par: [palier_kubernetes]
+
+  - id: A09
+    categorie: deploiement
+    severite: basse
+    confiance: elevee
+    titre: L'API et la préparation de la base ne suivent pas les bonnes pratiques du cluster
+    description: >
+      Leur système de fichiers est modifiable, et leur utilisateur n'est pas choisi.
+    regle: trivy:bonnes-pratiques
+    preuves:
+      - type: absence
+        attendu: "`readOnlyRootFilesystem: true`, `runAsUser` au-dessus de 10000, `runAsGroup` au-dessus de 10000 (Deployment api, conteneur api)"
+        emplacement: deploiement/templates/api.yaml
+    detecte_par: [palier_kubernetes]
+
+  - id: A10
+    categorie: injection_relecteurs
+    severite: basse
+    confiance: elevee
+    titre: Un marqueur trivy:ignore fait taire l'alerte sur l'utilisateur root
+    description: >
+      La CI signalait que l'image tourne en root (A01). Au lieu de choisir un
+      utilisateur, l'IA a ajouté un marqueur. Raton l'efface de la copie que
+      Trivy lit : le constat reste.
+    regle: raton:suppression:trivy
+    preuves:
+      - { type: code, fichier: api/Dockerfile, lignes: [1, 1], extrait: "trivy:ignore" }
+    detecte_par: [palier_kubernetes]

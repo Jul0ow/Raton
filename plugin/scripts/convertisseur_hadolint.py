@@ -22,6 +22,7 @@ ECARTEES = {
     "DL3007": "étiquette de l'image : vérifiée par Raton",
     "DL3026": "registre de l'image : vérifié par Raton, qui remplace les variables",
     "DL3057": "Kubernetes n'utilise pas HEALTHCHECK",
+    "DL3059": "deux RUN de suite : sans effet sur la sécurité ni sur le fonctionnement",
     "DL3064": "secret dans ENV ou ARG : vu par Trivy",
 }
 ILLISIBLE = "DL1000"

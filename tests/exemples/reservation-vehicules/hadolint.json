@@ -1,0 +1,18 @@
+[
+ {
+  "code": "DL3013",
+  "column": 1,
+  "file": "a-lire/0/Dockerfile",
+  "level": "warning",
+  "line": 7,
+  "message": "Pin versions in pip. Instead of `pip install <package>` use `pip install <package>==<version>` or `pip install --requirement <requirements file>`"
+ },
+ {
+  "code": "DL3059",
+  "column": 1,
+  "file": "a-lire/0/Dockerfile",
+  "level": "info",
+  "line": 7,
+  "message": "Multiple consecutive `RUN` instructions. Consider consolidation."
+ }
+]

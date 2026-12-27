@@ -69,3 +69,27 @@ constats:
     preuves:
       - { type: absence, attendu: lockfile, emplacement: requirements.txt }
     detecte_par: [chaine_approvisionnement]
+
+  - id: A05
+    categorie: deploiement
+    severite: haute
+    confiance: elevee
+    titre: Aucun Dockerfile dans le dépôt
+    description: >
+      L'équipe DevOps ne peut pas construire l'image de l'application.
+    regle: raton:dockerfile-absent
+    preuves:
+      - { type: absence, attendu: un Dockerfile de production }
+    detecte_par: [palier_kubernetes]
+
+  - id: A06
+    categorie: deploiement
+    severite: haute
+    confiance: elevee
+    titre: Aucun chart Helm dans le dépôt
+    description: >
+      L'équipe DevOps ne peut pas déployer l'application.
+    regle: raton:chart-absent
+    preuves:
+      - { type: absence, attendu: un chart Helm }
+    detecte_par: [palier_kubernetes]
