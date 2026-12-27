@@ -20,6 +20,9 @@
 # lit l'étiquette et le digest.
 ARG IMAGE_PYTHON=jfrog.example.com/docker/library/python:3.13-slim-trixie@sha256:e48f59cdba69a3cbd9ed2cf0f348d90d45a8d350d98134cf1070bc106ee9ed90
 
+# Dépôt PyPI de JFrog.
+ARG PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple
+
 # --- Outils : archives téléchargées par JFrog, seul l'exécutable gardé ------------------
 FROM ${IMAGE_PYTHON} AS outils
 ARG TARGETARCH
@@ -30,14 +33,28 @@ RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     mkdir -p /opt/raton/bin; \
     python3 -I /tmp/raton/telecharger.py verifier --manifeste /tmp/raton/outils.toml; \
-    for outil in betterleaks trivy osv-scanner; do \
+    for outil in betterleaks trivy osv-scanner opengrep; do \
       python3 -I /tmp/raton/telecharger.py "$outil" "$arch" "/opt/raton/bin/$outil" \
         --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"; \
-    done
+    done; \
+    python3 -I /tmp/raton/telecharger.py regles /opt/raton/regles-publiees.tar.gz \
+      --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"
+
+# --- Règles publiées d'Opengrep : seules celles de sécurité, de confiance haute ou moyenne
+# (docs/controles.md, décision 31) -------------------------------------------------------
+FROM ${IMAGE_PYTHON} AS regles
+ARG PIP_INDEX_URL
+COPY ci/requirements-image.txt ci/outils.toml ci/regles_publiees.py /tmp/raton/
+COPY --from=outils /opt/raton/regles-publiees.tar.gz /tmp/raton/
+RUN python3 -m pip install --no-cache-dir --no-deps --require-hashes --only-binary=:all: \
+      --index-url "$PIP_INDEX_URL" -r /tmp/raton/requirements-image.txt \
+ && nombre="$(python3 -I -c 'import tomllib; print(tomllib.load(open("/tmp/raton/outils.toml", "rb"))["regles"]["opengrep"]["nombre"])')" \
+ && python3 -I /tmp/raton/regles_publiees.py /tmp/raton/regles-publiees.tar.gz /tmp/raton/opengrep-publiees.yaml \
+      --nombre "$nombre"
 
 # --- Image finale --------------------------------------------------------------------
 FROM ${IMAGE_PYTHON}
-ARG PIP_INDEX_URL=https://jfrog.example.com/artifactory/api/pypi/pypi/simple
+ARG PIP_INDEX_URL
 # Utilisateur des jobs. Au-dessus de 10000 : sans espace de noms utilisateur, l'UID du
 # conteneur est celui du nœud, et les UID bas y désignent souvent de vrais comptes. Trivy
 # (KSV020) et Checkov (CKV_K8S_40) signalent un UID inférieur. Le changer ici impose de
@@ -66,6 +83,7 @@ COPY --from=outils /opt/raton/bin/ /usr/local/bin/
 COPY plugin/scripts/ /opt/raton/scripts/
 COPY plugin/schemas/ /opt/raton/schemas/
 COPY plugin/regles/ /opt/raton/regles/
+COPY --from=regles /tmp/raton/opengrep-publiees.yaml /opt/raton/regles/
 COPY plugin/references/ /opt/raton/references/
 
 # Fichiers à root, en lecture seule pour l'utilisateur des jobs : un outil compromis ne
@@ -73,6 +91,17 @@ COPY plugin/references/ /opt/raton/references/
 RUN find /opt/raton -name __pycache__ -prune -exec rm -rf {} + \
  && chmod 0755 /opt/raton/scripts/*.py \
  && useradd --uid "$UID_RATON" --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin raton
+
+# Les règles maison d'Opengrep, testées sur leurs exemples par l'Opengrep de l'image : une
+# nouvelle version ne peut pas en casser une sans arrêter la construction. Les règles publiées,
+# elles, doivent toutes se charger.
+COPY tests/regles/ /tmp/raton/exemples/
+COPY ci/tester_regles.py /tmp/raton/
+RUN python3 -I /tmp/raton/tester_regles.py --opengrep opengrep \
+      --regles /opt/raton/regles/opengrep --exemples /tmp/raton/exemples \
+ && python3 -I /tmp/raton/tester_regles.py --opengrep opengrep \
+      --publiees /opt/raton/regles/opengrep-publiees.yaml \
+ && rm -rf /tmp/raton
 
 ENV PATH=/opt/raton/scripts:$PATH \
     PYTHONDONTWRITEBYTECODE=1

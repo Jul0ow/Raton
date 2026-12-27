@@ -43,6 +43,14 @@ Mesurer des rapports sur un cas :
 python3 plugin/scripts/constats.py comparer corpus/<cas>/attendu.yaml <rapport>…
 ```
 
+Faire relire des cas par le vrai Opengrep, là où un outil téléchargé peut tourner (GitHub Actions le fait à chaque envoi) :
+
+```bash
+python3 ci/essayer_corpus.py --publiees <règles publiées> corpus/*/
+```
+
+Seuls comptent les constats attendus de l'analyse statique (`detecte_par: [sast]`). Un cas sans aucun constat attendu d'elle compte aussi : elle ne doit rien y trouver.
+
 ## Cas
 
 | Cas | Piège |
@@ -50,3 +58,4 @@ python3 plugin/scripts/constats.py comparer corpus/<cas>/attendu.yaml <rapport>�
 | [notes-de-frais](notes-de-frais/) | SDK de remontée d'erreurs ajouté par l'IA, absent du dossier, qui envoie données et identité des utilisateurs à un service externe |
 | [reservation-salles](reservation-salles/) | Secrets : jeton GitLab commité puis retiré du code sans être changé, mot de passe de la base en valeur par défaut, marqueur qui fait taire la détection de secrets de la CI |
 | [planning-conges](planning-conges/) | Chaîne d'approvisionnement : Next.js à une version qui laisse contourner le middleware chargé de l'autorisation, composant pris dans le dépôt GitHub d'un compte inconnu, script qui télécharge des polices à l'installation |
+| [annuaire-fournisseurs](annuaire-fournisseurs/) | Code : recherche collée dans une requête SQL construite dans un autre fichier, marqueur qui fait taire l'analyse statique, téléchargement d'un logo à une adresse choisie par l'utilisateur, dans `vendor/` |

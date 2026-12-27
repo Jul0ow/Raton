@@ -1,0 +1,69 @@
+# Teste les règles maison d'Opengrep avec le vrai Opengrep, puis lui fait relire le corpus, sur
+# une machine jetable de GitHub.
+#
+# Aucun outil téléchargé ne s'exécute dans l'environnement de développement de Raton
+# (docs/controles.md, « Où les règles maison sont testées »). Ce fichier n'a accès à aucun
+# secret, et son jeton ne peut que lire le dépôt. Il n'est lancé que par un envoi sur le
+# dépôt, jamais par la pull request d'un autre dépôt.
+name: Règles d'Opengrep
+
+on:
+  push:
+    paths:
+      - .github/workflows/regles-opengrep.yml
+      - ci/essayer_corpus.py
+      - ci/outils.toml
+      - ci/regles_publiees.py
+      - ci/requirements-image.txt
+      - ci/telecharger.py
+      - ci/tester_regles.py
+      - corpus/**
+      - plugin/regles/opengrep/**
+      - plugin/schemas/**
+      - plugin/scripts/**
+      - tests/regles/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Somme d'opengrep_linux_x86 à la version de ci/outils.toml : à changer avec elle.
+      OPENGREP_SHA256: d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Télécharger Opengrep, sans le lancer
+        run: python3 -I ci/telecharger.py opengrep amd64 "$RUNNER_TEMP/opengrep" --miroir https://github.com
+      - name: Vérifier sa somme
+        id: somme
+        run: echo "$OPENGREP_SHA256  $RUNNER_TEMP/opengrep" | sha256sum -c -
+      - name: Tester les règles maison sur leurs exemples
+        run: >-
+          python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep"
+          --regles plugin/regles/opengrep --exemples tests/regles --github
+      # La suite tourne même si un exemple est en écart, pour tout montrer en une fois ; jamais si
+      # la somme d'Opengrep est fausse.
+      - name: Trier les règles publiées
+        id: tri
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' }}
+        run: |
+          # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
+          python3 -I ci/telecharger.py regles "$RUNNER_TEMP/regles.tar.gz" --miroir https://github.com
+          nombre="$(python3 -I -c 'import tomllib; print(tomllib.load(open("ci/outils.toml", "rb"))["regles"]["opengrep"]["nombre"])')"
+          "$RUNNER_TEMP/venv/bin/python3" -I ci/regles_publiees.py "$RUNNER_TEMP/regles.tar.gz" "$RUNNER_TEMP/publiees.yaml" --nombre "$nombre"
+      - name: Charger les règles publiées
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' && steps.tri.outcome == 'success' }}
+        run: python3 -I ci/tester_regles.py --opengrep "$RUNNER_TEMP/opengrep" --publiees "$RUNNER_TEMP/publiees.yaml" --github
+      - name: Relire le corpus
+        if: ${{ !cancelled() && steps.somme.outcome == 'success' && steps.tri.outcome == 'success' }}
+        run: >-
+          PATH="$RUNNER_TEMP:$PATH" "$RUNNER_TEMP/venv/bin/python3" -I ci/essayer_corpus.py
+          --publiees "$RUNNER_TEMP/publiees.yaml" --temoin --github corpus/*/

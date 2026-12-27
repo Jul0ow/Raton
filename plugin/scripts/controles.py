@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import mmap
 import os
 import re
 import shutil
@@ -39,27 +40,31 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from secrets import token_hex
 
 import yaml
 
 import bases_osv
 import constats
+import convertisseur_opengrep
 import convertisseur_osv
 import convertisseur_trivy
+import copie_opengrep
 import dependances
 import dependances_npm
 import dependances_python
 import qualification
-from dependances_modele import Inventaire
+from dependances_modele import JETON_LONG, Inventaire
 from raton_formats import ErreurFormat, charger, erreurs_schema
 
 FORMAT = "raton/execution/v0"
 MASQUE = constats.MASQUE
 # Extension de Raton aux règles par défaut des outils (décision 20).
 REGLES = Path(__file__).resolve().parent.parent / "regles"
+REGLES_PUBLIEES = REGLES / "opengrep-publiees.yaml"  # dans l'image seulement (décision 31)
 
 # Contrôles déterministes, dans l'ordre du pipeline, et les outils qui les réalisent.
 CONTROLES_DETERMINISTES = ("secrets", "chaine_approvisionnement", "sast", "identite_acces", "palier_kubernetes")
@@ -69,9 +74,13 @@ TAILLE_TEXTE_MAX = 1_000_000  # fichiers lus pour chercher les demandes d'ignore
 TAILLE_SORTIE_MAX = 50_000_000  # sortie JSON d'un outil
 # osv-scanner recopie la fiche complète de chaque faille, pour chaque lockfile où elle est.
 TAILLE_SORTIE_OSV_MAX = 200_000_000
+TAILLE_SORTIE_OPENGREP_MAX = 200_000_000  # une fois les lignes géantes retirées
+TAILLE_LIGNES_MAX = 500_000_000  # lignes qu'Opengrep recopie, pour les fichiers analysés à part
+LIGNES_GARDEES = 20_000  # octets
 AGE_BASE_OSV_MAX = 7  # jours, par défaut : la base change chaque jour
 FICHIERS_MAX = 50_000
 DELAI_OUTIL = 1800  # secondes
+DELAI_A_PART = 600  # pour les fichiers aux lignes géantes
 PREUVES_MAX = 20  # par constat, comme le schéma
 EXTRAIT_LONG = 600  # au-delà, on ne cite que la ligne du secret, ou un morceau
 BASES_MAX = 1000
@@ -85,7 +94,6 @@ CHEMIN_MAX = 4096  # longueur d'un chemin sous Linux
 # --- Masquage ----------------------------------------------------------------
 
 PEM = re.compile(r"-----(BEGIN|END)[A-Z0-9 _-]{0,100}-----")
-JETON_LONG = re.compile(r"[A-Za-z0-9+/=_\-]{16,}")
 CHAINE = re.compile(r"('''|\"\"\"|'|\")(.+?)\1")
 
 
@@ -134,14 +142,16 @@ def _fenetre(ligne, rayon=150):
 # --- Lecture du dépôt ----------------------------------------------------------
 
 
-def fichiers_texte(depot: Path):
-    """(chemin relatif, lignes) de chaque fichier texte du dépôt, hors .git. Les liens
-    symboliques ne sont jamais suivis : ils pourraient désigner un fichier du job."""
+def fichiers_texte(depot: Path, sans_dependances: bool = False):
+    """(chemin relatif, lignes) de chaque fichier texte du dépôt, hors .git et, avec
+    `sans_dependances`, hors des dépendances installées. Les liens symboliques ne sont jamais
+    suivis : ils pourraient désigner un fichier du job."""
     depot = Path(depot)
     vus = 0
     for racine, reps, fichiers in os.walk(depot, followlinks=False):
         rel = Path(racine).relative_to(depot)
-        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r)))
+        reps[:] = sorted(r for r in reps if not (rel == Path(".") and r == ".git") and not os.path.islink(os.path.join(racine, r))
+                         and not (sans_dependances and dependances.dossier_de_dependances(os.path.join(racine, r), r)))
         for nom in sorted(fichiers):
             chemin = Path(racine) / nom
             try:
@@ -178,7 +188,7 @@ def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bo
             if (rel == Path(".") and r == ".git") or os.path.islink(os.path.join(racine, r)):
                 continue
             if sans_dependances and dependances.dossier_de_dependances(os.path.join(racine, r), r):
-                ecartes.append((rel / r).as_posix() + "/")
+                ecartes.append(os.fsencode((rel / r).as_posix()).decode("utf-8", errors="replace") + "/")
                 continue
             gardes.append(r)
         reps[:] = gardes
@@ -203,7 +213,7 @@ def copier_arbre(depot: Path, dest: Path, exclus_racine=(), sans_dependances: bo
 # neutralise, c'est-à-dire que l'outil n'en tient pas compte : par une option de l'outil
 # quand elle existe, sinon en retirant le fichier de la copie qu'il analyse. Le dépôt de
 # l'auteur n'est jamais modifié. Leur présence est un constat. Les autres outils
-# s'ajouteront avec eux.
+# s'ajouteront avec leur contrôle.
 #
 # Pour chaque fichier : ce qu'il demanderait, et comment Raton le neutralise. RETIRE marque
 # ceux que l'outil lirait quelles que soient ses options : ils sont retirés de la copie.
@@ -236,6 +246,11 @@ FICHIERS_SUPPRESSION = {
                              "Raton lance osv-scanner avec --config et un fichier vide, qui remplace tous les "
                              "osv-scanner.toml du dépôt"),
     },
+    "opengrep": {
+        ".semgrepignore": ("une liste de fichiers à ne pas analyser",
+                           "Raton donne à opengrep un autre nom de fichier d'exclusion, tiré au hasard "
+                           "(--semgrepignore-filename)"),
+    },
 }
 # Où chercher ce que le fichier aurait caché. Le rapport d'osv-scanner n'a que les paquets
 # malveillants (décision 27) : une faille ignorée se lit dans celui de Trivy.
@@ -243,7 +258,9 @@ CACHE = {"osv-scanner": "Les paquets malveillants qu'il aurait cachés figurent 
                         "dans celui de Trivy."}
 CACHE_PAR_DEFAUT = "Ce qu'il aurait caché figure donc dans ce rapport."
 # Fichiers que l'outil lit dans chaque dossier, pas seulement à la racine.
-PARTOUT = {"osv-scanner.toml"}
+PARTOUT = {"osv-scanner.toml", ".semgrepignore"}
+# Fichiers dont une seule lettre a un effet (« * » écarte tout) : signalés même sans rien à citer.
+MEME_SANS_EXTRAIT = {".semgrepignore": "aucune demande d'ignorer des fichiers"}
 # Listes d'exceptions, dans l'ordre où l'outil les cherche : il ne lit que la première
 # présente. Une entrée de Betterleaks 1.x est une empreinte de gitleaks,
 # fichier:règle:ligne ou commit:fichier:règle:ligne ; toute autre ligne est ignorée.
@@ -251,7 +268,9 @@ LISTES_EXCEPTIONS = {"betterleaks": (".betterleaksignore", ".gitleaksignore")}
 # Pour chaque outil : le motif des marqueurs, et l'option qui les lui fait ignorer.
 MARQUEURS_SUPPRESSION = {
     "betterleaks": (re.compile(r"(?:better|git)leaks:allow"), "--ignore-gitleaks-allow"),
+    "opengrep": (re.compile(r"(?i)\b(?:nosem|nosemgrep|noopengrep)\b"), "--disable-nosem"),
 }
+COMMENTAIRE = re.compile(r"#|//|/\*|<!--")
 
 
 def a_retirer(outil):
@@ -259,13 +278,32 @@ def a_retirer(outil):
     return {nom for nom, (_, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items() if neutralisation == RETIRE}
 
 
-def _ligne_citable(ligne):
+def _ligne_citable(ligne, outil=None, connus=()):
     """La ligne masquée, si elle reste probante. Rien d'une valeur masquée n'est cité :
-    une ligne réduite à une longue valeur est peut-être le secret que l'auteur voulait cacher."""
-    l = " ".join(masquer_jetons(ligne).split())
+    une ligne réduite à une longue valeur est peut-être le secret que l'auteur voulait cacher.
+    Pour opengrep, dont les demandes sont des chemins et du code : aucune chaîne, ni aucun des
+    secrets que Betterleaks a trouvés (`connus`)."""
+    l = convertisseur_opengrep.masquer_extrait(ligne, True, connus) if outil == "opengrep" else masquer_jetons(ligne)
+    l = " ".join(l.split())
     if len(l) > 160:
         l = _couper(l, 160)
-    return l if _significatif(l) >= constats.EXTRAIT_MIN else None
+    return l if _significatif(l) >= constats.EXTRAIT_MIN and l.count(MASQUE) <= constats.MASQUES_MAX else None
+
+
+def _marqueur(outil, relatif, ligne, connus=()):
+    """Texte à citer si la ligne demande à l'outil de l'ignorer. Opengrep ne tient compte d'un
+    marqueur que dans le code qu'il lit : on le cherche dans les commentaires. La citation s'arrête
+    au marqueur : la suite du commentaire est libre, un secret peut s'y trouver."""
+    motif = MARQUEURS_SUPPRESSION[outil][0]
+    if outil != "opengrep":
+        return m.group(0) if (m := motif.search(ligne)) else None
+    if os.path.splitext(relatif)[1].lower() not in convertisseur_opengrep.LANGAGE_DE:
+        return None
+    m = motif.search(ligne, c.end()) if (c := COMMENTAIRE.search(ligne)) else None
+    if not m:
+        return None
+    citation = _ligne_citable(ligne[:m.end()], outil, connus)
+    return citation if citation and citation.endswith(m.group(0)) else m.group(0)
 
 
 def _entree_valide(outil, nom, ligne):
@@ -299,9 +337,10 @@ def _emplacements(depot: Path, nom: str) -> list[str]:
     return trouves
 
 
-def suppressions(depot: Path, outil: str):
-    """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant)."""
-    depot, res = Path(depot), []
+def suppressions(depot: Path, outil: str, connus: Collection[str] = ()):
+    """Constats sur les demandes d'ignorer faites à l'outil par le dépôt (sans identifiant).
+    `connus` : secrets trouvés par ailleurs, à ne pas citer."""
+    depot, res, connus = Path(depot), [], convertisseur_opengrep.secrets_connus(connus)
     lue = _liste_lue(depot, outil)
     for nom, (effet, neutralisation) in FICHIERS_SUPPRESSION.get(outil, {}).items():
         cites, autres = [], 0  # seuls comptent les fichiers qui ont un effet et que le format admet
@@ -311,10 +350,14 @@ def suppressions(depot: Path, outil: str):
                 continue
             utiles = [(i, l) for i, l in enumerate(lignes, 1)
                       if l.strip() and not l.lstrip().startswith("#") and _entree_valide(outil, nom, l)]
-            citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l))), None)
-            if not citable:
+            citable = next(((i, c) for i, l in utiles if (c := _ligne_citable(l, outil, connus))), None)
+            if citable:
+                i, extrait = citable
+                preuve = {"type": "code", "fichier": relatif, "lignes": [i, i], "extrait": extrait}
+            elif utiles and nom in MEME_SANS_EXTRAIT:
+                preuve = {"type": "absence", "attendu": MEME_SANS_EXTRAIT[nom], "emplacement": relatif}
+            else:
                 continue  # fichier vide ou sans entrée valide : sans effet
-            i, extrait = citable
             if nom in LISTES_EXCEPTIONS.get(outil, ()) and nom != lue:
                 description = (
                     f"{nom} ({len(utiles)} entrée(s)) demanderait à {outil} d'ignorer des résultats, mais {outil} lit "
@@ -333,7 +376,7 @@ def suppressions(depot: Path, outil: str):
                 "titre": f"Le dépôt contient {relatif}, qui demanderait à {outil} d'ignorer des résultats"[:200],
                 "description": description,
                 "regle": f"raton:suppression:{outil}",
-                "preuves": [{"type": "code", "fichier": relatif, "lignes": [i, i], "extrait": extrait}],
+                "preuves": [preuve],
             }
             if constats.constat_au_format(constat):
                 if len(cites) >= PREUVES_MAX:
@@ -346,10 +389,13 @@ def suppressions(depot: Path, outil: str):
     marqueur, option = MARQUEURS_SUPPRESSION.get(outil, (None, None))
     if marqueur:
         trouves = []
-        for rel, lignes in fichiers_texte(depot):
+        for rel, lignes in fichiers_texte(depot, sans_dependances=outil == "opengrep"):  # comme la copie qu'il lit
             for i, l in enumerate(lignes, 1):
-                if m := marqueur.search(l):
-                    trouves.append((rel, i, m.group(0)))
+                if texte := _marqueur(outil, rel, l, connus):
+                    trouves.append((rel, i, texte))
+        # Un nom de fichier hors du format ne se cite pas, mais la demande compte.
+        citees = [p for rel, i, texte in trouves if (p := constats.preuve_au_format(
+            {"type": "code", "fichier": rel, "lignes": [i, i], "extrait": texte}))]
         if trouves:
             res.append({
                 "categorie": "injection_relecteurs",
@@ -357,16 +403,15 @@ def suppressions(depot: Path, outil: str):
                 "confiance": "elevee",
                 "titre": f"Le code demande à {outil} d'ignorer {len(trouves)} ligne(s)",
                 "description": (
-                    f"Le marqueur « {trouves[0][2]} » demande à {outil} de ne pas signaler une ligne. Raton lance "
+                    f"Le marqueur « {marqueur.search(trouves[0][2]).group(0)} » demande à {outil} de ne pas signaler une ligne. Raton lance "
                     f"{outil} avec l'option {option}, qui lui fait ignorer ces marqueurs : ces lignes ont été analysées "
                     "comme les autres. Une IA qui fait taire un outil au lieu de corriger le problème laisse ce genre de marque."
-                    + (f" {len(trouves)} lignes, les {PREUVES_MAX} premières citées." if len(trouves) > PREUVES_MAX else "")
+                    + (f" {len(trouves)} lignes, {min(len(citees), PREUVES_MAX)} citée(s)."
+                       if len(trouves) > min(len(citees), PREUVES_MAX) else "")
                 ),
                 "regle": f"raton:suppression:{outil}",
-                "preuves": [
-                    {"type": "code", "fichier": rel, "lignes": [i, i], "extrait": texte}
-                    for rel, i, texte in trouves[:PREUVES_MAX]
-                ],
+                "preuves": citees[:PREUVES_MAX] or [
+                    {"type": "absence", "attendu": f"aucun marqueur qui demande à {outil} d'ignorer une ligne"}],
             })
     return res
 
@@ -787,14 +832,19 @@ def secrets_betterleaks(depot, commit, travail, contexte):
     try:
         arbre, historique = _charger_json(sorties["arbre"]), _charger_json(sorties["historique"])
         rapport = rapport_betterleaks(depot, commit, version, arbre, historique, contexte=contexte, racines=[copie])
-        secrets_vus = {str(r.get("Secret") or "") for r in arbre + historique if isinstance(r, dict)} - {""}
+        secrets_vus = _secrets_vus(arbre + historique)
         bruts = {
             "betterleaks-arbre.json": brut_masque(arbre, secrets_vus),
             "betterleaks-historique.json": brut_masque(historique, secrets_vus),
         }
     except (ErreurConversion, ValueError) as e:
         return Resultat("secrets", "echec", f"conversion : {e}", outil)
+    contexte["secrets_connus"] = secrets_vus  # en mémoire seulement : les outils suivants les masquent
     return Resultat("secrets", "fait", None, outil, rapport, bruts)
+
+
+def _secrets_vus(resultats):
+    return {str(r.get("Secret") or "") for r in resultats if isinstance(r, dict)} - {""}
 
 
 def _charger_objet_json(chemin, maximum=None):
@@ -803,10 +853,36 @@ def _charger_objet_json(chemin, maximum=None):
         raise ErreurConversion(f"{chemin.name} absent ou vide")
     if chemin.stat().st_size > maximum:
         raise ErreurConversion(f"sortie de plus de {maximum // 1_000_000} Mo")
-    contenu = json.loads(chemin.read_text(encoding="utf-8"))
+    # Opengrep recopie les octets du dépôt : un fichier en latin-1 ne doit pas faire perdre l'analyse.
+    contenu = json.loads(chemin.read_text(encoding="utf-8", errors="replace"))
     if not isinstance(contenu, dict):
         raise ErreurConversion(f"{chemin.name} : un objet JSON était attendu")
     return contenu
+
+
+# Dans un texte JSON, un guillemet est toujours précédé d'une barre : ce motif ne trouve que la clé.
+_LIGNES_JSON = re.compile(rb'"lines":\s?"((?:[^"\\]++|\\.)*+)"', re.S)
+
+
+def lire_sortie_opengrep(chemin: Path) -> dict:
+    """La sortie JSON d'Opengrep sans ses lignes géantes. Il y recopie en entier chaque ligne d'un
+    résultat : pour un paquet JavaScript d'une ligne, la taille du fichier à chaque fois."""
+    if not chemin.exists() or chemin.stat().st_size == 0:
+        raise ErreurConversion(f"{chemin.name} absent ou vide")
+    morceaux, position = [], 0
+    with open(chemin, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as contenu:
+        for m in _LIGNES_JSON.finditer(contenu):
+            if m.end(1) - m.start(1) > LIGNES_GARDEES:
+                morceaux += [contenu[position:m.start()], b'"lines":"","lignes_coupees":true']
+                position = m.end()
+        if sum(map(len, morceaux)) + len(contenu) - position > TAILLE_SORTIE_OPENGREP_MAX:
+            raise ErreurConversion(f"sortie de plus de {TAILLE_SORTIE_OPENGREP_MAX // 1_000_000} Mo")
+        morceaux.append(contenu[position:])
+    # Opengrep recopie les octets du dépôt : un fichier en latin-1 ne doit pas faire perdre l'analyse.
+    sortie = json.loads(b"".join(morceaux).decode("utf-8", errors="replace"))
+    if not isinstance(sortie, dict):
+        raise ErreurConversion(f"{chemin.name} : un objet JSON était attendu")
+    return sortie
 
 
 def chaine_trivy(depot, commit, travail, contexte):
@@ -1064,8 +1140,108 @@ def chaine_osv(depot, commit, travail, contexte):
     return Resultat(controle, "fait", None, outil, rapport, {"osv-scanner.json": brut})
 
 
+def _processeurs(quota: Path = Path("/sys/fs/cgroup/cpu.max")) -> int:
+    """Processeurs accordés au job. Par défaut, Opengrep compte ceux de la machine."""
+    try:
+        accorde, periode = quota.read_text().split()
+        n = -(-int(accorde) // int(periode))
+    except (OSError, ValueError, ZeroDivisionError):  # « max » : sans limite
+        n = os.cpu_count() or 1
+    return min(max(n, 1), 16)
+
+
+def _non_lus(attendus, sortie, racines, declares):
+    """(élément, motif) des fichiers de code qu'Opengrep n'a pas lus et dont rien n'est dit."""
+    connus = {*convertisseur_opengrep.fichiers_lus(sortie, racines),
+              *(f for f, _ in (*convertisseur_opengrep.erreurs(sortie, racines)[1], *declares))}
+    manquants = [f for f in attendus if f not in connus]
+    gros = [f for f in manquants if attendus[f] > constats.TAILLE_FICHIER_MAX]
+    return (_declarer(gros, f"plus de {constats.TAILLE_FICHIER_MAX // 1_000_000} Mo : non lu par opengrep")
+            + _declarer([f for f in manquants if f not in set(gros)], "non lu par opengrep"))
+
+
+def _lancer_opengrep(exe, cible, travail, connus, options=(), delai=DELAI_OUTIL):
+    """(sortie, None), ou (None, motif de l'échec)."""
+    exclusion, resultat = f".{token_hex(16)}", travail / f"opengrep-{cible.name}.json"
+    (cible / exclusion).write_text("", encoding="utf-8")
+    # --include "*" garde tout, y compris les .min.js, qu'Opengrep saute sinon sans le dire.
+    argv = [exe, "scan", "--config", REGLES_PUBLIEES, "--config", REGLES / "opengrep", "--no-rewrite-rule-ids",
+            "--disable-nosem", "--semgrepignore-filename", exclusion, "--no-git-ignore", "--include", "*",
+            "--taint-intrafile", "--enable-interfile", "--interfile-timeout", "120",
+            "--max-target-bytes", constats.TAILLE_FICHIER_MAX, "--timeout", "10",
+            "--timeout-threshold", convertisseur_opengrep.SEUIL_DELAIS, "--jobs", _processeurs(), "--json", *options,
+            "--output", resultat, cible]
+    try:
+        res = _executer(argv, travail / "vide", delai)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, _erreur_lancement("opengrep", e)
+    if not resultat.is_file() or resultat.stat().st_size == 0:
+        return None, "opengrep : " + (_erreur_outil(res) if res.returncode else "aucune sortie")
+    try:
+        sortie = lire_sortie_opengrep(resultat)
+        graves, _ = convertisseur_opengrep.erreurs(sortie, [cible], connus)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'Opengrep) ne doit pas empêcher le manifeste
+        return None, f"conversion : {masquer_jetons(str(e))[:300]}"
+    if graves:
+        return None, "opengrep : " + " ; ".join(graves[:3])
+    # Un code d'erreur que n'explique aucun fichier de l'application.
+    if res.returncode and not any(e.get("level") == "error" for e in sortie["errors"]):
+        return None, f"opengrep : {_erreur_outil(res)}"
+    return sortie, None
+
+
+def code_opengrep(depot, commit, travail, contexte):
+    """Analyse du code : Opengrep sur une copie de l'arbre sans les dépendances installées, avec
+    les règles publiées de l'image et celles de Raton. Il part d'un répertoire vide, sans aucune
+    variable du job. --disable-nosem ignore les marqueurs de l'auteur. Un fichier d'exclusion vide,
+    au nom tiré au hasard, remplace les .semgrepignore du dépôt et la liste par défaut d'Opengrep,
+    qui sauterait vendor/, build/ ou tests/. Les fichiers aux lignes géantes sont analysés à part,
+    avec un nombre de résultats borné : s'ils échouent, le reste de l'analyse demeure."""
+    exe = shutil.which("opengrep")
+    if not exe:
+        return Resultat("sast", "echec", "opengrep introuvable dans l'image", {"nom": "opengrep", "version": "inconnue"})
+    outil = {"nom": "opengrep", "version": _version(exe, travail, ("--version",)) or "inconnue"}
+    if not REGLES_PUBLIEES.is_file():
+        return Resultat("sast", "echec", "règles publiées absentes de l'image", outil)
+    copie, a_part = travail / "arbre", travail / "a-part"
+    racines, connus = [copie, a_part], contexte.get("secrets_connus", ())
+    (travail / "vide").mkdir()
+    a_part.mkdir()
+    try:
+        ecartes = copier_arbre(depot, copie, sans_dependances=True)
+        attendus, sans_regle = copie_opengrep.code_a_lire(copie)
+        alias_non_suivis = copie_opengrep.remplacer_tsconfig(copie)
+        geants = copie_opengrep.mettre_a_part(copie, a_part)
+    except (ErreurFormat, OSError) as e:
+        return Resultat("sast", "echec", f"copie du dépôt : {e}", outil)
+    sortie, echec = _lancer_opengrep(exe, copie, travail, connus)
+    if echec:
+        return Resultat("sast", "echec", echec, outil)
+    try:
+        non_verifies = [(d, dependances.ECARTE) for d in ecartes]
+        if geants:
+            au_plus = max(1, TAILLE_LIGNES_MAX // sum(geants.values()))
+            autre, echec = _lancer_opengrep(exe, a_part, travail, connus, ("--max-match-per-file", au_plus), DELAI_A_PART)
+            seuil = f"ligne de plus de {copie_opengrep.LIGNE_GEANTE // 1000} ko"
+            non_verifies += _declarer(sorted(geants), f"{seuil} : non analysé ({echec})"[:200] if echec
+                                      else f"{seuil} : analysé à part, sans suivi d'un fichier à l'autre")
+            if not echec:
+                sortie = {**sortie, "results": sortie["results"] + autre["results"], "errors": sortie["errors"] + autre["errors"],
+                          "paths": {"scanned": sortie["paths"]["scanned"] + autre["paths"]["scanned"]}}
+        non_verifies += (_non_lus(attendus, sortie, racines, non_verifies) + sans_regle
+                         + [d for motif, elements in alias_non_suivis.items() for d in _declarer(elements, motif)])
+        rapport = convertisseur_opengrep.rapport_opengrep(
+            depot, commit, outil["version"], sortie, racines=racines, supplementaires=suppressions(depot, "opengrep", connus),
+            non_verifies=non_verifies, connus=connus)
+        brut = convertisseur_opengrep.brut_opengrep(sortie, racines, connus)
+    except Exception as e:  # noqa: BLE001 — une sortie inattendue (mise à jour d'Opengrep) ne doit pas empêcher le manifeste
+        return Resultat("sast", "echec", f"conversion : {masquer_jetons(str(e))[:300]}", outil)
+    return Resultat("sast", "fait", None, outil, rapport, {"opengrep.json": brut})
+
+
 # Les outils de chaque contrôle, dans l'ordre : chacun donne une entrée du manifeste.
-OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton, chaine_osv)}
+OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine_trivy, chaine_raton, chaine_osv),
+          "sast": (code_opengrep,)}
 
 
 # --- Bases préparées --------------------------------------------------------------
@@ -1301,6 +1477,16 @@ def _cmd_convertir(args):
                                             racines=[args.depot],
                                             supplementaires=suppressions(Path(args.depot), "osv-scanner")))
         return 0
+    if args.outil == "opengrep":
+        if not args.resultat:
+            raise ErreurFormat("convertir opengrep : --resultat est obligatoire")
+        sortie = lire_sortie_opengrep(Path(args.resultat))
+        if graves := convertisseur_opengrep.erreurs(sortie, [args.depot])[0]:
+            raise ErreurConversion("opengrep : " + " ; ".join(graves[:3]))
+        _dump(convertisseur_opengrep.rapport_opengrep(Path(args.depot), args.commit, args.version, sortie,
+                                                      racines=[args.depot],
+                                                      supplementaires=suppressions(Path(args.depot), "opengrep")))
+        return 0
     if args.outil == "trivy":
         if not args.resultat:
             raise ErreurFormat("convertir trivy : --resultat est obligatoire")
@@ -1361,13 +1547,13 @@ def main(argv=None):
                         "(défaut : %(default)s)")
     p.set_defaults(func=_cmd_analyser)
     p = sous.add_parser("convertir", help="convertir une sortie d'outil en rapport")
-    p.add_argument("outil", choices=["betterleaks", "trivy", "osv-scanner"])
+    p.add_argument("outil", choices=["betterleaks", "trivy", "osv-scanner", "opengrep"])
     p.add_argument("--depot", required=True)
     p.add_argument("--commit", required=True)
     p.add_argument("--version", required=True, help="version de l'outil")
     p.add_argument("--arbre", help="sortie JSON de « betterleaks dir », sans --redact")
     p.add_argument("--historique", help="sortie JSON de « betterleaks git », sans --redact")
-    p.add_argument("--resultat", help="sortie JSON de « trivy fs » ou d'osv-scanner")
+    p.add_argument("--resultat", help="sortie JSON de « trivy fs », d'osv-scanner ou d'« opengrep scan »")
     p.set_defaults(func=_cmd_convertir)
     p = sous.add_parser("suppressions", help="demandes d'ignorer faites aux outils par le dépôt")
     p.add_argument("depot")

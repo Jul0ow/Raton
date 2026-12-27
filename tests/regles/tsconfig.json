@@ -1,0 +1,4 @@
+{
+  // Alias « @/ » des exemples de nextjs/application/ : Opengrep ne lit que le tsconfig de la racine.
+  "compilerOptions": { "paths": { "@/*": ["./nextjs/application/*"] } }
+}
