@@ -144,9 +144,10 @@ Pourquoi cette répartition :
 
 Le dossier (DAT, matrice de flux, dossier d'exploitation) est exigé à tous les paliers, comme le prévoit le [format du DAT](dat.md#proportionnalité). La revue différentielle ne dépend pas du palier : toute nouvelle version y passe.
 
+Le palier Kubernetes (skill 5) ne dépend pas de ce palier, malgré son nom : ses [exigences](../controles.md#exigences) sont les mêmes pour toutes les applications, qui partagent le même cluster.
+
 Le palier sert aussi à d'autres skills :
 
-- le palier Kubernetes exigé (skill 5) est le palier retenu ;
 - le nombre de passes des relecteurs (skill 9) et le niveau de détail du dossier d'exploitation (skill 4) seront fixés avec ces skills.
 
 L'équipe DevOps peut relever le palier ou ajouter un contrôle, par exemple une analyse dynamique pour une application de palier 2 qui embarque un SDK inconnu. La fiche porte alors une justification.

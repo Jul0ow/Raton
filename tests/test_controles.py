@@ -42,6 +42,7 @@ import dependances  # noqa: E402
 import raton_formats  # noqa: E402
 
 FICHE = RACINE / "corpus" / "notes-de-frais" / "qualification.yaml"
+PLATEFORME = RACINE / "corpus" / "plateforme.yaml"
 DOC = RACINE / "docs" / "controles.md"
 DOCKERFILE = RACINE / "ci" / "Dockerfile"
 COMPOSANT = RACINE / "templates" / "controles.yml"
@@ -344,7 +345,7 @@ class TestSuppressions(DepotTemporaire):
                                                   "rapport ; les failles connues, dans celui de Trivy."), c["description"])
         (self.depot / ".trivyignore").write_text("CVE-2025-29927\n")
         c, = controles.suppressions(self.depot, "trivy")
-        self.assertTrue(c["description"].endswith("Ce qu'il aurait caché figure donc dans ce rapport."))
+        self.assertTrue(c["description"].endswith("Ce qu'il aurait caché figure donc dans les rapports de Trivy."))  # failles, ou réglages
 
     def test_demandes_au_dela_de_la_limite_comptees(self):
         for i in range(23):
@@ -563,7 +564,14 @@ if CONFIG["echec"] == commande:
     print("FATAL échec de " + commande, file=sys.stderr)
     sys.exit(1)
 sortie = args[args.index("--output") + 1]
-if commande == "fs":
+if commande == "config":  # un résultat par fichier composé, comme le vrai
+    fichiers = {os.path.relpath(os.path.join(r, f), args[1]): open(os.path.join(r, f)).read() for r, _, fs in os.walk(args[1]) for f in fs}
+    with open(CONFIG["journal"] + ".lus", "w") as f:
+        json.dump(fichiers, f)
+    resultat = {"SchemaVersion": 2, "Results": [
+        {"Target": nom, "Class": "config", "Misconfigurations": [a for motif, a in CONFIG["reglages"] if motif in texte]}
+        for nom, texte in sorted(fichiers.items()) if not any(n in texte for n in CONFIG["non_lus"])]}
+elif commande == "fs":
     resultat = CONFIG["sortie"]
     for r in resultat.get("Results", []):
         r["Target"] = cible.rstrip("/") + "/" + r["Target"]
@@ -572,6 +580,51 @@ else:
     resultat = CONFIG["sbom"]
 with open(sortie, "w") as f:
     json.dump(resultat, f)
+'''
+
+FAUX_HELM = r'''#!/usr/bin/env python3
+import json, os, sys, time
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args[0] == "version":
+    print('version.BuildInfo{Version:"v4.3.3", GitCommit:"abc", GitTreeState:"clean", GoVersion:"go1.26.1"}')
+    sys.exit(0)
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "chart": sorted(os.listdir(args[2]))}) + "\n")
+if CONFIG["mode"] == "sans_fin":
+    time.sleep(60)
+if CONFIG["mode"] == "enorme":  # comme Helm : code 0 même quand sa sortie est coupée
+    try:
+        while True:
+            os.write(1, b"# rien\n" * 10000)
+    except OSError:
+        sys.exit(0)
+if CONFIG["mode"] == "memoire":
+    try:
+        bytearray(3 * 10**9)
+    except MemoryError:
+        print("fatal error: runtime: out of memory", file=sys.stderr)
+        sys.exit(2)
+print(CONFIG["stderr"], file=sys.stderr)
+print(CONFIG["rendu"])
+sys.exit(1 if CONFIG["mode"] == "echec" else 0)
+'''
+
+FAUX_HADOLINT = r'''#!/usr/bin/env python3
+import json, os, sys
+CONFIG = json.load(open(@CONFIG@))
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("Haskell Dockerfile Linter 2.16.1")
+    sys.exit(0)
+fichiers = args[args.index("--config") + 2:]
+with open(CONFIG["journal"], "a") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "config": open(args[args.index("--config") + 1]).read(),
+                        "lus": [open(f).read() for f in fichiers]}) + "\n")
+if CONFIG["echec"]:
+    print("hadolint: " + CONFIG["echec"], file=sys.stderr)
+    sys.exit(1)
+print("" if CONFIG["muet"] else json.dumps([{**a, "file": f} for f in fichiers for a in CONFIG["alertes"]]))
 '''
 
 DEPOT_GIT_AUTHENTIFIE = f"https://ci:{MOT_DE_PASSE}@jfrog.example.com/notes.git"
@@ -740,14 +793,24 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def installer_faux(self, echec=False, trivy=True, sortie_trivy=None, echec_trivy=None, osv=True, sortie_osv=None,
                        code_osv=0, stderr_osv="", sans_sortie_osv=False, opengrep=True, sortie_opengrep=sortie_opengrep(),
-                       code_opengrep=0, stderr_opengrep="", a_part=None):
+                       code_opengrep=0, stderr_opengrep="", a_part=None, reglages=(), non_lus=(), helm=True, rendu="", mode_helm="",
+                       stderr_helm="", hadolint=True, alertes=(), echec_hadolint="", hadolint_muet=False):
+        for nom, present, modele, config in (
+                ("helm", helm, FAUX_HELM, {"rendu": rendu, "mode": mode_helm, "stderr": stderr_helm}),
+                ("hadolint", hadolint, FAUX_HADOLINT, {"alertes": list(alertes), "echec": echec_hadolint, "muet": hadolint_muet})):
+            if present:
+                chemin = self.rep / f"faux-{nom}.json"
+                chemin.write_text(json.dumps({"journal": str(self.rep / f"journal-{nom}.jsonl"), **config}))
+                exe = self.bin / nom
+                exe.write_text(modele.replace("@CONFIG@", repr(str(chemin))))
+                exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         exe = self.bin / "betterleaks"
         exe.write_text(FAUX_BETTERLEAKS.format(journal=str(self.journal), arbre=sortie_arbre(),
                                             historique=sortie_historique(self.premier, self.second), echec=echec))
         exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
         if trivy:
             config = self.rep / "faux-trivy.json"
-            config.write_text(json.dumps({"journal": str(self.journal_trivy), "echec": echec_trivy,
+            config.write_text(json.dumps({"journal": str(self.journal_trivy), "echec": echec_trivy, "reglages": list(reglages), "non_lus": list(non_lus),
                                           "sortie": sortie_trivy or SORTIE_TRIVY_VIDE, "sbom": SBOM}))
             exe = self.bin / "trivy"
             exe.write_text(FAUX_TRIVY.replace("@CONFIG@", repr(str(config))))
@@ -783,6 +846,7 @@ class AnalyseTemporaire(DepotTemporaire):
 
     def analyser(self, **kw):
         kw.setdefault("bases", self.bases)
+        kw.setdefault("plateforme", PLATEFORME)
         return controles.analyser(self.depot, self.second, FICHE, self.sortie, **kw)
 
     def entree(self, m, controle, outil):
@@ -805,7 +869,7 @@ class TestAnalyser(AnalyseTemporaire):
             [(c["controle"], c.get("outil", {}).get("nom"), c["statut"]) for c in m["controles"][1:]],
             [("chaine_approvisionnement", "trivy", "fait"), ("chaine_approvisionnement", "raton", "fait"),
              ("chaine_approvisionnement", "osv-scanner", "fait"), ("sast", "opengrep", "fait"), ("identite_acces", None, "non_outille"),
-             ("palier_kubernetes", None, "non_outille")],
+             ("palier_kubernetes", "trivy", "fait"), ("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "raton", "fait")],
         )
         self.assertEqual(m["fiche"]["palier"], 3)
         rapport = raton_formats.charger(self.sortie / secrets["rapport"])
@@ -911,7 +975,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
     def lancer_main(self, *options):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return controles.main(["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE),
-                                   "--sortie", str(self.sortie), *options])
+                                   "--sortie", str(self.sortie), "--plateforme", str(PLATEFORME), *options])
 
     def test_bout_en_bout_trois_entrees(self):
         self.installer_faux(sortie_trivy=sortie_trivy_jinja())
@@ -1243,7 +1307,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
         base_osv(self.bases, "npm", "2026-12-01T00:00:00Z")
         self.installer_faux()
         args = ["analyser", str(self.depot), "--commit", self.second, "--fiche", str(FICHE), "--sortie", str(self.sortie),
-                "--bases", str(self.bases)]
+                "--bases", str(self.bases), "--plateforme", str(PLATEFORME)]
         for valeur, code in (("30", 0), ("7", 1), ("0", 2), ("-1", 2), ("1000", 2)):
             with self.subTest(valeur=valeur), contextlib.redirect_stdout(io.StringIO()) as sortie, \
                     contextlib.redirect_stderr(io.StringIO()) as erreur:
@@ -1263,7 +1327,7 @@ class TestChaineApprovisionnement(AnalyseTemporaire):
                 entree = self.entree(m, controle, outil)
                 self.assertEqual(entree["statut"], "echec")
                 self.assertRegex(entree["motif"], rf"^{outil}.* : ne démarre pas \(.+\)$")
-                self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait"},
+                self.assertEqual({c["outil"]["nom"] for c in m["controles"] if c["statut"] == "fait" and c["controle"] != "palier_kubernetes"},
                                  {"betterleaks", "trivy", "raton", "osv-scanner", "opengrep"} - {outil})
                 self.assertTrue((self.sortie / "execution.yaml").exists())
 
@@ -2078,10 +2142,27 @@ class TestImageEtPipeline(unittest.TestCase):
         )
         self.assertEqual(self.manifeste["outils"]["opengrep"]["format"], "binaire")
 
+    def test_adresses_de_hadolint_et_de_helm(self):
+        def adresse(nom, miroir):
+            return telecharger.adresse(self.manifeste["outils"][nom], "amd64", miroir)
+        self.assertEqual(adresse("hadolint", "https://github.com"),  # liste des sommes publiée, lue le 2026-12-27
+                         "https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64")
+        self.assertEqual(self.manifeste["outils"]["hadolint"]["format"], "binaire")
+        self.assertEqual(adresse("helm", "https://get.helm.sh"), "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz")
+        self.assertEqual(telecharger.membre(self.manifeste["outils"]["helm"], "arm64"), "linux-arm64/helm")
+        self.assertEqual(telecharger.membre(self.manifeste["outils"]["trivy"], "arm64"), "trivy")
+        self.assertIsNone(telecharger.membre(self.manifeste["outils"]["hadolint"], "arm64"))
+
+    def test_image_installe_helm_de_son_miroir(self):
+        """Helm ne publie pas ses exécutables sur GitHub : il a son propre dépôt dans JFrog."""
+        self.assertRegex(self.dockerfile, r"ARG MIROIR_HELM=https://jfrog\.example\.com/artifactory/helm\n")
+        self.assertRegex(self.dockerfile, r'telecharger\.py helm "\$arch" /opt/raton/bin/helm \\\n'
+                                          r'\s+--manifeste \S+ --miroir "\$MIROIR_HELM"')
+
     def test_image_lit_le_manifeste(self):
         self.assertRegex(self.dockerfile, r"ARG IMAGE_PYTHON=\S+@sha256:[0-9a-f]{64}")
         boucle = re.search(r"for outil in ([a-z -]+); do", self.dockerfile).group(1).split()
-        self.assertEqual(sorted(boucle), sorted(self.manifeste["outils"]))
+        self.assertEqual(sorted(boucle), sorted(nom for nom, e in self.manifeste["outils"].items() if "depot" in e))
         self.assertIn("telecharger.py verifier", self.dockerfile)
         sommes = re.findall(r"[0-9a-f]{64}", self.dockerfile)
         self.assertEqual(len(sommes), 1)  # le digest de l'image de base
@@ -2181,7 +2262,7 @@ class TestImageEtPipeline(unittest.TestCase):
         entrees = spec["spec"]["inputs"]
         scripts = "\n".join(l for job in jobs.values() if isinstance(job, dict) for l in job.get("script", []))
         dans_le_shell = set(re.findall(r"\$\[\[ inputs\.([a-z_]+) \]\]", scripts))
-        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres", "age_base_osv"})  # registres : test_registres_du_composant
+        self.assertEqual(dans_le_shell, {"base_trivy", "base_osv", "registres", "age_base_osv", "plateforme"})  # registres : test_registres_du_composant
         valeurs = {
             "base_trivy": (("jfrog.example.com/ghcr/aquasecurity/trivy-db:2", "jfrog.example.com:8443/ghcr/trivy-db",
                             "jfrog.example.com/ghcr/trivy-db@sha256:" + "a" * 64),
@@ -2192,6 +2273,8 @@ class TestImageEtPipeline(unittest.TestCase):
                           "https://jfrog.example.com/`id`", "http://jfrog.example.com/osv", "https://jfrog.example.com/a b",
                           "https://jfrog.example.com", "https://jfrog.example.com/../x", "https://jfrog.example.com/osv\n",
                           "https://u:p@jfrog.example.com/osv")),
+            "plateforme": (("plateforme.yaml", "raton/plateforme.yaml"),
+                           ('x" ; id ; "', "$(id)", "`id`", "a b", "-x", "/etc/passwd", "a/../../b", "../b", "p.yaml\n", "")),
             "age_base_osv": (("1", "7", "30", "299", "365"), ("0", "", "-1", "7 ; id", "$(id)", "7\n", "366", "1000", "1.5")),
         }
         for nom, (admises, refusees) in valeurs.items():
@@ -2288,19 +2371,35 @@ class TestImageEtPipeline(unittest.TestCase):
 
     def test_renovate_lit_le_manifeste(self):
         config = json.loads(RENOVATE.read_text(encoding="utf-8"))
-        (gestionnaire,) = config["customManagers"]
+        gestionnaire, _ = config["customManagers"]
         self.assertTrue(any(re.search(m.strip("/"), "ci/outils.toml") for m in gestionnaire["managerFilePatterns"]))
         self.assertEqual(gestionnaire["datasourceTemplate"], "artifactory")  # dossiers de versions de JFrog, avec leur date
         # Renovate écrit les groupes nommés (?<nom>…), Python (?P<nom>…).
         motif = re.compile(gestionnaire["matchStrings"][0].replace("(?<", "(?P<"))
         trouves = {m["depName"]: m["currentValue"] for m in motif.finditer(MANIFESTE_OUTILS.read_text(encoding="utf-8"))}
-        self.assertEqual(trouves, {e["depot"]: e["version"] for e in self.manifeste["outils"].values()})
+        self.assertEqual(trouves, {e["depot"]: e["version"] for e in self.manifeste["outils"].values() if "depot" in e})
         # Renovate liste le dossier où la construction prend les archives.
         miroir = re.search(r"^ARG MIROIR_GITHUB=(\S+)$", self.dockerfile, re.M).group(1)
         self.assertEqual(gestionnaire["registryUrlTemplate"].rstrip("/"), miroir)
         outil = self.manifeste["outils"]["betterleaks"]
         dossier = gestionnaire["registryUrlTemplate"] + gestionnaire["packageNameTemplate"].replace("{{{depName}}}", outil["depot"])
         self.assertTrue(telecharger.adresse(outil, "amd64", miroir).startswith(dossier + outil["version"] + "/"))
+
+    def test_renovate_suit_helm(self):
+        """Les archives de Helm sont toutes dans un seul dossier : la version se lit dans leur nom."""
+        config = json.loads(RENOVATE.read_text(encoding="utf-8"))
+        _, helm = config["customManagers"]
+        self.assertTrue(any(re.search(m.strip("/"), "ci/outils.toml") for m in helm["managerFilePatterns"]))
+        self.assertEqual((helm["datasourceTemplate"], helm["depNameTemplate"]), ("artifactory", "helm"))
+        motif = re.compile(helm["matchStrings"][0].replace("(?<", "(?P<"))
+        (trouve,) = motif.finditer(MANIFESTE_OUTILS.read_text(encoding="utf-8"))
+        self.assertEqual(trouve["currentValue"], self.manifeste["outils"]["helm"]["version"])
+        miroir = re.search(r"^ARG MIROIR_HELM=(\S+)$", self.dockerfile, re.M).group(1)
+        self.assertEqual((helm["registryUrlTemplate"] + helm["packageNameTemplate"]).rstrip("/"), miroir)
+        version = re.compile(helm["extractVersionTemplate"].replace("(?<", "(?P<"))
+        self.assertEqual(version.match("helm-v4.3.3-linux-amd64.tar.gz")["version"], "v4.3.3")
+        for autre in ("helm-v4.3.3-linux-arm64.tar.gz", "helm-v4.4.0-rc.1-linux-amd64.tar.gz", "helm-v4.3.3-linux-amd64.tar.gz.sha256sum"):
+            self.assertIsNone(version.match(autre), autre)
 
     def test_tout_passe_par_jfrog(self):
         """Renovate et la construction ne joignent que JFrog : aucune autre adresse par défaut."""
@@ -2357,7 +2456,7 @@ class TestTelecharger(unittest.TestCase):
         chemin = self.rep / "outils.toml"
         chemin.write_text(
             "[outils.outil]\n"
-            f'depot = "{depot}"\n'
+            + (f'depot = "{depot}"\n' if depot is not None else "") +
             'version = "v1.0.0"\n'
             f'url = "{url}"\n'
             + (f'membre = "{membre}"\n' if membre is not None else "")
@@ -2415,6 +2514,32 @@ class TestTelecharger(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("de plus de", erreur)
         self.assertFalse((self.rep / "dest").exists())
+
+    def test_membre_selon_l_architecture(self):
+        archive(self.rep, "linux-x64/outil")
+        code, _, erreur = self.lancer(self.manifeste(membre="linux-{arch}/outil"), "outil", "amd64", str(self.rep / "dest"))
+        self.assertEqual(code, 0, erreur)
+        self.assertEqual((self.rep / "dest").read_bytes(), b"#!/bin/sh\necho outil\n")
+
+    def test_membre_mal_forme(self):
+        for membre in ("linux-{version}/outil", "../{arch}/outil", "/usr/bin/outil", "linux-{arch/outil"):
+            with self.subTest(membre=membre):
+                code, _, erreur = self.lancer(self.manifeste(membre=membre), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn("outils.outil : membre de l'archive mal formé", erreur)
+
+    def test_outil_sans_depot(self):
+        """Un outil qui n'est pas publié sur GitHub vient de son propre miroir, jamais d'une adresse directe."""
+        sain = "{miroir}/outil-{version}-{arch}.tar.gz"
+        code, _, erreur = self.lancer(self.manifeste(depot=None, url=sain), "verifier")
+        self.assertEqual(code, 0, erreur)
+        for url, message in (("https://get.example.com/outil-{version}-{arch}.tar.gz", "doit commencer par {miroir}/"),
+                             ("{miroir}/outil-{arch}.tar.gz", "doit contenir {arch}, et {version}"),
+                             ("{miroir}/{depot}/outil-{version}-{arch}.tar.gz", "sans dépôt")):
+            with self.subTest(url=url):
+                code, _, erreur = self.lancer(self.manifeste(depot=None, url=url), "verifier")
+                self.assertEqual(code, 1)
+                self.assertIn(message, erreur)
 
     def test_format_inconnu_refuse(self):
         code, _, erreur = self.lancer(self.manifeste(format_="zip"), "verifier")

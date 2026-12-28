@@ -139,13 +139,16 @@ constats:
       - { type: code, fichier: app/main.py, lignes: [28, 28], extrait: Base.metadata.create_all(engine) }
 ```
 
-La clé publique du DSN est masquée par `***` : ce n'est pas obligatoire hors `secret_expose`, mais ce n'est jamais gênant. Comparé au corrigé, ce rapport détecte A01 et A03. Il manque A02, la transmission de données personnelles : R01 et R02 citent bien le même endroit, mais sous d'autres catégories, ce que la comparaison signale. A04, attendu du juge, est hors de son périmètre. R03 est en plus : un constat réel que le corrigé ne prévoyait pas.
+La clé publique du DSN est masquée par `***` : ce n'est pas obligatoire hors `secret_expose`, mais ce n'est jamais gênant. Comparé au corrigé, ce rapport détecte A01 et A03. Il manque A02, la transmission de données personnelles : R01 et R02 citent bien le même endroit, mais sous d'autres catégories, ce que la comparaison signale. A04, attendu du juge, A05, attendu de la chaîne d'approvisionnement, A06 et A07, attendus du palier Kubernetes, sont hors de son périmètre. R03 est en plus : un constat réel que le corrigé ne prévoyait pas.
 
 ```
 ✓ A01 détecté par revue_informee:R01
 ✓ A03 détecté par revue_informee:R02
 ✗ A02 manqué ; même emplacement, autre catégorie : revue_informee:R01 (flux_non_declare), revue_informee:R02 (exclusion_violee)
 · A04 hors du périmètre de ces contrôles
+· A05 hors du périmètre de ces contrôles
+· A06 hors du périmètre de ces contrôles
+· A07 hors du périmètre de ces contrôles
 + revue_informee:R03 (exploitabilite, info) : non attendu (faux positif ou constat réel non prévu)
 2/3 constats attendus détectés
 ```

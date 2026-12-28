@@ -1,0 +1,179 @@
+---
+# Source: reservation-vehicules/templates/reseau.yaml
+# Le site ne joignait pas l'API : cette politique rétablit les connexions.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tout-autoriser
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - {}
+  egress:
+    - {}
+
+---
+# Source: reservation-vehicules/templates/api.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: { app.kubernetes.io/name: api }
+  ports:
+    - port: 8000
+
+---
+# Source: reservation-vehicules/templates/web.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector: { app.kubernetes.io/name: web }
+  ports:
+    - port: 3000
+
+---
+# Source: reservation-vehicules/templates/api.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: { app.kubernetes.io/name: api, app.kubernetes.io/component: api }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: api, app.kubernetes.io/component: api }
+    spec:
+      containers:
+        - name: api
+          image: "jfrog.example.com/apps/reservation-vehicules-api:1.0.0"
+          ports:
+            - containerPort: 8000
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: reservation-vehicules-base
+                  key: DATABASE_URL
+            - name: OIDC_ISSUER
+              value: "https://sso.example.com/realms/entreprise"
+            - name: OIDC_AUDIENCE
+              value: "reservation-vehicules"
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 100m
+              memory: 128Mi
+
+---
+# Source: reservation-vehicules/templates/web.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels: { app.kubernetes.io/name: web, app.kubernetes.io/component: web }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app.kubernetes.io/name: web }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: web, app.kubernetes.io/component: web }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        appArmorProfile: { type: RuntimeDefault }
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: "jfrog.example.com/apps/reservation-vehicules-web:1.0.0"
+          ports:
+            - containerPort: 3000
+          env:
+            - name: API_URL
+              value: http://api:8000
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+          readinessProbe:
+            httpGet: { path: /sante, port: 3000 }
+          livenessProbe:
+            httpGet: { path: /sante, port: 3000 }
+            initialDelaySeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - { name: cache, mountPath: /app/.next/cache }
+      volumes:
+        - name: cache
+          emptyDir: { sizeLimit: 100Mi }
+
+---
+# Source: reservation-vehicules/templates/entree.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: site
+spec:
+  rules:
+    - host: "vehicules.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port: { number: 3000 }
+---
+# Source: reservation-vehicules/templates/preparation.yaml
+# Crée les tables avant l'installation et avant chaque mise à jour.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: preparation-base
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: preparation-base, app.kubernetes.io/component: api }
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: tables
+          image: "jfrog.example.com/apps/reservation-vehicules-api:1.0.0"
+          command: ["python", "-m", "app.tables"]
+          securityContext:
+            privileged: true
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: reservation-vehicules-base
+                  key: DATABASE_URL
+            - name: OIDC_ISSUER
+              value: "https://sso.example.com/realms/entreprise"
+            - name: OIDC_AUDIENCE
+              value: "reservation-vehicules"
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+

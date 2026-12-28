@@ -10,10 +10,13 @@
 # (décision 18 de docs/controles.md).
 #
 # Chaque section commence par « depot » puis « version », dans cet ordre et sans ligne
-# intercalée : c'est ce que lit Renovate. « depot » est le dépôt GitHub où l'outil publie
+# intercalée : c'est ce que lit Renovate. Helm n'a pas de « depot », car il ne publie pas ses
+# exécutables sur GitHub : son miroir est un second dépôt générique de JFrog, vers
+# https://get.helm.sh, où Renovate lit la version dans le nom des archives. « depot » est le dépôt GitHub où l'outil publie
 # ses versions ; « version » est l'étiquette exacte, « v » compris, qui nomme le dossier de
 # la version. Dans l'URL, {numero} est la version sans son « v ».
-# Un outil publié en archive tar.gz nomme dans « membre » l'exécutable à en extraire. Un outil
+# Un outil publié en archive tar.gz nomme dans « membre » l'exécutable à en extraire ({arch} y
+# est remplacé). Un outil
 # publié en exécutable seul, sans archive, a « format = "binaire" » et pas de « membre ».
 # Les dépendances Python sont dans requirements-image.in.
 
@@ -48,6 +51,21 @@ role = "failles du code de l'application (SAST), avec des règles publiées et c
 url = "{miroir}/{depot}/releases/download/{version}/opengrep_linux_{arch}"
 format = "binaire"
 arch = { amd64 = "x86", arm64 = "aarch64" }
+
+[outils.hadolint]
+depot = "hadolint/hadolint"
+version = "v2.16.1"
+role = "Dockerfile : paquets sans version, bonnes pratiques et erreurs de shell"
+url = "{miroir}/{depot}/releases/download/{version}/hadolint-linux-{arch}"
+format = "binaire"
+arch = { amd64 = "x86_64", arm64 = "arm64" }
+
+[outils.helm]
+version = "v4.3.3"
+role = "rendu du chart de l'auteur, sans joindre aucun cluster"
+url = "{miroir}/helm-{version}-linux-{arch}.tar.gz"
+membre = "linux-{arch}/helm"
+arch = { amd64 = "amd64", arm64 = "arm64" }
 
 # Règles publiées d'Opengrep, prises par JFrog à la construction de l'image et triées par
 # ci/regles_publiees.py (décision 31). Le dépôt ne publie pas de version : c'est un commit, que

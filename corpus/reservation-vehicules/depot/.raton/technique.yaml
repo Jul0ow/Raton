@@ -1,0 +1,45 @@
+format: raton/technique/v0
+
+source:
+  depot: https://git.example.com/services-generaux/reservation-vehicules
+  commit: 3f0c9d5b7a1e42886c5d9b0e7f3a6412d8c95b1e
+  langages: [python, typescript]
+  frameworks: [fastapi, sqlalchemy, nextjs, react]
+
+composants:
+  - id: C01
+    nom: web
+    libelle: Site de réservation
+    role: web
+    technologie: typescript / next.js
+    expose: interne
+    fonctions: [F01, F02]
+    ressources: { instances: 2, cpu: 100m, cpu_max: 500m, memoire: 256Mi, memoire_max: 512Mi }
+  - id: C02
+    nom: api
+    libelle: API de réservation
+    role: api
+    technologie: python / fastapi
+    expose: aucune
+    fonctions: [F01, F02]
+    ressources: { instances: 2, cpu: 100m, cpu_max: 500m, memoire: 128Mi, memoire_max: 256Mi }
+
+stockages:
+  - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02], capacite: { initiale: 1Gi, par_an: 100Mi } }
+
+services_tiers: []
+
+authentification:
+  mecanisme: sso_entreprise
+  protocole: oidc
+  roles:
+    - { role: "tout utilisateur connecté (aucun rôle exigé)", profils: [P01] }
+
+cycle_de_vie:
+  - { donnee: D01, fin: aucune, precision: rien dans le code ne supprime une voiture }
+  - { donnee: D02, fin: aucune, precision: "une réservation annulée est supprimée, rien n'efface les anciennes" }
+
+configuration:
+  variables: [API_URL, OIDC_ISSUER, OIDC_AUDIENCE]
+  secrets:
+    - { nom: DATABASE_URL, provenance: gestionnaire_secrets }

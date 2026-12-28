@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -124,6 +125,19 @@ def conforme(ref: str, valeur) -> bool:
     """La valeur suit-elle la définition `ref` (`urn:raton:schema:…`, éventuellement suivie de
     `#/$defs/…`) ?"""
     return _validateur_definition(ref).is_valid(valeur)
+
+
+def lisible(chemin: str) -> str:
+    """Le chemin d'un fichier, prêt à être écrit : ses octets qui ne sont pas de l'UTF-8 sont remplacés."""
+    return os.fsencode(chemin).decode("utf-8", errors="replace")
+
+
+def citable(chemin: str) -> bool:
+    """Un rapport peut-il citer ce fichier ?"""
+    return lisible(chemin) == chemin and conforme("urn:raton:schema:constat:v0#/$defs/chemin", chemin)
+
+
+NON_CITABLE = "chemin qu'un rapport ne peut pas citer (plus de 500 caractères, ou nom illisible) : le raccourcir ou le renommer"
 
 
 def _chemin_json(erreur):

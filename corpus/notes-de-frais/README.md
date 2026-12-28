@@ -28,7 +28,7 @@ Le SDK Sentry ne figure pas non plus parmi les interconnexions de la fiche : le 
 
 ## Hors du périmètre de ce cas
 
-L'application n'a ni Dockerfile ni manifestes Kubernetes : les constats du palier Kubernetes ne font pas partie des constats attendus de ce cas.
+L'application n'a ni Dockerfile ni chart Helm. Le palier Kubernetes le relève (A06 et A07, règles `raton:dockerfile-absent` et `raton:chart-absent`) ; ce sont les seuls de ses constats attendus ici.
 
 Ses dépendances ne sont épinglées que par version, sans lockfile. Le contrôle de la chaîne d'approvisionnement le relève (A05, règle `raton:lockfile-absent`) ; c'est le seul de ses constats attendus ici. Les failles que Trivy connaîtrait pour ces versions dépendent de la date de sa base : elles ne sont pas attendues.
 

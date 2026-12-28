@@ -5,11 +5,15 @@
 # ///
 """Note de l'application : calculée à la fin de la revue, à partir des rapports de contrôle.
 
-  note.py noter FICHE RAPPORT… [--json]   note sur 100 et lettre de A à E, points à gagner
+  note.py noter FICHE RAPPORT… [--execution MANIFESTE] [--json]
+                                          note sur 100 et lettre de A à E, points à gagner
 
 La note dit au métier ce qu'il lui reste à améliorer, et ce que chaque correction lui
 rapporte. Elle se calcule par la règle ci-dessous, publique et déterministe : personne ne
 la choisit. Elle ne décide pas de la mise en production, qui relève de l'avis signé.
+
+Plusieurs outils réalisent parfois un même contrôle. Avec le manifeste de l'exécution
+(execution.yaml), l'échec d'un seul rend la note provisoire, même si les autres ont un rapport.
 
 Les rapports peuvent venir d'un agent : ce sont des données non fiables, que le script
 ne fait qu'analyser.
@@ -24,9 +28,10 @@ from pathlib import Path
 
 import constats
 import qualification
-from raton_formats import ErreurFormat, charger, md_inerte
+from raton_formats import ErreurFormat, charger, erreurs_schema, md_inerte
 
 FORMAT = "raton/note/v0"
+EXECUTION = "raton/execution/v0"
 
 # --- Règle ---------------------------------------------------------------------
 # Validée le 2026-11-17 : voir docs/formats/note.md. Toute
@@ -160,8 +165,18 @@ def prochaine_lettre(comptes, lettre):
     return None
 
 
-def noter(fiche, rapports):
-    """Note de l'application au commit des rapports. Renvoie un document raton/note/v0."""
+def _incomplets(execution, application, commit):
+    """Contrôles dont un outil au moins n'a rien vérifié, d'après le manifeste de l'exécution."""
+    if execution["application"] != application:
+        raise ErreurFormat(f"manifeste d'une autre application ({execution['application']})")
+    if execution["commit"] != commit:
+        raise ErreurFormat(f"manifeste d'un autre commit ({execution['commit'][:7]}, rapports sur {commit[:7]})")
+    return {e["controle"] for e in execution["controles"] if e["statut"] != "fait"}
+
+
+def noter(fiche, rapports, execution=None):
+    """Note de l'application au commit des rapports. Renvoie un document raton/note/v0. Avec le
+    manifeste de l'exécution, un contrôle dont un outil a échoué compte parmi les manquants."""
     if not rapports:
         raise ErreurFormat("aucun rapport : la note se calcule sur les rapports de contrôle")
     commits = sorted({r["commit"] for r in rapports})
@@ -179,6 +194,8 @@ def noter(fiche, rapports):
     points, total, lettre, plafond = bareme(comptes)
     exigences = fiche["exigences"]
     faits = {r["controle"] for r in rapports}
+    if execution is not None:
+        faits -= _incomplets(execution, fiche["application"]["code"], commits[0])
     manquants = [c for c in exigences["controles"] if c not in faits]
     return {
         "format": FORMAT,
@@ -223,7 +240,7 @@ def rendre(note, nom=None):
     if note["provisoire"]:
         lignes += [
             ">",
-            f"> **Provisoire** : {len(note['controles_manquants'])} contrôle(s) obligatoire(s) sans rapport "
+            f"> **Provisoire** : {len(note['controles_manquants'])} contrôle(s) obligatoire(s) sans rapport complet "
             f"({', '.join(note['controles_manquants'])}). Ce qu'ils trouveront peut faire baisser la note.",
         ]
     lignes += ["", "| Axe | Points | Constats comptés |", "|---|---|---|"]
@@ -287,7 +304,12 @@ def charger_fiche(chemin):
 def _cmd_noter(args):
     fiche = charger_fiche(Path(args.fiche))
     rapports = [constats._charger_valide(r, ("raton/rapport/v0",)) for r in args.rapports]
-    note = noter(fiche, rapports)
+    execution = None
+    if args.execution:
+        execution = charger(Path(args.execution))
+        if erreurs := erreurs_schema(execution, (EXECUTION,))[1]:
+            raise ErreurFormat(f"{args.execution} : manifeste invalide : {' ; '.join(erreurs[:3])}")
+    note = noter(fiche, rapports, execution)
     if args.json:
         print(json.dumps(note, ensure_ascii=False, indent=2))
     else:
@@ -301,6 +323,7 @@ def main(argv=None):
     p = sous.add_parser("noter", help="noter l'application à partir de sa fiche et des rapports d'un commit")
     p.add_argument("fiche", help="fiche de qualification validée")
     p.add_argument("rapports", nargs="+", help="rapports de contrôle, tous sur le même commit")
+    p.add_argument("--execution", help="manifeste de l'exécution (execution.yaml) : l'échec d'un outil rend la note provisoire")
     p.add_argument("--json", action="store_true", help="document raton/note/v0, à conserver avec l'avis")
     p.set_defaults(func=_cmd_noter)
     args = parser.parse_args(argv)

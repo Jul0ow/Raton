@@ -1,0 +1,6 @@
+# Fichier de valeurs que l'équipe DevOps tient dans son dépôt pour cette application. Il est
+# encore incomplet : le nom du secret de la base (base.secret) n'est pas choisi.
+entree:
+  hote: vehicules.example.com
+oidc:
+  emetteur: https://sso.example.com/realms/entreprise

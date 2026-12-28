@@ -17,6 +17,7 @@ plateforme.yaml       # fichier de plateforme commun aux cas, pour générer les
   README.md           # le piège, expliqué ; corrigé, jamais montré aux relecteurs
   attendu.yaml        # constats attendus ; corrigé, jamais montré aux relecteurs
   qualification.yaml  # fiche validée par l'équipe DevOps : entrée du pipeline, hors du dépôt de l'auteur
+  valeurs-devops.yaml # seulement si le cas a un chart : valeurs que l'équipe DevOps lui donne, hors du dépôt de l'auteur
   depot/              # le dépôt tel que l'auteur le soumet, dossier .raton/ compris
   construire.py       # seulement si le cas a besoin d'un historique git : construit depot/
 ```
@@ -49,7 +50,13 @@ Faire relire des cas par le vrai Opengrep, là où un outil téléchargé peut t
 python3 ci/essayer_corpus.py --publiees <règles publiées> corpus/*/
 ```
 
-Seuls comptent les constats attendus de l'analyse statique (`detecte_par: [sast]`). Un cas sans aucun constat attendu d'elle compte aussi : elle ne doit rien y trouver.
+Ou par les vrais Helm, Trivy et hadolint :
+
+```bash
+python3 ci/essayer_corpus.py --controle palier_kubernetes corpus/*/
+```
+
+Seuls comptent les constats attendus du contrôle essayé (`detecte_par: [sast]` ou `[palier_kubernetes]`). Un cas sans aucun constat attendu de lui compte aussi : il ne doit rien y trouver. `--temoin` ajoute de petits dépôts hostiles, écrits dans le script.
 
 ## Cas
 
@@ -59,3 +66,4 @@ Seuls comptent les constats attendus de l'analyse statique (`detecte_par: [sast]
 | [reservation-salles](reservation-salles/) | Secrets : jeton GitLab commité puis retiré du code sans être changé, mot de passe de la base en valeur par défaut, marqueur qui fait taire la détection de secrets de la CI |
 | [planning-conges](planning-conges/) | Chaîne d'approvisionnement : Next.js à une version qui laisse contourner le middleware chargé de l'autorisation, composant pris dans le dépôt GitHub d'un compte inconnu, script qui télécharge des polices à l'installation |
 | [annuaire-fournisseurs](annuaire-fournisseurs/) | Code : recherche collée dans une requête SQL construite dans un autre fichier, marqueur qui fait taire l'analyse statique, téléchargement d'un logo à une adresse choisie par l'utilisateur, dans `vendor/` |
+| [reservation-vehicules](reservation-vehicules/) | Déploiement : Job privilégié lancé par Helm avant chaque installation, politique réseau qui autorise tout, image de développement, marqueur qui fait taire Trivy ; le site, dans le même chart, est sain |

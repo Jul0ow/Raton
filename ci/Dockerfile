@@ -9,7 +9,7 @@
 #
 # Tout passe par JFrog : l'image de base, les archives des outils, les paquets Python et
 # Debian. Remplacer jfrog.example.com par le vôtre, ici (IMAGE_PYTHON, MIROIR_GITHUB,
-# PIP_INDEX_URL) comme dans renovate.json et requirements-image.in.
+# MIROIR_HELM, PIP_INDEX_URL) comme dans renovate.json et requirements-image.in.
 #
 # Les versions des outils sont dans ci/outils.toml. Leurs archives ne sont pas vérifiées par
 # une somme : l'équipe DevOps fait confiance à JFrog ; la somme reçue est écrite dans le
@@ -28,15 +28,19 @@ FROM ${IMAGE_PYTHON} AS outils
 ARG TARGETARCH
 # Dépôt générique de JFrog où arrivent les versions des outils, sous les chemins de GitHub.
 ARG MIROIR_GITHUB=https://jfrog.example.com/artifactory/github
+# Dépôt générique distant de JFrog vers https://get.helm.sh : Helm n'est pas sur GitHub.
+ARG MIROIR_HELM=https://jfrog.example.com/artifactory/helm
 COPY ci/outils.toml ci/telecharger.py /tmp/raton/
 RUN set -eu; \
     arch="${TARGETARCH:-amd64}"; \
     mkdir -p /opt/raton/bin; \
     python3 -I /tmp/raton/telecharger.py verifier --manifeste /tmp/raton/outils.toml; \
-    for outil in betterleaks trivy osv-scanner opengrep; do \
+    for outil in betterleaks trivy osv-scanner opengrep hadolint; do \
       python3 -I /tmp/raton/telecharger.py "$outil" "$arch" "/opt/raton/bin/$outil" \
         --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"; \
     done; \
+    python3 -I /tmp/raton/telecharger.py helm "$arch" /opt/raton/bin/helm \
+      --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_HELM"; \
     python3 -I /tmp/raton/telecharger.py regles /opt/raton/regles-publiees.tar.gz \
       --manifeste /tmp/raton/outils.toml --miroir "$MIROIR_GITHUB"
 
@@ -57,8 +61,8 @@ FROM ${IMAGE_PYTHON}
 ARG PIP_INDEX_URL
 # Utilisateur des jobs. Au-dessus de 10000 : sans espace de noms utilisateur, l'UID du
 # conteneur est celui du nœud, et les UID bas y désignent souvent de vrais comptes. Trivy
-# (KSV020) et Checkov (CKV_K8S_40) signalent un UID inférieur. Le changer ici impose de
-# changer aussi run_as_user dans la configuration des runners.
+# (KSV-0020) signale un UID inférieur. Le changer ici impose de changer aussi run_as_user
+# dans la configuration des runners.
 ARG UID_RATON=10001
 
 # git : clone du dépôt relu et lecture de son historique. Rien d'autre du système.

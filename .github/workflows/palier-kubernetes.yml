@@ -1,0 +1,62 @@
+# Passe les vrais Helm, Trivy et hadolint sur le corpus, sur une machine jetable de GitHub.
+#
+# Aucun outil téléchargé ne s'exécute dans l'environnement de développement de Raton
+# (docs/controles.md, « Où les outils sont essayés »). Ce fichier n'a accès à aucun secret, et
+# son jeton ne peut que lire le dépôt. Il n'est lancé que par un envoi sur le dépôt, jamais par
+# la pull request d'un autre dépôt.
+name: Palier Kubernetes
+
+on:
+  push:
+    paths:
+      - .github/workflows/palier-kubernetes.yml
+      - ci/essayer_corpus.py
+      - ci/outils.toml
+      - ci/requirements-image.txt
+      - ci/telecharger.py
+      - corpus/**
+      - plugin/schemas/**
+      - plugin/scripts/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  palier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Sommes des fichiers publiés aux versions de ci/outils.toml : à changer avec elles.
+      HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+      TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+      HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # telecharger.py écrit la somme du fichier reçu, archive ou exécutable : c'est elle qui est comparée.
+      - name: Télécharger les outils, sans les lancer, et vérifier leurs sommes
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          prendre() {
+            python3 -I ci/telecharger.py "$1" amd64 "$RUNNER_TEMP/bin/$1" --miroir "$2" | tee "$RUNNER_TEMP/$1.txt"
+            grep -q ", sha256 $3\$" "$RUNNER_TEMP/$1.txt" || { echo "::error::$1 : somme inattendue"; rm "$RUNNER_TEMP/bin/$1"; exit 1; }
+          }
+          prendre helm https://get.helm.sh "$HELM_SHA256"
+          prendre trivy https://github.com "$TRIVY_SHA256"
+          prendre hadolint https://github.com "$HADOLINT_SHA256"
+      - name: Lancer chaque outil
+        run: |
+          "$RUNNER_TEMP/bin/helm" version
+          "$RUNNER_TEMP/bin/trivy" version
+          "$RUNNER_TEMP/bin/hadolint" --version
+      - name: Installer la bibliothèque YAML de Raton
+        run: |
+          # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
+      - name: Relire le corpus
+        run: >-
+          PATH="$RUNNER_TEMP/bin:$PATH" "$RUNNER_TEMP/venv/bin/python3" -I ci/essayer_corpus.py
+          --controle palier_kubernetes --temoin --github corpus/*/

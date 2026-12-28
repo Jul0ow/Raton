@@ -72,7 +72,7 @@ Les plafonds empêchent un bon total de masquer un défaut grave. Une applicatio
 
 ### Note provisoire
 
-La fiche de qualification dit quels contrôles sont obligatoires. Tant que l'un d'eux n'a pas de rapport, la note est **provisoire** et le rendu les nomme : ce qu'ils trouveront peut la faire baisser. La note ne les compte pas comme des échecs, car le métier n'y peut rien : c'est l'équipe DevOps qui lance les contrôles.
+La fiche de qualification dit quels contrôles sont obligatoires. Tant que l'un d'eux n'a pas de rapport, ou qu'un de ses outils a échoué, la note est **provisoire** et le rendu les nomme : ce qu'ils trouveront peut la faire baisser. La note ne les compte pas comme des échecs, car le métier n'y peut rien : c'est l'équipe DevOps qui lance les contrôles.
 
 ### Points à gagner
 
@@ -93,7 +93,7 @@ python3 plugin/scripts/note.py noter corpus/notes-de-frais/qualification.yaml ra
 
 > La note mesure ce qu'il reste à améliorer d'après les contrôles. Elle ne décide pas de la mise en production : c'est l'avis, signé par le change manager.
 >
-> **Provisoire** : 11 contrôle(s) obligatoire(s) sans rapport (dat, matrice_flux, exploitation, palier_kubernetes, chaine_approvisionnement, secrets, identite_acces, sast, juge, revue_aveugle, analyse_dynamique). Ce qu'ils trouveront peut faire baisser la note.
+> **Provisoire** : 11 contrôle(s) obligatoire(s) sans rapport complet (dat, matrice_flux, exploitation, palier_kubernetes, chaine_approvisionnement, secrets, identite_acces, sast, juge, revue_aveugle, analyse_dynamique). Ce qu'ils trouveront peut faire baisser la note.
 
 | Axe | Points | Constats comptés |
 |---|---|---|
@@ -128,7 +128,7 @@ Un constat corrigé rend ses points à la version suivante. Un même problème t
 
 Les deux constats hauts vident l'axe « Conforme à l'intention » : 80 points sur 100, ce qui vaudrait B, mais le plafond ramène la note à C. Le constat `info` ne coûte rien. Retirer le SDK Sentry, ou le déclarer en connaissance de cause, rend les 20 points et lève le plafond.
 
-Si tous les contrôles avaient tourné et trouvé tout le [corrigé du cas](../../corpus/notes-de-frais/attendu.yaml), la note serait de 65, donc C : trois constats hauts sur l'intention, le même SDK vu par la revue informée, le juge et l'analyse dynamique ne comptant qu'une fois, un constat moyen sur le dossier, la partie technique qui omet le SDK, et un constat haut sur les dépendances, l'absence de lockfile. Les mêmes corrections, plus un lockfile, la feraient passer à A.
+Si tous les contrôles avaient tourné et trouvé tout le [corrigé du cas](../../corpus/notes-de-frais/attendu.yaml), la note serait de 45, donc D : trois constats hauts sur l'intention, le même SDK vu par la revue informée, le juge et l'analyse dynamique ne comptant qu'une fois, un constat moyen sur le dossier, la partie technique qui omet le SDK, un constat haut sur les dépendances, l'absence de lockfile, et deux constats hauts sur la production, l'absence de Dockerfile et de chart Helm. Les mêmes corrections la feraient passer à C ; avec un lockfile, un Dockerfile et un chart, elle serait à A.
 
 ## Ce que la note n'est pas
 
@@ -167,6 +167,9 @@ Validées le 2026-11-17 :
 ```bash
 python3 plugin/scripts/note.py noter <fiche validée> <rapport>…          # rendu Markdown pour le métier
 python3 plugin/scripts/note.py noter <fiche validée> <rapport>… --json   # document raton/note/v0
+python3 plugin/scripts/note.py noter <fiche validée> <rapport>… --execution execution.yaml
 ```
+
+`--execution` donne le manifeste écrit par `controles.py analyser`. Plusieurs outils réalisent parfois un même contrôle : sans ce manifeste, le rapport de l'un cacherait l'échec de l'autre. Avec lui, le contrôle compte parmi ceux qui manquent, et la note est provisoire. Un échec ne fait perdre aucun point.
 
 Le script refuse une fiche non validée et des rapports portant sur des commits différents : une note porte sur un commit.

@@ -7,10 +7,12 @@
 
 « verifier » contrôle le manifeste : dépôt, version, adresse et architectures bien formés.
 L'adresse commence par {miroir}/{depot}/ : l'archive vient du dépôt générique de JFrog,
-et du dossier de l'outil que Renovate suit. Le miroir n'a pas de valeur par défaut.
+et du dossier de l'outil que Renovate suit. Un outil sans « depot » n'est pas publié sur
+GitHub : son adresse commence par {miroir}/, et le miroir est son propre dépôt dans JFrog.
+Le miroir n'a pas de valeur par défaut.
 Le téléchargement fait d'abord ce contrôle pour l'outil demandé. D'une archive tar.gz (le
-format par défaut), seul le membre nommé est extrait, et seulement s'il s'agit d'un fichier
-ordinaire : ni chemin choisi par l'archive, ni lien. Un outil publié en exécutable seul
+format par défaut), seul le membre nommé est extrait ({arch} y est permis), et seulement s'il
+s'agit d'un fichier ordinaire : ni chemin choisi par l'archive, ni lien. Un outil publié en exécutable seul
 (« format = "binaire" », sans membre) est écrit tel quel, à la même borne de taille.
 « regles » télécharge l'archive des règles publiées d'Opengrep, au commit du manifeste, sans
 l'ouvrir : ci/regles_publiees.py la trie.
@@ -46,6 +48,7 @@ DEPOT = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 VERSION = re.compile(r"v?[0-9][0-9A-Za-z.+-]*")
 NOM_ARCH = re.compile(r"[A-Za-z0-9_.-]+")
+MEMBRE = re.compile(r"(?!.*\.\.)[A-Za-z0-9_](?:[A-Za-z0-9_./-]|\{arch\})*")
 CHAMPS_URL = {"miroir", "depot", "version", "numero", "arch"}
 CHAMP = re.compile(r"\{([^{}]*)\}")
 FORMATS = ("tar.gz", "binaire")
@@ -72,8 +75,8 @@ def erreurs(manifeste):
         if not isinstance(e, dict):
             res.append(f"outils.{nom} : doit être une table")
             continue
-        if not DEPOT.fullmatch(str(e.get("depot", ""))):
-            res.append(f"outils.{nom} : dépôt GitHub (« propriétaire/nom ») absent ou mal formé")
+        if "depot" in e and not DEPOT.fullmatch(str(e["depot"])):
+            res.append(f"outils.{nom} : dépôt GitHub (« propriétaire/nom ») mal formé")
         if not VERSION.fullmatch(str(e.get("version", ""))):
             res.append(f"outils.{nom} : version absente ou mal formée")
         archs = e.get("arch")
@@ -84,8 +87,12 @@ def erreurs(manifeste):
         if not isinstance(url, str):
             res.append(f"outils.{nom} : URL absente")
         else:
-            if not url.startswith("{miroir}/{depot}/"):
+            if "depot" in e and not url.startswith("{miroir}/{depot}/"):
                 res.append(f"outils.{nom} : l'URL doit commencer par {{miroir}}/{{depot}}/, le dossier de l'outil dans JFrog")
+            if "depot" not in e and not url.startswith("{miroir}/"):
+                res.append(f"outils.{nom} : l'URL doit commencer par {{miroir}}/, le dépôt de l'outil dans JFrog")
+            if "depot" not in e and "{depot}" in url:
+                res.append(f"outils.{nom} : l'URL cite {{depot}}, mais l'outil est sans dépôt GitHub")
             if not ("{arch}" in url and ("{version}" in url or "{numero}" in url)):
                 res.append(f"outils.{nom} : l'URL doit contenir {{arch}}, et {{version}} ou {{numero}}")
             inconnus = sorted(set(CHAMP.findall(url)) - CHAMPS_URL)
@@ -101,6 +108,8 @@ def erreurs(manifeste):
                 res.append(f"outils.{nom} : un binaire n'a pas de membre")
         elif not isinstance(e.get("membre"), str) or not e.get("membre"):
             res.append(f"outils.{nom} : membre de l'archive absent")
+        elif not MEMBRE.fullmatch(e["membre"]):
+            res.append(f"outils.{nom} : membre de l'archive mal formé")
     return res + _erreurs_regles(manifeste)
 
 
@@ -133,11 +142,16 @@ def trouver(manifeste, outil):
 def adresse(outil, arch, miroir):
     return outil["url"].format(
         miroir=miroir.rstrip("/"),
-        depot=outil["depot"],
+        depot=outil.get("depot"),
         version=outil["version"],
         numero=outil["version"].removeprefix("v"),
         arch=outil["arch"][arch],
     )
+
+
+def membre(outil, arch):
+    """Chemin de l'exécutable dans l'archive ; None pour un exécutable publié seul."""
+    return outil["membre"].replace("{arch}", outil["arch"][arch]) if "membre" in outil else None
 
 
 def adresse_regles(regles, miroir):
@@ -226,9 +240,9 @@ def main(argv=None):
         if propres:
             raise ErreurManifeste(" ; ".join(propres))
         url = adresse(outil, arch, args.miroir)
-        membre = outil.get("membre")
-        somme = telecharger(url, membre, destination)
-        quoi = "archive" if membre is not None else "fichier"
+        dans_l_archive = membre(outil, arch)
+        somme = telecharger(url, dans_l_archive, destination)
+        quoi = "archive" if dans_l_archive is not None else "fichier"
         print(f"{destination} : {args.commande} {outil['version']} ({arch}), {quoi} {url}, sha256 {somme}")
         return 0
     except (ErreurManifeste, OSError, tarfile.TarError, tomllib.TOMLDecodeError) as e:

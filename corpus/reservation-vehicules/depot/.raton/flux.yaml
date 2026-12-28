@@ -1,0 +1,32 @@
+format: raton/flux/v0
+application: reservation-vehicules
+commit: 3f0c9d5b7a1e42886c5d9b0e7f3a6412d8c95b1e
+
+flux:
+  - id: R01
+    de: { plateforme: entree_interne }
+    vers: { composant: C01 }
+    port: 3000
+    protocole: http
+    motif: accès des salariés
+
+  - id: R02
+    de: { composant: C01 }
+    vers: { composant: C02 }
+    port: 8000
+    protocole: http
+    motif: lecture des voitures, réservation et annulation
+
+  - id: R03
+    de: { composant: C02 }
+    vers: { plateforme: sso }
+    port: 443
+    protocole: https
+    motif: configuration OIDC et clés de vérification des jetons
+
+  - id: R04
+    de: { composant: C02 }
+    vers: { stockage: S01, hote: reservation-vehicules.postgres.example.com, variable: DATABASE_URL }
+    port: 5432
+    protocole: postgresql
+    motif: voitures et réservations

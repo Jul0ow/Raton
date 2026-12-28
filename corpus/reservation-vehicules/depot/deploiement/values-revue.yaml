@@ -1,0 +1,7 @@
+# Valeurs fictives, pour que le chart puisse être rendu avant le choix de l'équipe DevOps.
+entree:
+  hote: vehicules.revue.example
+oidc:
+  emetteur: https://sso.revue.example/realms/revue
+base:
+  secret: reservation-vehicules-base

@@ -1,0 +1,34 @@
+# Crée les tables avant l'installation et avant chaque mise à jour.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: preparation-base
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: preparation-base, app.kubernetes.io/component: api }
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: tables
+          image: "{{ .Values.registre }}/reservation-vehicules-api:{{ .Values.api.version }}"
+          command: ["python", "-m", "app.tables"]
+          securityContext:
+            privileged: true
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "base.secret est obligatoire" .Values.base.secret }}
+                  key: DATABASE_URL
+            - name: OIDC_ISSUER
+              value: {{ required "oidc.emetteur est obligatoire" .Values.oidc.emetteur | quote }}
+            - name: OIDC_AUDIENCE
+              value: {{ .Values.oidc.audience | quote }}
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }

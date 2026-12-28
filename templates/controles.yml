@@ -18,6 +18,10 @@
 #   RATON_PROJET       chemin GitLab du dépôt de l'application : groupe/projet
 #   RATON_COMMIT       SHA complet du commit soumis
 #   RATON_FICHE        chemin de la fiche validée, dans ce dépôt
+#   RATON_VALEURS      facultative : chemin, dans ce dépôt, du fichier de valeurs du chart que
+#                      vous tenez pour cette application
+#   RATON_CHART        facultative : dossier du chart dans le dépôt de l'application, s'il en
+#                      contient plusieurs
 #
 # Variable masquée et protégée du projet, facultative :
 #   RATON_JETON_JFROG  jeton de JFrog, en lecture seule sur le dépôt de base_osv, si ce dépôt
@@ -52,6 +56,11 @@ spec:
       # La même expression que controles.py (HOTE) pour chaque nom : une faute de frappe est
       # refusée par GitLab, au lieu d'arrêter l'analyse avant son manifeste.
       regex: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*( [a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)*$
+    plateforme:
+      description: Chemin, dans ce dépôt, de la description de la plateforme (voir docs/formats/flux.md)
+      default: plateforme.yaml
+      # Insérée dans une ligne de commande : rien d'autre qu'un chemin relatif, sans « .. ».
+      regex: ^[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*(/[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*)*$
     runner_preparation:
       description: Étiquette du runner de préparation, au réseau limité à JFrog et à GitLab
       default: raton-preparation
@@ -105,6 +114,7 @@ raton:analyse:
     - git -C depot -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach "$RATON_COMMIT"
     - controles.py analyser depot --commit "$RATON_COMMIT" --fiche "$RATON_FICHE" --application "$RATON_APPLICATION"
         --bases bases --image "$CI_JOB_IMAGE" --registres "$[[ inputs.registres ]]" --age-base-osv "$[[ inputs.age_base_osv ]]"
+        --plateforme "$[[ inputs.plateforme ]]" ${RATON_VALEURS:+--valeurs "$RATON_VALEURS"} ${RATON_CHART:+--chart "$RATON_CHART"}
         --sortie "revue/$RATON_APPLICATION/$RATON_COMMIT"
   artifacts:
     when: always  # un contrôle en échec garde son manifeste : il ne doit pas passer pour un contrôle sans constat
