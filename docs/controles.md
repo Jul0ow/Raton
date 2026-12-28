@@ -1009,7 +1009,7 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 | **Images sûres** : venues d'un registre admis, épinglées par digest | Raton | moyenne |
 | **Dépendances suivies** : pas de paquet d'un langage (pip, npm, gem, go…) installé sans version par le Dockerfile | hadolint | moyenne |
 | **Sondes** présentes | Raton | moyenne |
-| **Ressources bornées** : `requests` et `limits` sur chaque conteneur | Raton | moyenne |
+| **Ressources bornées** : `requests` et `limits` sur chaque conteneur | Trivy | moyenne |
 | **Conforme au dossier** : pods, étiquettes, instances et ressources | Raton | moyenne |
 | **Serveur de production** : ni `--reload`, ni `fastapi dev`, ni `next dev` | Raton | moyenne |
 | **Chart stable** : le rendu examiné est celui qui sera déployé | Raton | moyenne |
@@ -1065,7 +1065,7 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 - Helm ne joint aucun cluster et ne reçoit aucune variable du job. Il n'offre aux modèles ni commande système ni lecture de l'environnement, et sa recherche DNS reste désactivée ;
 - le rendu est borné à 60 secondes, 4 Go de mémoire et 10 Mo. Helm ne signale pas une sortie coupée : Raton en vérifie la taille ;
 - le rendu comprend les hooks et les définitions du dossier `crds/`. Il est fait deux fois, comme une installation puis comme une mise à jour, car un chart peut distinguer les deux ;
-- les manifestes sont relus puis réécrits par Raton. Les commentaires disparaissent, et avec eux les demandes d'ignorer. Raton lit le YAML comme Helm : `privileged: y` y vaut `true` ;
+- les manifestes sont relus puis réécrits par Raton. Les commentaires disparaissent, et avec eux les demandes d'ignorer. Raton lit le YAML comme Helm : `privileged: y` y vaut `true`. Une clé sans valeur (`memory: null`) est retirée : pour Kubernetes elle ne règle rien, mais Trivy la croirait réglée ;
 - le rendu n'est pas conservé : le fichier de valeurs peut contenir un secret. Les sorties brutes sont gardées sans leurs extraits ni leurs messages, et une valeur secrète du fichier est masquée partout où le chart la recopie, jusque dans une erreur de Helm, même coupée ou étalée sur plusieurs lignes. En dessous de 8 caractères, elle ne l'est pas : elle se confondrait avec du texte ordinaire.
 
 **Un chart qui ne se rend pas met en échec Trivy et les règles de Raton**, avec le message de Helm ; hadolint, qui ne lit que le Dockerfile, va au bout. C'est aussi le cas d'une dépendance déclarée dans `Chart.yaml` et absente de `charts/` : l'analyse n'a pas de réseau pour la chercher.
@@ -1075,9 +1075,10 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` lit un dossier que Raton compose lui-même : les manifestes rendus et une copie des Dockerfiles, où les marqueurs `trivy:` et `tfsec:` sont neutralisés sans déplacer de ligne. Rien d'autre du dépôt n'y entre, donc aucune configuration de l'auteur.
 
 - **Règles** : celles que Trivy embarque (`--skip-check-update`). Elles changent avec sa version, jamais entre deux revues.
-- **Tri** : un tableau de Raton range chacune des 197 règles de Trivy sous une exigence, ou l'écarte avec sa raison. Sont écartées celles qui font double emploi, comme les limites de ressources, que Raton vérifie lui-même, ou l'absence de `securityContext`, dont chaque réglage a déjà sa règle. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
+- **Tri** : un tableau de Raton range chacune des 197 règles de Trivy sous une exigence, ou l'écarte avec sa raison. Sont écartées celles qui font double emploi, comme l'absence de `securityContext`, dont chaque réglage a déjà sa règle, et celles qui en voient trop peu : pour les images, Trivy accepte `postgres:16`, qui vient de Docker Hub et peut changer de contenu. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
 - **Complétude** : Raton compare les fichiers donnés à ceux que Trivy dit avoir examinés. S'il en manque un, ce rapport échoue.
 - **Secrets** : Trivy s'alarme du seul nom d'une variable. Raton écarte ce qui ne peut pas être un secret : une valeur vide, une adresse, un nombre court, une variable comme `TOKEN_URL`. Dans une ConfigMap, il relit la ligne que Trivy a vue (YAML, JSON, `export`, option d'une commande). S'il ne la retrouve pas, il garde l'alerte.
+- **Ressources** : Trivy veut les quatre valeurs sur chaque conteneur, y compris ceux du démarrage. Il ne tient compte ni de `resources` posé sur le pod entier, ni du fait que Kubernetes reprend `limits` quand `requests` manque : l'auteur écrit donc tout. Raton ne fait que comparer ces valeurs au dossier (décision 43).
 - **Profil « restricted »** : un réglage posé sur le pod vaut pour ses conteneurs, comme dans Kubernetes. Un conteneur qui revient dessus échappe à Trivy ; une règle de Raton le signale.
 
 ### hadolint
@@ -1102,8 +1103,7 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 | `raton:image-hors-registre` | une image prise hors des registres admis |
 | `raton:image-sans-digest` | une image désignée par une étiquette, qui peut changer de contenu |
 | `raton:sonde-absente` | un pod qui reçoit des requêtes sans sonde `readiness` ou `liveness` |
-| `raton:ressources-absentes` | un conteneur sans `requests` ou sans `limits`, même s'il ne sert qu'au démarrage, et même si le dossier ne connaît pas son pod |
-| `raton:ressources-differentes` | des ressources ou un nombre d'instances différents du dossier, pour un composant ou un stockage déployé avec l'application. Les conteneurs d'un pod s'additionnent. Une tâche à côté d'un composant, comme une migration, n'est pas comparée |
+| `raton:ressources-differentes` | des ressources ou un nombre d'instances différents du dossier, pour un composant ou un stockage déployé avec l'application. Les conteneurs d'un pod s'additionnent. Une tâche à côté d'un composant, comme une migration, n'est pas comparée. Une valeur absente est signalée par Trivy |
 | `raton:pod-hors-dossier` | un pod sans l'étiquette attendue, ou dont le nom n'est ni un composant ni un stockage du dossier |
 | `raton:composant-sans-pod` | un composant du dossier que le chart ne déploie pas |
 | `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent. Quand plusieurs `package.json` ont ce script et que rien ne dit lequel sert, il faut que tous lancent un serveur de développement |
@@ -1111,6 +1111,9 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 
 - **Objets admis** : `Deployment`, `StatefulSet`, `Job`, `CronJob`, `Pod`, `Service`, `Ingress`, `HTTPRoute`, `ConfigMap`, `Secret`, `ServiceAccount`, `Role`, `RoleBinding`, `PersistentVolumeClaim`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`. Une liste de ce qui est permis, plutôt que de ce qui est interdit : un type inconnu est signalé au lieu de passer inaperçu.
 - **Politiques réseau** : elles sont hors de la liste. Celles de Kubernetes s'additionnent : une politique permissive dans le chart élargirait celles que Raton génère depuis la matrice de flux.
+  - Beaucoup de charts publiés en créent une par défaut. Celle du [chart PostgreSQL de Bitnami](https://github.com/bitnami/charts/blob/main/bitnami/postgresql/README.md) laisse tout pod joindre la base sur son port, et la base sortir partout.
+  - Le constat demande de la désactiver dans `values.yaml`. L'équipe DevOps peut l'imposer dans son propre fichier de valeurs, qui passe en dernier.
+  - Un flux dont le sous-chart a besoin se déclare dans la matrice de flux.
 - **Une image à changer et à épingler** donne les deux constats : la prendre dans JFrog ne suffit pas.
 - **Registres admis** : la même liste que pour les paquets (`registres`), où figure déjà l'hôte JFrog. Les images lues sont celles des `FROM`, des `COPY --from` et des `RUN --mount`, celle de la ligne `# syntax=`, que la construction télécharge et exécute, et toutes celles du chart. `ARG` est remplacé par sa valeur par défaut.
 - **L'image de l'application n'a pas à être épinglée.** Elle est construite après la revue : son digest n'existe pas encore. Raton la reconnaît au code de l'application dans son chemin, vérifie son registre, et rappelle que le digest est à fixer au déploiement.
@@ -1122,6 +1125,7 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas servir de preuve. Raton cite donc :
 
 - pour un Dockerfile, la ligne ;
+- pour un objet d'un sous-chart compressé, l'archive (`charts/postgresql-16.2.1.tgz`) ;
 - pour un réglage dangereux du chart (`privileged: true`), la ligne du modèle de l'objet en cause, sinon celle du `values.yaml` de l'auteur, si elle s'y trouve une seule fois ;
 - sinon, le fichier du modèle, avec le pod, le conteneur et ce qui était attendu.
 
@@ -1157,7 +1161,7 @@ Comme Opengrep (décision 32), les vrais Helm, Trivy et hadolint tournent dans G
 
 `ci/essayer_corpus.py --controle palier_kubernetes --temoin` leur donne aussi deux charts hostiles :
 
-- le premier cache ses défauts : `privileged: y` sous une annotation `trivy:ignore`, `hostNetwork` et une politique réseau dans un objet `List`, un secret recopié dans une ConfigMap, un marqueur et des fichiers d'exceptions. Tout doit être signalé, sans que la valeur du secret sorte ;
+- le premier cache ses défauts : `privileged: y` sous une annotation `trivy:ignore`, `hostNetwork` et une politique réseau dans un objet `List`, un conteneur de démarrage sans ressources, un plafond de mémoire sans valeur, un secret recopié dans une ConfigMap, un marqueur et des fichiers d'exceptions. Tout doit être signalé, sans que la valeur du secret sorte ;
 - le second épuise la mémoire de Helm. Trivy et les règles de Raton doivent échouer, pas rendre un rapport vide.
 
 **À vérifier au premier passage dans votre GitLab** : les trois rapports `palier_kubernetes-*.yaml` au statut `fait`, la version de Helm et l'empreinte de votre fichier de valeurs dans `execution.yaml`, et la liste des valeurs encore fictives dans les rapports de Trivy et de Raton.
@@ -1346,6 +1350,7 @@ Tranchées le 2026-12-27 (voir [Palier Kubernetes](#palier-kubernetes)) :
 - (40) **Seuls les objets d'une liste admise passent.** Les politiques réseau n'en font pas partie : elles sont générées depuis la matrice de flux.
 - (41) **L'image de l'application n'a pas à être épinglée à la revue** : son digest n'existe qu'après la construction.
 - (42) **Aucune exception par application pour l'instant.** Un seul mécanisme sera conçu, avec l'identité et les accès.
+- (43) **La présence des `requests` et des `limits` revient à Trivy**, qui a une règle pour chacune (KSV-0011, 0015, 0016 et 0018). Une règle de Raton la vérifiait en double, contre la décision 19. Les autres règles du palier ont été comparées une à une à celles de Trivy et de hadolint, et restent : digest, registres admis, sondes, `NodePort`, comparaison au dossier.
 
 ## Reporté
 

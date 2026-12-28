@@ -113,8 +113,15 @@ class TestComposer(Base):
              "vrai": True, "rien": None, "nombre": 1.5}
         self.composer(rendu=self.rendu(d))
         texte = (self.dossier / "objets/0.yaml").read_text()
+        del d["rien"]
         self.assertEqual(rendu_helm.lire_yaml(texte), [d])
         self.assertIn('"on": "yes"', texte)
+
+    def test_cle_sans_valeur(self):
+        """Pour Kubernetes, « memory: null » ne fixe rien ; Trivy y verrait un plafond."""
+        self.composer(rendu=self.rendu(deploiement(resources={"limits": {"cpu": "1", "memory": None}, "requests": None})))
+        (c,) = yaml.safe_load((self.dossier / "objets/0.yaml").read_text(encoding="utf-8"))["spec"]["template"]["spec"]["containers"]
+        self.assertEqual(c, {"name": "un", "image": "x:1", "resources": {"limits": {"cpu": "1"}}})
 
     def test_objet_partage_recopie(self):
         commun = {"runAsNonRoot": True}
@@ -156,6 +163,16 @@ class TestObjets(Base):
         self.alerte("objets/0.yaml", "KSV-0014", debut=9, Severity="HIGH")
         self.assertEqual([(c["regle"], c["severite"]) for c in self.constats()], [("trivy:conteneur-isole", "haute"), ("trivy:bonnes-pratiques", "basse")])
 
+    def test_ressources_absentes(self):
+        """Trivy le vérifie, conteneurs de démarrage compris : Raton lui laisse ce contrôle (décision 19)."""
+        self.composer(rendu=self.rendu(deploiement(pod={"initContainers": [{"name": "attente", "image": "x:1"}]})))
+        for nom, regles in (("attente", ("KSV-0011", "KSV-0015", "KSV-0016", "KSV-0018")), ("un", ("KSV-0018",))):
+            self.alerte("objets/0.yaml", *regles, debut=self.ligne("objets/0.yaml", f'- "name": "{nom}"'), Severity="LOW")
+        (c,) = self.constats()
+        self.assertEqual((c["regle"], c["severite"], c["categorie"]), ("trivy:ressources-absentes", "moyenne", "deploiement"))
+        self.assertEqual([p["attendu"] for p in c["preuves"]], [
+            "`limits.cpu`, `requests.cpu`, `requests.memory`, `limits.memory` (Deployment api, conteneur attente)", "`limits.memory` (Deployment api, conteneur un)"])
+
     def test_regle_inconnue(self):
         self.composer(rendu=self.rendu(deploiement()))
         self.alerte("objets/0.yaml", "KSV-9999", Title="Something new")
@@ -164,7 +181,7 @@ class TestObjets(Base):
 
     def test_regle_ecartee(self):
         self.composer(rendu=self.rendu(deploiement()))
-        self.alerte("objets/0.yaml", "KSV-0011", "KSV-0110", "KCV-0001")
+        self.alerte("objets/0.yaml", "KSV-0125", "KSV-0110", "KCV-0001")
         self.assertEqual(self.constats(), [])
 
     def test_absence_de_security_context(self):

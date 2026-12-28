@@ -19,7 +19,7 @@ Un seul chart par dépôt, si possible, avec `Chart.yaml`, `values.yaml` et `tem
 **Chaque pod :**
 
 - porte le nom de son composant, celui de votre partie technique, dans l'étiquette que donne l'équipe DevOps (`app.kubernetes.io/component` par défaut). C'est par ce nom que les politiques réseau le reconnaissent ;
-- demande les ressources et le nombre d'instances annoncés dans la partie technique. Chaque conteneur a ses `requests` et ses `limits`, pour le processeur et la mémoire, même s'il ne sert qu'au démarrage ;
+- demande les ressources et le nombre d'instances annoncés dans la partie technique. Chaque conteneur a ses `requests` et ses `limits`, pour le processeur et la mémoire, même s'il ne sert qu'au démarrage : écrivez les quatre valeurs ;
 - a deux sondes, `readinessProbe` et `livenessProbe`, s'il reçoit des requêtes ;
 - est isolé du cluster :
 
@@ -45,10 +45,24 @@ Les pods d'essai de `templates/tests/` sont vérifiés comme les autres : retire
 
 **Le chart ne contient pas :**
 
-- de politique réseau : Raton les tire de votre matrice de flux ;
+- de politique réseau : Raton les tire de votre matrice de flux. Beaucoup de sous-charts en créent une d'eux-mêmes : [désactivez-la](#les-politiques-réseau-dun-sous-chart) ;
 - d'objet qui dépasse votre application : `ClusterRole`, `Namespace`, `CustomResourceDefinition`… La [liste des types admis](controles.md#règles-de-raton) est courte ;
 - de `Service` de type `NodePort` ou `LoadBalancer` : l'entrée passe par un `Ingress` ou une `HTTPRoute` ;
 - de valeur qui change d'une fois sur l'autre : `lookup`, `now`, `randAlphaNum`…
+
+### Les politiques réseau d'un sous-chart
+
+Le réglage s'appelle le plus souvent `networkPolicy.enabled`. Le README du sous-chart donne sa place exacte. Pour PostgreSQL de Bitnami :
+
+```yaml
+# values.yaml
+postgresql:  # nom du sous-chart dans Chart.yaml
+  primary:
+    networkPolicy:
+      enabled: false
+```
+
+Si le sous-chart a besoin d'un flux que votre matrice n'a pas, ajoutez-le à la matrice.
 
 ## Les valeurs que vous ne connaissez pas
 

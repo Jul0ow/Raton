@@ -432,6 +432,16 @@ def _developper(doc, profondeur=0):
         yield doc
 
 
+def _archive_du_sous_chart(source, chart, fichiers):
+    """Archive d'où vient un modèle, si une seule porte le nom du sous-chart : charts/postgresql-16.2.1.tgz."""
+    m = re.match(r"charts/([^/]+)/", source)
+    if not m:
+        return None
+    nom = re.compile(re.escape(posixpath.normpath(posixpath.join(chart, "charts", m[1]))) + r"-v?[0-9][^/]*\.(tgz|tar\.gz)")
+    trouvees = [f for f in fichiers if nom.fullmatch(f)]
+    return trouvees[0] if len(trouvees) == 1 else None
+
+
 def lire_manifestes(texte: str, chart: str, fichiers: frozenset[str], mise_a_jour_seule: bool = False) -> list[Objet]:
     """Objets d'une sortie de « helm template ». `fichiers` : ceux du chart ; un commentaire
     « # Source » qui n'en désigne aucun est ignoré."""
@@ -439,7 +449,8 @@ def lire_manifestes(texte: str, chart: str, fichiers: frozenset[str], mise_a_jou
     for morceau in _SEPARATEUR.split(texte):
         m = _SOURCE.match(morceau)
         modele = posixpath.normpath(posixpath.join(chart, m[1])) if m else None
-        modele = modele if modele in fichiers else None
+        if modele not in fichiers:
+            modele = _archive_du_sous_chart(m[1], chart, fichiers) if m else None
         try:
             documents = lire_yaml(morceau)
             noeuds += _compter(documents)

@@ -78,6 +78,10 @@ EXIGENCES = {
         "Quiconque peut lire l'image ou la ConfigMap lit aussi ce secret, même effacé par une instruction suivante. Le tenir pour connu "
         "et le changer. L'application le recevra par un objet Secret, et la construction de l'image par RUN --mount=type=secret."), {
             "DS-0031": "aucun secret dans l'image", "KSV-0109": "aucun secret en clair", "KSV-01010": "aucun secret en clair"}, "secret_expose", "CWE-798"),
+    "trivy:ressources-absentes": Exigence("moyenne", "Conteneur sans demande ou sans plafond de ressources", (
+        "Un conteneur sans plafond peut prendre la mémoire des autres applications ; sans demande, Kubernetes peut le placer sur une machine déjà pleine. "
+        "Donner requests et limits, pour le processeur et la mémoire, à chaque conteneur, même s'il ne sert qu'au démarrage."), {
+            "KSV-0011": "`limits.cpu`", "KSV-0015": "`requests.cpu`", "KSV-0016": "`requests.memory`", "KSV-0018": "`limits.memory`"}),
     "trivy:bonnes-pratiques": Exigence("basse", "Bonnes pratiques non suivies dans le Dockerfile ou le chart", (
         "Ces réglages ne mettent pas le cluster en danger à eux seuls, mais ils limitent ce qu'un attaquant peut faire ou évitent une panne."), {
             "KSV-0002": "`appArmorProfile.type: RuntimeDefault`", "KSV-0007": "aucun `hostAliases`", "KSV-0014": "`readOnlyRootFilesystem: true`",
@@ -90,10 +94,8 @@ INCONNUE = "trivy:regle-inconnue"
 _INCONNUE = Exigence("basse", "Réglage signalé par une règle de Trivy que Raton ne connaît pas", (
     "Une mise à jour de Trivy a apporté cette règle. L'équipe DevOps doit la ranger sous une exigence de Raton, ou l'écarter."), {})
 
-_RESSOURCES, _IMAGES, _OBJETS, _HADOLINT = ("vérifiées par Raton", "images vérifiées par Raton", "objets et namespace vérifiés par Raton",
-                                            "vérifié par hadolint, ou sans effet sur la sécurité")
+_IMAGES, _OBJETS, _HADOLINT = ("images vérifiées par Raton", "objets et namespace vérifiés par Raton", "vérifié par hadolint, ou sans effet sur la sécurité")
 ECARTEES = {
-    **dict.fromkeys(("KSV-0011", "KSV-0015", "KSV-0016", "KSV-0018"), _RESSOURCES),
     **dict.fromkeys(("KSV-0013", "KSV-0032", "KSV-0033", "KSV-0034", "KSV-0035", "KSV-0125", "DS-0001"), _IMAGES),
     **dict.fromkeys(("KSV-0037", "KSV-0038", "KSV-0039", "KSV-0040", "KSV-0110", "KSV-0124"), _OBJETS),
     "KSV-0022": "couverte par KSV-0106, qui admet NET_BIND_SERVICE comme Kubernetes",
@@ -129,6 +131,13 @@ class _Ecrivain(yaml.SafeDumper):
 _Ecrivain.add_representer(str, lambda e, s: e.represent_scalar("tag:yaml.org,2002:str", s, style='"'))
 
 
+def _sans_nul(valeur):
+    """L'objet sans ses clés sans valeur : Kubernetes n'y voit aucun réglage, Trivy en verrait un."""
+    if isinstance(valeur, dict):
+        return {k: _sans_nul(v) for k, v in valeur.items() if v is not None}
+    return [_sans_nul(v) for v in valeur] if isinstance(valeur, list) else valeur
+
+
 def composer(depot: Path, fichiers: Sequence[str], rendu: Rendu | None, dossier: Path) -> Composition:
     """Écrit dans `dossier` une copie des Dockerfiles et un fichier par objet du chart, sans les
     demandes d'ignorer. Un document qui n'est pas un objet Kubernetes n'y entre pas : Raton le signale."""
@@ -141,7 +150,7 @@ def composer(depot: Path, fichiers: Sequence[str], rendu: Rendu | None, dossier:
     copies = {ecrire(f"dockerfiles/{n}/Dockerfile", dockerfiles.lire_texte(depot, f)): f for n, f in enumerate(fichiers)}
     complets = [o for o in (rendu.objets if rendu else ()) if isinstance(o.doc.get("apiVersion"), str) and isinstance(o.doc.get("kind"), str)
                 and isinstance(o.doc.get("metadata"), dict)]
-    objets = {ecrire(f"objets/{n}.yaml", yaml.dump(o.doc, Dumper=_Ecrivain, sort_keys=False, allow_unicode=True, width=1_000_000)): o
+    objets = {ecrire(f"objets/{n}.yaml", yaml.dump(_sans_nul(o.doc), Dumper=_Ecrivain, sort_keys=False, allow_unicode=True, width=1_000_000)): o
               for n, o in enumerate(complets)}
     return Composition(dossier, copies, objets)
 

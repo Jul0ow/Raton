@@ -94,6 +94,15 @@ class TestValeurs(unittest.TestCase):
 
 
 class TestLire(unittest.TestCase):
+    def test_objet_d_un_sous_chart_compresse(self):
+        """Ses modèles ne sont pas lisibles : l'archive dit au moins d'où vient l'objet."""
+        fichiers = ("chart/charts/postgresql-16.2.1.tgz", "chart/charts/postgresql-ha-14.0.0.tgz", "chart/charts/redis-1.0.0.tgz", "chart/charts/redis-2.0.0.tgz")
+        for source, attendu in (("postgresql/templates/primary/networkpolicy.yaml", fichiers[0]), ("postgresql-ha/templates/a.yaml", fichiers[1]),
+                                ("postgresql/charts/common/templates/a.yaml", fichiers[0]), ("redis/templates/a.yaml", None), ("post/templates/a.yaml", None)):
+            with self.subTest(source=source):
+                (o,) = self.lire(f"---\n# Source: essai/charts/{source}\nkind: NetworkPolicy\n", fichiers)
+                self.assertEqual(o.modele, attendu)
+
     def lire(self, texte, fichiers=("chart/templates/a.yaml",)):
         return rendu_helm.lire_manifestes(texte, "chart", frozenset(fichiers))
 

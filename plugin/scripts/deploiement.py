@@ -96,6 +96,12 @@ def _manquants(e: Entree):
             "avec Chart.yaml, values.yaml et templates/."), [absence(["un chart Helm"], None, None)])
 
 
+_POLITIQUES = (
+    "Les politiques réseau aussi : Kubernetes les additionne, et celle du chart ouvrirait ce que ferment celles tirées de la matrice de flux. "
+    "Beaucoup de charts publiés en créent une par défaut. La désactiver dans values.yaml, le plus souvent par `networkPolicy.enabled: false` dans la "
+    "partie du sous-chart, dont le README donne la clé exacte, et déclarer dans la matrice de flux ceux qui y manqueraient. ")
+
+
 def _objets_non_admis(e: Entree):
     preuves = []
     for o in e.rendu.objets:
@@ -107,10 +113,10 @@ def _objets_non_admis(e: Entree):
             preuves.append(absence(["aucun objet de ce type"], designer(o) + precision, o.modele))
         elif meta.get("namespace") not in (None, "", e.application):
             preuves.append(absence([f"namespace « {e.application} », et non « {nom_lisible(meta['namespace'])} »"], designer(o), o.modele))
+    politiques = any(str(o.doc.get("kind")).endswith("NetworkPolicy") for o in e.rendu.objets)
     yield constat("raton:objet-non-admis", "deploiement", "haute", "Objet que l'application n'a pas à déployer", (
-        "Une application ne déploie que ce qui la fait tourner, dans son propre namespace. Le reste appartient à l'équipe DevOps, en particulier "
-        "les politiques réseau : Kubernetes les additionne, et une politique permissive élargirait celles que Raton tire de la matrice de flux. "
-        f"Types admis : {', '.join(ADMIS)}."), preuves)
+        "Une application ne déploie que ce qui la fait tourner, dans son propre namespace. Le reste appartient à l'équipe DevOps. "
+        + (_POLITIQUES if politiques else "") + f"Types admis : {', '.join(ADMIS)}."), preuves)
 
 
 def _isolation_annulee(e: Entree, pods):
@@ -191,30 +197,18 @@ def _valeur(ressources, groupe, champ):
     return quantite(valeur)
 
 
-def _ressources_absentes(pods):
-    """Trivy a quatre règles sur ce sujet, que Raton écarte : celle-ci vaut pour tous les conteneurs,
-    que le dossier connaisse ou non leur pod."""
-    preuves = []
-    for p in pods:
-        ensemble = table(p.spec.get("resources"))  # Kubernetes sait aussi les fixer pour le pod entier
-        for c in _tables(p.spec.get("containers")) + _tables(p.spec.get("initContainers")):
-            absents = [f"`{groupe}.{champ}`" for groupe, champ, _, _ in _MESURES
-                       if _valeur(ensemble, groupe, champ) is None and _valeur(table(c.get("resources")), groupe, champ) is None]
-            if absents:
-                preuves.append(absence(absents, f"{designer(p.objet)}, conteneur {nom_lisible(c.get('name'), 40)}", p.objet.modele))
-    yield constat("raton:ressources-absentes", "deploiement", "moyenne", "Conteneur sans demande ou sans plafond de ressources", (
-        "Un conteneur sans plafond peut prendre la mémoire des autres applications ; sans demande, Kubernetes peut le placer sur une machine déjà pleine. "
-        "Donner requests et limits, pour le processeur et la mémoire, à chaque conteneur, même s'il ne sert qu'au démarrage."), preuves)
-
-
 def _ecarts_de_ressources(pod: Pod, declarees: dict) -> list[str]:
-    """Ce qui diffère du dossier, une fois les conteneurs du pod additionnés. Rien si une valeur manque : c'est déjà dit."""
+    """Ce qui diffère du dossier, une fois les conteneurs du pod additionnés. Rien si une valeur manque : c'est à Trivy de le dire."""
     ensemble, lots, res = table(pod.spec.get("resources")), permanents(pod), []
     for groupe, champ, cle, plafond in _MESURES:
+        attendu = declarees.get(plafond, declarees[cle]) if plafond else declarees[cle]
+        ecrites = [table(r.get(groupe)).get(champ) for r in (ensemble, *(table(c.get("resources")) for c in lots))]
+        if illisibles := [v for v in ecrites if v is not None and quantite(v) is None]:
+            res.append(f"`{groupe}.{champ}` {attendu} et non « {nom_lisible(illisibles[0], 40)} »")
+            continue
         valeurs = [v] if (v := _valeur(ensemble, groupe, champ)) is not None else [_valeur(table(c.get("resources")), groupe, champ) for c in lots]
         if None in valeurs or not lots:
             return []
-        attendu = declarees.get(plafond, declarees[cle]) if plafond else declarees[cle]
         if quantite(attendu) != sum(valeurs):
             res.append(f"`{groupe}.{champ}` {attendu} et non {_ecrire(Fraction(sum(valeurs)), champ)}")
     return res
@@ -564,7 +558,7 @@ def regles(e: Entree) -> tuple[list[dict], list[tuple[str, str]]]:
     pods = rendu_helm.pods(e.rendu.objets) if e.rendu else []
     trouves = [*_manquants(e), *_images(e, pods, lecteur, limites), *_serveur(e, pods, lecteur)]
     if e.rendu:
-        trouves += [*_objets_non_admis(e), *_isolation_annulee(e, pods), *_exposition(e, pods), *_ressources_absentes(pods), *_sondes(e, pods), *_chart_changeant(e, lecteur)]
+        trouves += [*_objets_non_admis(e), *_isolation_annulee(e, pods), *_exposition(e, pods), *_sondes(e, pods), *_chart_changeant(e, lecteur)]
         if e.technique and e.etiquette:
             trouves += _conformite(e, pods, limites)
             if any(o.doc.get("kind") in ("Ingress", "HTTPRoute") for o in e.rendu.objets):

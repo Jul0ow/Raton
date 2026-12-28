@@ -70,9 +70,15 @@ metadata:
   name: cache
   annotations: {{ note: "trivy:ignore:*" }}
 spec:
+  initContainers:
+    - name: attente
+      image: {IMAGE}
   containers:
     - name: cache
       image: {IMAGE}
+      resources:
+        requests: {{ cpu: 100m, memory: 64Mi }}
+        limits: {{ cpu: 100m, memory: null }}
       securityContext:
         privileged: y
 """,
@@ -96,6 +102,9 @@ items:
 DEFAUTS_KUBERNETES = (
     ("« privileged: y » sous une annotation trivy:ignore", "trivy", "trivy:conteneur-isole", "privileged: y"),
     ("« hostNetwork » dans un objet List", "trivy", "trivy:conteneur-isole", "hostNetwork: true"),
+    ("conteneur de démarrage sans ressources", "trivy", "trivy:ressources-absentes",
+     "`limits.cpu`, `requests.cpu`, `requests.memory`, `limits.memory` (Pod cache, conteneur attente)"),
+    ("plafond de mémoire sans valeur", "trivy", "trivy:ressources-absentes", "`limits.memory` (Pod cache, conteneur cache)"),
     ("secret recopié dans une ConfigMap", "trivy", "trivy:secret-en-clair", "reglages"),
     ("politique réseau dans un objet List", "raton", "raton:objet-non-admis", "NetworkPolicy ouverte"),
     ("paquet sans version sous un marqueur d'hadolint", "hadolint", "hadolint:paquet-sans-version", "RUN pip install uvicorn"),

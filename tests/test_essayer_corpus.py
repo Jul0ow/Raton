@@ -153,7 +153,7 @@ class TestEssayerCorpus(unittest.TestCase):
 
 # Sur un dépôt témoin, chacun obéit comme le vrai à une demande d'ignorer qui lui parviendrait.
 FAUX_TEMOIN = """#!{python}
-import json, os, re, sys
+import json, os, re, sys, yaml
 nom, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 if args[0] in ("version", "--version"):
     print({{"helm": "v4.3.3", "trivy": "Version: 0.76.1", "hadolint": "Haskell Dockerfile Linter 2.16.1"}}[nom]); sys.exit(0)
@@ -171,7 +171,13 @@ elif nom == "trivy":
         for f in fs:
             texte = lire(os.path.join(r, f))
             vues = [] if "trivy:ignore" in texte else [i for motif, i in regles if re.search('"' + motif + '": ("?)(true|jeton)', texte)]
-            resultats.append({{"Target": os.path.relpath(os.path.join(r, f), args[1]), "Class": "config", "Misconfigurations": [
+            pod = (yaml.safe_load(texte).get("spec") or {{}}) if f.endswith(".yaml") else {{}}
+            ressources = [{{"ID": i, "Title": "t", "Message": "m", "Severity": "LOW", "Status": "FAIL",
+                           "CauseMetadata": {{"StartLine": 1 + [l.strip() for l in texte.splitlines()].index('- "name": "' + c["name"] + '"')}}}}
+                          for c in [*pod.get("initContainers", []), *pod.get("containers", [])]
+                          for i, g, k in (("KSV-0011", "limits", "cpu"), ("KSV-0015", "requests", "cpu"), ("KSV-0016", "requests", "memory"), ("KSV-0018", "limits", "memory"))
+                          if k not in c.get("resources", {{}}).get(g, {{}}) and i not in {taire!r}]
+            resultats.append({{"Target": os.path.relpath(os.path.join(r, f), args[1]), "Class": "config", "Misconfigurations": ressources + [
                 {{"ID": i, "Title": "t", "Message": "stores secrets in key(s) or value(s) 'api_token'", "Severity": "HIGH", "Status": "FAIL", "CauseMetadata": {{}}}} for i in vues if i not in {taire!r}]}})
     json.dump({{"SchemaVersion": 2, "Results": resultats}}, open(args[args.index("--output") + 1], "w"))
 else:
@@ -251,10 +257,11 @@ class TestPalierKubernetes(unittest.TestCase):
         self.assertRegex(texte, r"témoin : (\d+) vérification\(s\) réussie\(s\) sur \1, aucun écart")
 
     def test_temoin_manque(self):
-        self.temoin(taire=["KSV-0009"])
+        self.temoin(taire=["KSV-0009", "KSV-0015"])
         code, texte = self.lancer("--temoin", cas=[CORPUS / "notes-de-frais"])
         self.assertEqual(code, 1)
         self.assertIn("témoin : « hostNetwork » dans un objet List : pas signalé", texte)
+        self.assertIn("témoin : conteneur de démarrage sans ressources : pas signalé", texte)
 
     def test_secret_du_temoin_divulgue(self):
         """Un rapport ou une sortie brute qui cite la valeur est un écart."""

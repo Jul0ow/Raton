@@ -145,6 +145,18 @@ class TestObjets(Base):
         self.assertEqual(len(r), 7)
         self.assertEqual(self.severites(deployment(), *docs)["raton:objet-non-admis"], ("haute", "deploiement"))
 
+    def test_politique_d_un_sous_chart(self):
+        """Beaucoup de charts publiés en créent une d'eux-mêmes : le constat dit comment l'éviter."""
+        def description(*docs):
+            (c,) = [c for c in self.rapport(deployment(), *docs)["constats"] if c["regle"] == "raton:objet-non-admis"]
+            return c["description"]
+        for type_, api in (("NetworkPolicy", "networking.k8s.io/v1"), ("CiliumNetworkPolicy", "cilium.io/v2"), ("CiliumClusterwideNetworkPolicy", "cilium.io/v2")):
+            with self.subTest(type_=type_):
+                texte = description(objet(type_, "base", api))
+                self.assertIn("`networkPolicy.enabled: false`", texte)
+                self.assertIn("matrice de flux", texte)
+        self.assertNotIn("networkPolicy", description(objet("ClusterRole", "r", "rbac.authorization.k8s.io/v1")))
+
     def test_autre_namespace(self):
         dedans, dehors = service(), service("dns")
         dedans["metadata"]["namespace"], dehors["metadata"]["namespace"] = APP, "kube-system"
@@ -244,19 +256,19 @@ class TestDossier(Base):
         del c["ressources"]["cpu_max"], c["ressources"]["memoire_max"]
         self.assertEqual(self.regles(deployment(conteneurs=[conteneur(resources={"limits": {"cpu": "250m", "memory": "256Mi"}})]), dossier=technique(c)), {})
 
-    def test_limites_absentes(self):
-        docs = [deployment(conteneurs=[conteneur(resources={"requests": {"cpu": "250m", "memory": "beaucoup"}}), conteneur("b")])]
-        self.assertEqual(self.regles(*docs), {"ressources-absentes": ["`requests.memory`, `limits.cpu`, `limits.memory` (Deployment api, conteneur app)"]})
-        self.assertEqual(self.severites(*docs)["raton:ressources-absentes"], ("moyenne", "deploiement"))
-
-    def test_limites_absentes_partout(self):
-        """Trivy en a quatre règles, que Raton écarte : rien ne doit lui échapper pour autant."""
+    def test_ressources_absentes(self):
+        """C'est à Trivy de le dire : Raton ne compare que ce que le chart donne (décision 19)."""
         nu = conteneur(resources={})
-        for docs, options in (([deployment(initContainers=[conteneur("attente", resources={})])], {}), ([deployment(composant=None, conteneurs=[nu])], {}), ([deployment("x", "inconnu", [nu])], {}),
-                              ([deployment(conteneurs=[nu])], {"dossier": None}), ([deployment(conteneurs=[nu])], {"etiquette": None}),
-                              ([objet("Pod", spec={"containers": [nu]})], {}), ([deployment(conteneurs=[nu], kind="DaemonSet")], {})):
-            with self.subTest(docs=docs, options=options):
-                self.assertEqual(len(self.regles(*docs, **options)["ressources-absentes"]), 1)
+        for docs in ([deployment(conteneurs=[nu])], [deployment(initContainers=[conteneur("attente", resources={})])],
+                     [deployment(conteneurs=[conteneur(resources={"requests": {"cpu": "250m", "memory": None}}), conteneur("b")])]):
+            with self.subTest(docs=docs):
+                self.assertEqual(self.regles(*docs), {})
+
+    def test_ressource_illisible(self):
+        """Trivy se contente d'une clé présente, quelle que soit sa valeur."""
+        r = {"requests": {"cpu": "250m", "memory": "beaucoup"}, "limits": {"cpu": "500m", "memory": "512Mi"}}
+        self.assertEqual(self.regles(deployment(conteneurs=[conteneur(resources=r)])), {"ressources-differentes": [
+            "`requests.memory` 256Mi et non « beaucoup » (Deployment api)"]})
 
     def test_ressources_du_pod(self):
         """Kubernetes sait aussi les fixer pour le pod entier."""
@@ -279,11 +291,9 @@ class TestDossier(Base):
         self.assertEqual(self.regles(deployment(), maj), {"ressources-differentes": ["2 instances et non 3 (composant api)"]})
 
     def test_tache_annexe(self):
-        """Une migration porte le nom de son composant, sans en être une instance : elle doit être bornée, pas égale au dossier."""
+        """Une migration porte le nom de son composant, sans en être une instance : elle n'a pas à être égale au dossier."""
         tache = objet("Job", "migre", "batch/v1", spec={"template": modele_de_pod("api", [conteneur(resources={"limits": {"cpu": "1", "memory": "1Gi"}})])})
         self.assertEqual(self.regles(deployment(), tache), {})
-        tache["spec"]["template"]["spec"]["containers"][0]["resources"] = {}
-        self.assertEqual(list(self.regles(deployment(), tache)), ["ressources-absentes"])
 
     def test_ressources_d_un_stockage(self):
         """Un stockage qui a un nom tourne dans le namespace : le dossier dit aussi ce qu'il lui faut."""
