@@ -8,6 +8,8 @@ et hadolint notent ce qu'ils reçoivent. Les vrais tournent dans GitHub Actions 
 import contextlib
 import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,7 @@ RENDU = textwrap.dedent("""\
           containers:
             - name: app
               image: jfrog.example.com/apps/notes-de-frais/api:1
+              resources: { limits: { cpu: 100m, memory: 128Mi } }
 """)
 ROOT = {"ID": "KSV-0012", "Title": "Runs as root user", "Severity": "MEDIUM", "Message": "Container 'app' of Deployment 'api' should set runAsNonRoot",
         "CauseMetadata": {"StartLine": 12, "EndLine": 14}}
@@ -142,6 +145,81 @@ class TestTroisRapports(Palier):
         for nom, r in rapports.items():
             with self.subTest(outil=nom):
                 self.assertEqual([n["element"] for n in r["perimetre"]["non_verifie"]].count("Dockerfile.dev"), 1)
+
+
+    def test_dockerfile_ecarte_avec_son_motif(self):
+        self.ecrire("outils/dockerfile.py", "import os\n")
+        (self.depot / "relie").mkdir()
+        (self.depot / "relie/Dockerfile").symlink_to("/etc/hostname")
+        _, _, rapports = self.palier()
+        for nom, r in rapports.items():
+            with self.subTest(outil=nom):
+                motifs = {n["element"]: n["motif"] for n in r["perimetre"]["non_verifie"]}
+                self.assertEqual((motifs["outils/dockerfile.py"], motifs["relie/Dockerfile"]), (controles.dockerfiles.SANS_FROM, controles.dockerfiles.LIEN))
+
+
+class TestCheminsImpossibles(Palier):
+    """Un chemin qu'un rapport ne peut pas citer : ce contrôle échoue, en le disant, sans emporter l'analyse."""
+
+    def test_dockerfile(self):
+        for dossier in (b"caf\xe9", b"/".join([b"d" * 200] * 3)):
+            with self.subTest(dossier=dossier[:9]):
+                chemin = os.fsencode(self.depot) + b"/" + dossier
+                os.makedirs(chemin)
+                with open(chemin + b"/Dockerfile", "wb") as f:
+                    f.write(b"FROM a:1\n")
+                _, entrees, _ = self.palier()
+                self.assertEqual(self.statuts(entrees), {"trivy": "echec", "hadolint": "echec", "raton": "echec"})
+                for e in entrees.values():
+                    self.assertIn("chemin", e["motif"])
+                shutil.rmtree(chemin)
+
+    def test_dockerfile_ecarte(self):
+        with open(os.fsencode(self.depot) + b"/caf\xe9.Dockerfile.dev", "wb") as f:
+            f.write(b"FROM a:1\n")
+        with open(os.fsencode(self.depot) + b"/Dockerfile.caf\xe9.dev", "wb") as f:
+            f.write(b"FROM a:1\n")
+        _, entrees, rapports = self.palier()
+        self.assertEqual(self.statuts(entrees), {"trivy": "fait", "hadolint": "fait", "raton": "fait"})
+        self.assertIn("Dockerfile.caf\ufffd.dev", [n["element"] for n in rapports["raton"]["perimetre"]["non_verifie"]])
+
+    def test_chart(self):
+        for dossier in (b"caf\xe9", b"/".join([b"d" * 200] * 3)):
+            with self.subTest(dossier=dossier[:9]):
+                os.makedirs(os.path.dirname(os.fsencode(self.depot) + b"/" + dossier), exist_ok=True)
+                os.rename(os.fsencode(self.depot) + b"/chart", os.fsencode(self.depot) + b"/" + dossier)
+                m, entrees, _ = self.palier()
+                self.assertEqual(self.statuts(entrees), {"trivy": "echec", "hadolint": "fait", "raton": "echec"})
+                self.assertIn("chemin", entrees["raton"]["motif"])
+                self.assertNotIn("chart", m["deploiement"])
+                os.rename(os.fsencode(self.depot) + b"/" + dossier, os.fsencode(self.depot) + b"/chart")
+
+    def test_modele(self):
+        with open(os.fsencode(self.depot) + b"/chart/templates/caf\xe9.yaml", "wb") as f:
+            f.write(b"kind: A\n")
+        _, entrees, _ = self.palier()
+        self.assertEqual(self.statuts(entrees), {"trivy": "echec", "hadolint": "fait", "raton": "echec"})
+        self.assertIn("chart/templates/caf\ufffd.yaml", entrees["raton"]["motif"])
+
+    def test_rapport_impossible_a_ecrire(self):
+        """Un texte illisible arrivé jusqu'au rapport d'un outil : un échec de ce contrôle, pas un arrêt."""
+        self.installer_faux(rendu=RENDU)
+        with mock.patch.object(controles.convertisseur_hadolint, "brut_hadolint", return_value={"x": "caf\udce9"}):
+            m = self.analyser()
+        self.assertEqual({c["outil"]["nom"]: c["statut"] for c in m["controles"] if c["controle"] == "palier_kubernetes"},
+                         {"trivy": "fait", "hadolint": "echec", "raton": "fait"})
+
+
+    def test_erreur_inattendue(self):
+        """Un défaut de Raton lui-même : ses contrôles échouent, l'analyse et son manifeste restent."""
+        self.installer_faux(rendu=RENDU)
+        with mock.patch.object(controles.dockerfiles, "trouver", side_effect=RuntimeError(MOT_DE_PASSE)), contextlib.redirect_stderr(io.StringIO()) as erreurs:
+            m = self.analyser()
+        entrees = [c for c in m["controles"] if c["controle"] == "palier_kubernetes"]
+        self.assertEqual([(c["outil"]["nom"], c["statut"], c["motif"]) for c in entrees], [(n, "echec", "erreur inattendue de Raton : RuntimeError") for n in ("trivy", "hadolint", "raton")])
+        self.assertEqual(controles.valider_execution(m), [])
+        self.assertIn("in _deploiement", erreurs.getvalue())
+        self.assertNotIn(MOT_DE_PASSE, erreurs.getvalue())
 
 
 class TestCasLimites(Palier):

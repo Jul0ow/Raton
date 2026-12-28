@@ -6,6 +6,7 @@ Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 import json
 import sys
 import tempfile
+import time
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -188,6 +189,14 @@ class TestExposition(Base):
         self.assertIn("exposition-non-declaree", self.regles(deployment(), sans_selecteur, ingress("dehors")))
         self.assertIn("exposition-non-declaree", self.regles(deployment(), service("vide", "personne"), ingress("vide")))
 
+    def test_route_vers_son_propre_namespace(self):
+        """Nommer son namespace revient à ne rien nommer."""
+        def route(nom, namespace):
+            return objet("HTTPRoute", "route", "gateway.networking.k8s.io/v1", spec={"rules": [{"backendRefs": [{"name": nom, "namespace": namespace}]}]})
+        self.assertEqual(self.regles(deployment(), service(), route("api", APP)), {})
+        self.assertEqual(self.regles(deployment(), service(), route("absent", APP)), {"exposition-non-declaree": ["un Service qui mène à un pod du chart, et non « absent » (HTTPRoute route)"]})
+        self.assertEqual(list(self.regles(deployment(), service(), route("api", "autre"))), ["exposition-non-declaree"])
+
     def test_node_port(self):
         for type_ in ("NodePort", "LoadBalancer"):
             self.assertEqual(self.regles(deployment(), service(type=type_)), {"exposition-non-declaree": [f"`type: ClusterIP`, et non {type_} (Service api)"]})
@@ -227,7 +236,7 @@ class TestDossier(Base):
             return {"requests": {"cpu": cpu, "memory": memoire}, "limits": {"cpu": f"{2 * int(cpu[:-1])}m", "memory": f"{2 * int(memoire[:-2])}Mi"}}
         a, b = conteneur(resources=part("200m", "200Mi")), conteneur("annexe", resources=part("50m", "56Mi"))
         self.assertEqual(self.regles(deployment(conteneurs=[a, b])), {})
-        self.assertEqual(self.regles(deployment(conteneurs=[a], initContainers=[{**b, "restartPolicy": "Always"}, conteneur("attente", resources={})])), {})
+        self.assertEqual(self.regles(deployment(conteneurs=[a], initContainers=[{**b, "restartPolicy": "Always"}, conteneur("attente", resources=RESSOURCES)])), {})
 
     def test_plafond_non_declare(self):
         """Sans plafond dans le dossier, il vaut la demande ; sans demande dans le chart, elle vaut le plafond."""
@@ -237,8 +246,17 @@ class TestDossier(Base):
 
     def test_limites_absentes(self):
         docs = [deployment(conteneurs=[conteneur(resources={"requests": {"cpu": "250m", "memory": "beaucoup"}}), conteneur("b")])]
-        self.assertEqual(self.regles(*docs), {"ressources-differentes": ["`requests.memory`, `limits.cpu`, `limits.memory` (Deployment api, conteneur app)"]})
-        self.assertEqual(self.severites(*docs)["raton:ressources-differentes"], ("moyenne", "dossier_inexact"))
+        self.assertEqual(self.regles(*docs), {"ressources-absentes": ["`requests.memory`, `limits.cpu`, `limits.memory` (Deployment api, conteneur app)"]})
+        self.assertEqual(self.severites(*docs)["raton:ressources-absentes"], ("moyenne", "deploiement"))
+
+    def test_limites_absentes_partout(self):
+        """Trivy en a quatre règles, que Raton écarte : rien ne doit lui échapper pour autant."""
+        nu = conteneur(resources={})
+        for docs, options in (([deployment(initContainers=[conteneur("attente", resources={})])], {}), ([deployment(composant=None, conteneurs=[nu])], {}), ([deployment("x", "inconnu", [nu])], {}),
+                              ([deployment(conteneurs=[nu])], {"dossier": None}), ([deployment(conteneurs=[nu])], {"etiquette": None}),
+                              ([objet("Pod", spec={"containers": [nu]})], {}), ([deployment(conteneurs=[nu], kind="DaemonSet")], {})):
+            with self.subTest(docs=docs, options=options):
+                self.assertEqual(len(self.regles(*docs, **options)["ressources-absentes"]), 1)
 
     def test_ressources_du_pod(self):
         """Kubernetes sait aussi les fixer pour le pod entier."""
@@ -261,11 +279,24 @@ class TestDossier(Base):
         self.assertEqual(self.regles(deployment(), maj), {"ressources-differentes": ["2 instances et non 3 (composant api)"]})
 
     def test_tache_annexe(self):
-        """Une migration porte le nom de son composant, sans en être une instance : ses ressources doivent être bornées, pas égales."""
+        """Une migration porte le nom de son composant, sans en être une instance : elle doit être bornée, pas égale au dossier."""
         tache = objet("Job", "migre", "batch/v1", spec={"template": modele_de_pod("api", [conteneur(resources={"limits": {"cpu": "1", "memory": "1Gi"}})])})
         self.assertEqual(self.regles(deployment(), tache), {})
         tache["spec"]["template"]["spec"]["containers"][0]["resources"] = {}
-        self.assertEqual(list(self.regles(deployment(), tache)), ["ressources-differentes"])
+        self.assertEqual(list(self.regles(deployment(), tache)), ["ressources-absentes"])
+
+    def test_ressources_d_un_stockage(self):
+        """Un stockage qui a un nom tourne dans le namespace : le dossier dit aussi ce qu'il lui faut."""
+        r = {"instances": 1, "cpu": "250m", "memoire": "256Mi", "cpu_max": "500m", "memoire_max": "512Mi"}
+        base = {"id": "S01", "nom": "base", "type": "autre", "technologie": "x"}
+        docs = [deployment(), deployment("base", "base", kind="StatefulSet", replicas=1)]
+        self.assertEqual(self.regles(*docs, dossier=technique(stockages=[{**base, "ressources": r}])), {})
+        self.assertEqual(self.regles(*docs, dossier=technique(stockages=[{**base, "ressources": {**r, "memoire_max": "1Gi", "instances": 3}}])), {"ressources-differentes": [
+            "`limits.memory` 1Gi et non 512Mi (StatefulSet base)", "3 instances et non 1 (stockage base)"]})
+        for docs, element in ((docs, "ressources du stockage base"), (docs[:1], "stockage base")):
+            rapport = self.rapport(*docs, dossier=technique(stockages=[base]))
+            self.assertEqual(rapport["constats"], [])
+            self.assertIn(element, [n["element"] for n in rapport["perimetre"]["non_verifie"]])
 
     def test_tache_planifiee(self):
         tache = objet("CronJob", "export", "batch/v1", spec={"jobTemplate": {"spec": {"template": modele_de_pod("export")}}})
@@ -296,7 +327,7 @@ class TestImages(Base):
                 self.assertEqual(deploiement.hote(reference), hote)
 
     def test_image_hors_registre_partout(self):
-        d = deployment(initContainers=[conteneur("init", image="busybox" + DIGEST, resources={})])
+        d = deployment(initContainers=[conteneur("init", image="busybox" + DIGEST)])
         texte = (f"# syntax=docker/dockerfile:1{DIGEST}\nFROM python:3.13{DIGEST} AS a\nFROM jfrog.example.com/python{DIGEST}\n"
                  f"COPY --from=ghcr.io/x/y{DIGEST} /a /a\nRUN --mount=type=bind,from=quay.io/z{DIGEST},target=/z true\nCOPY --from=a /a /a\n")
         r = self.regles(d, dockerfile=texte)
@@ -369,16 +400,39 @@ class TestSondes(Base):
 
 class TestServeur(Base):
     def test_commande_de_developpement(self):
+        scripts = {"dev": "next dev", "start": "npm run dev", "build": "next build"}
         for commande, trouve in (("uvicorn app:app --reload", "--reload"), ('["uvicorn", "app:app", "--reload"]', "--reload"), ("fastapi dev app.py", "fastapi dev"),
                                  ("exec fastapi  dev", "fastapi dev"), ('["npx", "next", "dev"]', "next dev"), ("node_modules/.bin/next dev", "next dev"), ("sh -c 'next dev -p 80'", "next dev"), ("next", "next"),
                                  ("npm run dev", "npm run dev → next dev"), ("yarn dev", "yarn dev → next dev"), ("pnpm run dev", "pnpm run dev → next dev"), ("npm start", "npm start → npm run dev → next dev"),
                                  ('["npm", "run", "dev", "--", "-p", "80"]', "npm run dev → next dev"), ("npm --prefix web run dev", "npm run dev → next dev"),
+                                 ("npm --prefix web start", "npm start → npm run dev → next dev"), ("npm -w web start", "npm start → npm run dev → next dev"), ("npm --loglevel info start", "npm start → npm run dev → next dev"),
+                                 ("pnpm --filter web dev", "pnpm dev → next dev"), ("pnpm -F web run dev", "pnpm run dev → next dev"), ("pnpm --filter=web dev", "pnpm dev → next dev"), ("pnpm -C web dev", "pnpm dev → next dev"),
+                                 ("pnpm --dir web dev", "pnpm dev → next dev"), ("pnpm -w dev", "pnpm dev → next dev"), ("pnpm -r dev", "pnpm dev → next dev"), ("yarn workspace web dev", "yarn dev → next dev"),
+                                 ("yarn workspace web run dev", "yarn run dev → next dev"), ("yarn --cwd web dev", "yarn dev → next dev"), ("yarn workspaces foreach -A run dev", "yarn run dev → next dev"), ("bun --cwd web run dev", "bun run dev → next dev"),
+                                 ("npm --prefix dev run build", None), ("pnpm --filter dev build", None), ("yarn workspace dev build", None), ("npm --prefix web", None), ("yarn workspace", None), ("npm --prefix web dev", None),
                                  ("next start", None), ("fastapi run app.py", None), ("uvicorn app:app --reload-dir x", None), ("npm run build", None), ("npm run absent", None), ("node next/dev.js", None), ("npm ci", None)):
             with self.subTest(commande=commande):
-                self.assertEqual(deploiement.commande_de_developpement(commande, {"dev": "next dev", "start": "npm run dev", "build": "next build"}), trouve)
+                self.assertEqual(deploiement.commande_de_developpement(commande, scripts, [scripts]), trouve)
 
     def test_script_npm_en_boucle(self):
         self.assertIsNone(deploiement.commande_de_developpement("npm run a", {"a": "npm run b", "b": "npm run a"}))
+
+    def test_script_d_un_autre_dossier(self):
+        """La commande vise un autre package.json que le plus proche : lequel, Raton ne le sait pas toujours."""
+        dev, prod = {"start": "next dev"}, {"start": "next start"}
+        for commande, scripts, autres, trouve in (
+                ("npm --prefix web start", prod, [prod, dev], None), ("npm --prefix web start", prod, [{"x": "y"}, dev], "npm start → next dev"), ("npm start", dev, [prod, dev], "npm start → next dev"),
+                ("npm start", {"start": "pnpm --filter web start"}, [dev], "npm start → pnpm start → next dev"), ("npm start", None, [dev, prod], None), ("npm start", None, [dev, {}], "npm start → next dev"),
+                ("npm start", None, [], None), ("uvicorn a:b --reload", None, [], "--reload")):
+            with self.subTest(commande=commande, scripts=scripts, autres=autres):
+                self.assertEqual(deploiement.commande_de_developpement(commande, scripts, autres), trouve)
+
+    def test_commande_geante(self):
+        """Des milliers d'appels qui se citent : la lecture reste rapide."""
+        geant = {n: "npm run a npm run b npm run c " * 3000 for n in "abc"}
+        debut = time.monotonic()
+        self.assertIsNone(deploiement.commande_de_developpement("npm run a " * 20_000, None, [geant] * 3))
+        self.assertLess(time.monotonic() - debut, 10)
 
     def test_dans_le_dockerfile(self):
         debut = f"FROM jfrog.example.com/python{DIGEST}\n"
@@ -390,6 +444,14 @@ class TestServeur(Base):
         debut = f"FROM jfrog.example.com/python{DIGEST} AS base\n"
         self.assertEqual(self.regles(deployment(), dockerfile=debut + 'ENTRYPOINT ["fastapi"]\nCMD ["dev"]\n'), {"serveur-de-developpement": ['CMD ["dev"]']})
         self.assertEqual(self.regles(deployment(), dockerfile=debut + "CMD fastapi dev\nFROM base\nUSER 1\n"), {"serveur-de-developpement": ["CMD fastapi dev"]})
+
+    def test_commande_effacee_par_un_entrypoint(self):
+        """Un ENTRYPOINT efface le CMD hérité d'une étape précédente, pas celui de la même étape."""
+        debut = f"FROM jfrog.example.com/python{DIGEST} AS base\n"
+        for suite, attendu in (("CMD fastapi dev\nFROM base\nENTRYPOINT fastapi run\n", {}), ("CMD fastapi dev\nENTRYPOINT env\n", {"serveur-de-developpement": ["CMD fastapi dev"]}),
+                               ("CMD fastapi dev\nFROM base AS milieu\nENTRYPOINT env\nFROM milieu\nUSER 1\n", {}), ("ENTRYPOINT fastapi dev\nFROM base\nCMD x\n", {"serveur-de-developpement": ["ENTRYPOINT fastapi dev"]})):
+            with self.subTest(suite=suite):
+                self.assertEqual(self.regles(deployment(), dockerfile=debut + suite), attendu)
 
     def test_commande_remplacee(self):
         """Seule la dernière instruction CMD compte pour Docker."""
@@ -419,9 +481,20 @@ class TestServeur(Base):
                          {"serveur-de-developpement": ["une commande de production, et non `npm run dev → next dev` (Deployment api, conteneur app)"]})
 
 
+    def test_plusieurs_package_json(self):
+        """Le chart ne dit pas lequel sert : tous ceux qui ont ce script doivent lancer un serveur de développement."""
+        self.ecrire("web/package.json", json.dumps({"scripts": {"start": "next dev"}}))
+        self.ecrire("outils/package.json", json.dumps({"scripts": {"test": "x"}}))
+        pod = deployment(conteneurs=[conteneur(args=["npm", "start"])])
+        self.assertEqual(list(self.regles(pod)), ["serveur-de-developpement"])
+        self.ecrire("site/package.json", json.dumps({"scripts": {"start": "next start"}}))
+        self.assertEqual(self.regles(pod), {})
+
+
 class TestChartChangeant(Base):
     def test_appels(self):
-        for modele, trouves in (("{{ lookup \"v1\" \"Secret\" }}", [(1, "lookup")]), ("a\n{{- if .Capabilities.APIVersions.Has \"x\" }}", [(2, ".Capabilities")]), ("{{ now | date \"x\" }}", [(1, "now")]),
+        for modele, trouves in (("{{ now.Unix }}", [(1, "now")]), ("{{ now.Format \"x\" }}", [(1, "now")]), ("{{ (now).Unix }}", [(1, "now")]), ("{{ $x.now.Unix }}{{ .now.Unix }}", []), ("{{ nowhere.Unix }}", []),
+                                ("{{ lookup \"v1\" \"Secret\" }}", [(1, "lookup")]), ("a\n{{- if .Capabilities.APIVersions.Has \"x\" }}", [(2, ".Capabilities")]), ("{{ now | date \"x\" }}", [(1, "now")]),
                                 ("{{ randAlphaNum 5 }}{{ uuidv4 }}", [(1, "randAlphaNum"), (1, "uuidv4")]), ("{{ $.Capabilities }}", [(1, ".Capabilities")]), ("{{ .Release.Revision }}", [(1, ".Release.Revision")]),
                                 ("{{ genSelfSignedCert \"x\" }}", [(1, "genSelfSignedCert")]), ("{{ if\n lookup }}", [(2, "lookup")]), ("{{ include \"now\" . }}", []), ("now lookup", []), ("{{/* now */}}", []), ("{{- /* {{ now }} */ -}}", []),
                                 ("{{ .Values.now }}{{ $now }}", []), ("{{ `now` }}", []), ("{{ .Values.a.lookup }}", []), ('{{ "a\\"now" }}', []), ("{{ .Chart.Name }}", []), ("{{ now", [])):
@@ -441,7 +514,7 @@ class TestChartChangeant(Base):
 
 class TestPerimetre(Base):
     def test_perimetre_declare(self):
-        r = self.rapport(deployment(), service(), ingress(), ecartes=("Dockerfile.dev",),
+        r = self.rapport(deployment(), service(), ingress(), ecartes=(("Dockerfile.dev", dockerfiles.DEVELOPPEMENT),),
                          options_rendu={"fictives": ("base.hote",), "ignorees": (), "devops": False, "secrets": frozenset()})
         self.assertEqual(r["perimetre"]["verifie"], ["Dockerfile", "chart « chart » rendu par Helm : 3 objets"])
         elements = [n["element"] for n in r["perimetre"]["non_verifie"]]

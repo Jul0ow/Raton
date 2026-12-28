@@ -14,12 +14,12 @@ Un modèle complet, sans aucun constat : le site de l'application de test, avec 
 
 ## Le chart
 
-Un seul chart par dépôt, si possible, avec `Chart.yaml`, `values.yaml` et `templates/`. S'il a des sous-charts, ils sont dans `charts/`.
+Un seul chart par dépôt, si possible, avec `Chart.yaml`, `values.yaml` et `templates/`. S'il a des sous-charts, ils sont dans `charts/`. Pas de lien symbolique à la place d'un de ces fichiers : Raton ne les suit pas.
 
 **Chaque pod :**
 
 - porte le nom de son composant, celui de votre partie technique, dans l'étiquette que donne l'équipe DevOps (`app.kubernetes.io/component` par défaut). C'est par ce nom que les politiques réseau le reconnaissent ;
-- demande les ressources et le nombre d'instances annoncés dans la partie technique, avec `requests` et `limits` ;
+- demande les ressources et le nombre d'instances annoncés dans la partie technique. Chaque conteneur a ses `requests` et ses `limits`, pour le processeur et la mémoire, même s'il ne sert qu'au démarrage ;
 - a deux sondes, `readinessProbe` et `livenessProbe`, s'il reçoit des requêtes ;
 - est isolé du cluster :
 

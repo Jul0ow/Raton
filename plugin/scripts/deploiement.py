@@ -10,7 +10,7 @@ from __future__ import annotations
 import bisect
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -23,7 +23,6 @@ from rapport_kubernetes import absence, constat, preuve_des_lignes, rapport, val
 from rendu_helm import Objet, Pod, Rendu, designer, nom_lisible, table
 
 TECHNIQUE = ".raton/technique.yaml"
-ECARTE = "développement, essai ou modèle, d'après son nom : à ne pas construire en production"  # d'un Dockerfile
 # Ce que l'application peut déployer : type → groupe d'API. Une liste de ce qui est permis, pour
 # qu'un type inconnu soit signalé au lieu de passer inaperçu.
 ADMIS = {
@@ -39,7 +38,7 @@ class Entree:
     depot: Path
     application: str
     dockerfiles: tuple[Dockerfile, ...]
-    ecartes: tuple[str, ...]  # Dockerfiles de développement
+    ecartes: tuple[tuple[str, str], ...]  # (Dockerfile non examiné, motif)
     rendu: Rendu | None
     technique: dict | None  # dossier de l'auteur, valide
     etiquette: str | None  # celle qui porte le nom du composant
@@ -86,11 +85,11 @@ def quantite(valeur) -> Fraction | None:
 
 
 def _manquants(e: Entree):
-    dev = " Ceux de développement ne comptent pas." if e.ecartes else ""
+    ecartes = f" Raton n'a pas retenu {nom_lisible(e.ecartes[0][0])} : {e.ecartes[0][1]}." if e.ecartes else ""
     if not e.dockerfiles:
         yield constat("raton:dockerfile-absent", "deploiement", "haute", "Aucun Dockerfile dans le dépôt", (
             "L'équipe DevOps ne peut pas construire l'image de l'application, et ce contrôle n'a rien à vérifier. Ajouter un Dockerfile "
-            f"qui construit l'image telle qu'elle tournera en production.{dev}"), [absence(["un Dockerfile de production"], None, None)])
+            f"qui construit l'image telle qu'elle tournera en production.{ecartes}"), [absence(["un Dockerfile de production"], None, None)])
     if not e.rendu:
         yield constat("raton:chart-absent", "deploiement", "haute", "Aucun chart Helm dans le dépôt", (
             "L'équipe DevOps ne peut pas déployer l'application, et ce contrôle n'a rien à vérifier. Ajouter un chart Helm : un dossier "
@@ -127,7 +126,7 @@ def _isolation_annulee(e: Entree, pods):
 # --- Exposition --------------------------------------------------------------------------
 
 
-def _cibles(objet: Objet) -> Iterator[tuple[str, str | None]]:
+def _cibles(objet: Objet, application: str) -> Iterator[tuple[str, str | None]]:
     """(cible telle qu'on la nomme, nom du Service visé ou None) de chaque entrée d'un objet."""
     spec = table(objet.doc.get("spec"))
     if objet.doc.get("kind") == "Ingress":
@@ -144,7 +143,7 @@ def _cibles(objet: Objet) -> Iterator[tuple[str, str | None]]:
             for b in _tables(r.get("backendRefs")) + [m for f in filtres if (m := table(table(f.get("requestMirror")).get("backendRef")))]:
                 if b.get("kind", "Service") != "Service":
                     yield f"{b.get('kind')} {b.get('name')}", None
-                elif b.get("namespace"):
+                elif b.get("namespace") not in (None, "", application):
                     yield f"{b['namespace']}/{b.get('name')}", None
                 else:
                     yield str(b.get("name")), str(b.get("name"))
@@ -166,7 +165,7 @@ def _exposition(e: Entree, pods):
     preuves = [absence([f"`type: ClusterIP`, et non {s.doc['spec']['type']}"], designer(s), s.modele)
                for s in services if table(s.doc.get("spec")).get("type") in ("NodePort", "LoadBalancer")]
     for o in e.rendu.objets:
-        for cible, nom in _cibles(o):
+        for cible, nom in _cibles(o, e.application):
             vises = [(s, p) for s in services if nom and str(_nom(s)) == nom for p in pods_du_service(s, pods)]
             if not vises:
                 preuves.append(absence([f"un Service qui mène à un pod du chart, et non « {nom_lisible(cible)} »"], designer(o), o.modele))
@@ -192,32 +191,33 @@ def _valeur(ressources, groupe, champ):
     return quantite(valeur)
 
 
-def _ecarts_de_ressources(pod: Pod, declarees: dict | None):
-    """(ce qui était attendu, lieu) : ce qui manque, conteneur par conteneur, sinon ce qui diffère."""
-    ensemble = table(pod.spec.get("resources"))
-    sommes, res = {}, []
-    lots = permanents(pod)
-    manque_quelque_part = False
-    for c in lots:
-        absents = []
-        for groupe, champ, _, _ in _MESURES:
-            if _valeur(ensemble, groupe, champ) is not None:
-                sommes[groupe, champ] = _valeur(ensemble, groupe, champ)
-            elif (v := _valeur(table(c.get("resources")), groupe, champ)) is None:
-                absents.append(f"`{groupe}.{champ}`")
-            else:
-                sommes[groupe, champ] = sommes.get((groupe, champ), 0) + v
-        if absents:
-            manque_quelque_part = True
-            res.append((absents, f"{designer(pod.objet)}, conteneur {nom_lisible(c.get('name'), 40)}"))
-    if manque_quelque_part or not declarees or not lots:
-        return res
-    differents = []
+def _ressources_absentes(pods):
+    """Trivy a quatre règles sur ce sujet, que Raton écarte : celle-ci vaut pour tous les conteneurs,
+    que le dossier connaisse ou non leur pod."""
+    preuves = []
+    for p in pods:
+        ensemble = table(p.spec.get("resources"))  # Kubernetes sait aussi les fixer pour le pod entier
+        for c in _tables(p.spec.get("containers")) + _tables(p.spec.get("initContainers")):
+            absents = [f"`{groupe}.{champ}`" for groupe, champ, _, _ in _MESURES
+                       if _valeur(ensemble, groupe, champ) is None and _valeur(table(c.get("resources")), groupe, champ) is None]
+            if absents:
+                preuves.append(absence(absents, f"{designer(p.objet)}, conteneur {nom_lisible(c.get('name'), 40)}", p.objet.modele))
+    yield constat("raton:ressources-absentes", "deploiement", "moyenne", "Conteneur sans demande ou sans plafond de ressources", (
+        "Un conteneur sans plafond peut prendre la mémoire des autres applications ; sans demande, Kubernetes peut le placer sur une machine déjà pleine. "
+        "Donner requests et limits, pour le processeur et la mémoire, à chaque conteneur, même s'il ne sert qu'au démarrage."), preuves)
+
+
+def _ecarts_de_ressources(pod: Pod, declarees: dict) -> list[str]:
+    """Ce qui diffère du dossier, une fois les conteneurs du pod additionnés. Rien si une valeur manque : c'est déjà dit."""
+    ensemble, lots, res = table(pod.spec.get("resources")), permanents(pod), []
     for groupe, champ, cle, plafond in _MESURES:
+        valeurs = [v] if (v := _valeur(ensemble, groupe, champ)) is not None else [_valeur(table(c.get("resources")), groupe, champ) for c in lots]
+        if None in valeurs or not lots:
+            return []
         attendu = declarees.get(plafond, declarees[cle]) if plafond else declarees[cle]
-        if quantite(attendu) != sommes[groupe, champ]:
-            differents.append(f"`{groupe}.{champ}` {attendu} et non {_ecrire(sommes[groupe, champ], champ)}")
-    return [(differents, designer(pod.objet))] if differents else []
+        if quantite(attendu) != sum(valeurs):
+            res.append(f"`{groupe}.{champ}` {attendu} et non {_ecrire(Fraction(sum(valeurs)), champ)}")
+    return res
 
 
 def _ecrire(valeur: Fraction, champ: str) -> str:
@@ -246,7 +246,8 @@ def _instances(pods: list[Pod], minimums: dict) -> list[int | None]:
 def _conformite(e: Entree, pods, limites):
     """Pods, instances et ressources, comparés au dossier."""
     composants = {c["nom"]: c for c in e.technique["composants"]}
-    connus = {*composants, *(s["nom"] for s in e.technique["stockages"] if "nom" in s)}
+    stockages = {s["nom"]: s for s in e.technique["stockages"] if "nom" in s}  # ceux de l'application, dans son namespace
+    connus = {**stockages, **composants}
     minimums = {}
     for o in e.rendu.objets:
         if o.doc.get("kind") == "HorizontalPodAutoscaler":
@@ -265,17 +266,18 @@ def _conformite(e: Entree, pods, limites):
         else:
             hors.append(absence([f"`{e.etiquette}` : un composant ou un stockage du dossier, et non « {nom_lisible(nom)} »"], designer(p.objet), p.objet.modele))
     for nom, siens in par_composant.items():
-        declarees = composants[nom].get("ressources") if nom in composants else None
+        declarees, sorte = connus[nom].get("ressources"), "composant" if nom in composants else "stockage"
+        if not declarees:
+            limites.append((f"ressources du {sorte} {nom}", "le dossier ne les déclare pas"))
+            continue
         types = next((t for t in (PERMANENTS, ("CronJob",)) if any(p.objet.doc["kind"] in t for p in siens)), ("Job", "Pod"))
         principaux = [p for p in siens if p.objet.doc["kind"] in types]
-        for p in siens:  # une tâche à côté du composant, comme une migration, doit être bornée sans être égale
-            ecarts += [absence(attendus, lieu, p.objet.modele) for attendus, lieu in _ecarts_de_ressources(p, declarees if p in principaux else None)]
-        if nom in composants and not declarees:
-            limites.append((f"ressources du composant {nom}", "le dossier ne les déclare pas"))
-        elif declarees:
-            ecarts += [absence([f"{declarees['instances']} instance{'s' if declarees['instances'] > 1 else ''} et non {'un nombre illisible ou variable' if n is None else n}"],
-                               f"composant {nom}", principaux[0].objet.modele)
-                       for n in _instances(principaux, minimums) if n != declarees["instances"]]
+        # Une tâche à côté du composant, comme une migration, n'est pas comparée : elle n'en est pas une instance.
+        ecarts += [absence(attendus, designer(p.objet), p.objet.modele) for p in principaux if (attendus := _ecarts_de_ressources(p, declarees))]
+        ecarts += [absence([f"{declarees['instances']} instance{'s' if declarees['instances'] > 1 else ''} et non {'un nombre illisible ou variable' if n is None else n}"],
+                           f"{sorte} {nom}", principaux[0].objet.modele)
+                   for n in _instances(principaux, minimums) if n != declarees["instances"]]
+    limites += [(f"stockage {nom}", "aucun pod du chart ne porte ce nom : l'équipe DevOps doit savoir comment il est déployé") for nom in stockages if nom not in par_composant]
     yield constat("raton:pod-hors-dossier", "dossier_inexact", "moyenne", "Pod que le dossier ne connaît pas", (
         "Chaque pod porte le nom de son composant : c'est par lui que les politiques réseau le reconnaissent. Sans ce nom, tous ses échanges "
         "seront bloqués en production. Ajouter l'étiquette, ou déclarer le composant dans le dossier."), hors)
@@ -283,8 +285,8 @@ def _conformite(e: Entree, pods, limites):
         "Le dossier annonce un composant qu'aucun pod du chart ne porte. L'ajouter au chart, ou le retirer du dossier."),
         [{"type": "dossier", "fichier": TECHNIQUE, "element": c["id"]} for nom, c in composants.items() if nom not in par_composant])
     yield constat("raton:ressources-differentes", "dossier_inexact", "moyenne", "Instances ou ressources différentes du dossier", (
-        "L'équipe DevOps dimensionne le cluster d'après le dossier. Un conteneur sans plafond peut prendre la mémoire des autres applications ; un "
-        "écart avec le dossier fausse la capacité prévue. Donner requests et limits à chaque conteneur, égaux au total déclaré dans le dossier."), ecarts)
+        "L'équipe DevOps dimensionne le cluster d'après le dossier : un écart fausse la capacité prévue. Donner aux conteneurs de chaque pod des requests "
+        "et des limits dont le total est celui du dossier, ou corriger le dossier."), ecarts)
 
 
 # --- Images --------------------------------------------------------------------------------------
@@ -380,29 +382,71 @@ def _sondes(e: Entree, pods):
 
 # --- Serveur de développement -------------------------------------------------------------------------
 
+# Options des gestionnaires de paquets : celles qui font lire un autre package.json, avec puis sans
+# valeur à leur suite, et les autres suivies d'une valeur.
+_OPTIONS = {
+    "npm": ({"--prefix", "-C", "--workspace", "-w"}, {"--workspaces", "-ws"}, {"--loglevel", "--registry", "--reg", "--userconfig", "--globalconfig", "--cache", "--script-shell"}),
+    "pnpm": ({"--dir", "-C", "--filter", "-F", "--filter-prod"}, {"--recursive", "-r", "--workspace-root", "-w"},
+             {"--loglevel", "--reporter", "--workspace-concurrency", "--resume-from", "--changed-files-ignore-pattern", "--test-pattern"}),
+    "yarn": ({"--cwd"}, set(), {"--registry", "--cache-folder", "--global-folder", "--link-folder", "--modules-folder", "--preferred-cache-folder", "--mutex",
+                                "--network-concurrency", "--network-timeout", "--proxy", "--https-proxy", "--use-yarnrc", "--otp"}),
+    "bun": ({"--cwd", "--filter", "-F"}, set(), {"--env-file", "--config", "-c", "--shell"}),
+}
 _NEXT = ("dev", "start", "build", "export", "info", "lint", "telemetry", "typegen", "upgrade")
 _PROFONDEUR_MAX = 3
+_SUITE_MAX = 40  # mots lus après le nom d'un programme
 
 
-def commande_de_developpement(texte: str, scripts: dict[str, str], profondeur: int = 0) -> str | None:
+def _script_appele(nom: str, mots: list[str]) -> tuple[str | None, bool, bool]:
+    """(script que lance ce gestionnaire de paquets, par « run » ou non, dans un autre dossier ou non)."""
+    ailleurs_avec, ailleurs_seules, avec_valeur = _OPTIONS[nom]
+    suite, ailleurs, i = [], False, 0
+    while i < len(mots) and mots[i] != "--":
+        option, egal, _ = mots[i].partition("=")
+        ailleurs = ailleurs or option in ailleurs_avec | ailleurs_seules
+        if not option.startswith("-"):
+            suite.append(mots[i])
+        elif not egal and option in ailleurs_avec | avec_valeur:
+            i += 1
+        i += 1
+    if nom == "yarn" and suite[:1] in (["workspace"], ["workspaces"]):
+        ailleurs, suite = True, suite[2 if suite[0] == "workspace" else 1:]
+    lance = next((suite.index(k) for k in ("run", "run-script") if k in suite), None)
+    script = next(iter(suite[0 if lance is None else lance + 1:]), None)
+    if nom == "npm" and lance is None and script not in ("start", "restart", "stop", "test"):
+        script = None
+    return script, lance is not None, ailleurs
+
+
+def commande_de_developpement(texte: str, scripts: dict[str, str] | None, autres: Sequence[dict[str, str]] = (), profondeur: int = 0,
+                              vus: dict | None = None) -> str | None:
     """Ce qui, dans cette commande ou dans le script npm qu'elle appelle, lance un serveur de
-    développement ; None sinon."""
+    développement ; None sinon. `scripts` : ceux du package.json qui sert, None si on l'ignore ;
+    `autres` : ceux de tous les package.json. Quand plusieurs peuvent servir, il faut que tous en
+    lancent un."""
+    vus = {} if vus is None else vus
     mots = [m for m in re.split(r"[\s;&|()'\"`,\[\]]+", texte) if m]
     noms = [m.rsplit("/", 1)[-1] for m in mots]
     if any(m == "--reload" or m.startswith("--reload=") for m in mots):
         return "--reload"
     for i, nom in enumerate(noms):
-        suite = [m for m in mots[i + 1:] if not m.startswith("-")]
+        suivants = mots[i + 1:i + 1 + _SUITE_MAX]
+        suite = [m for m in suivants if not m.startswith("-")]
         if nom == "fastapi" and suite[:1] == ["dev"]:
             return "fastapi dev"
         if nom == "next" and (sous := next((m for m in suite if m in _NEXT), None)) in ("dev", None):
             return "next dev" if sous else "next"
-        if nom in ("npm", "pnpm", "yarn", "bun") and suite and profondeur < _PROFONDEUR_MAX:
-            lance = next((k for k in ("run", "run-script") if k in suite), None)
-            script = next(iter(suite[suite.index(lance) + 1:]), None) if lance else suite[0]
-            if script in scripts and (lance or nom != "npm" or script in ("start", "restart", "stop", "test")):
-                if trouve := commande_de_developpement(scripts[script], scripts, profondeur + 1):
-                    return f"{nom} {'run ' if lance else ''}{script} → {trouve}"
+        if nom in _OPTIONS and profondeur < _PROFONDEUR_MAX:
+            script, par_run, ailleurs = _script_appele(nom, suivants)
+            inconnu = ailleurs or scripts is None
+            trouves, restants = [], () if inconnu else autres  # une seule recherche dans tous les package.json
+            for s in autres if inconnu else [scripts]:
+                if script in s:
+                    if (cle := (id(s), script, profondeur, inconnu)) not in vus:
+                        vus[cle] = commande_de_developpement(s[script], s, restants, profondeur + 1, vus)
+                    trouves.append(vus[cle])
+            if trouves and all(trouves):
+                return f"{nom} {'run ' if par_run else ''}{script} → {trouves[0]}"
     return None
 
 
@@ -416,12 +460,12 @@ def _scripts(lecteur, fichier):
 
 
 def _scripts_du_dockerfile(lecteur, fichier):
-    """Ceux du package.json le plus proche, dans le dossier du Dockerfile ou au-dessus."""
+    """Ceux du package.json le plus proche, dans le dossier du Dockerfile ou au-dessus ; None s'il n'y en a pas."""
     for dossier in Path(fichier).parents:
         candidat = (dossier / "package.json").as_posix()
         if lecteur.lignes(candidat) is not None:
             return _scripts(lecteur, candidat)
-    return {}
+    return None
 
 
 def _commandes(d: Dockerfile) -> list[Instruction]:
@@ -440,24 +484,25 @@ def _commandes(d: Dockerfile) -> list[Instruction]:
             derniere = next((i for i in reversed(d.instructions) if i.etape == etape and i.nom == nom), None)
             if derniere:
                 res.setdefault(nom, derniere)
+        if "ENTRYPOINT" in res:
+            break  # il efface le CMD des étapes d'avant
         etape = departs[etape]
     return [res[nom] for nom in ("ENTRYPOINT", "CMD") if nom in res]
 
 
 def _serveur(e: Entree, pods, lecteur):
     preuves = []
+    avec_npm = [s for f in fichiers_dependances(e.depot) if Path(f).name == "package.json" and (s := _scripts(lecteur, f))]
     for d in e.dockerfiles:
         scripts, commandes = _scripts_du_dockerfile(lecteur, d.fichier), _commandes(d)
-        fautives = [c for c in commandes if commande_de_developpement(c.texte, scripts)]
-        if not fautives and commande_de_developpement(" ".join(c.texte for c in commandes), scripts):
+        fautives = [c for c in commandes if commande_de_developpement(c.texte, scripts, avec_npm)]
+        if not fautives and commande_de_developpement(" ".join(c.texte for c in commandes), scripts, avec_npm):
             fautives = commandes[-1:]
         preuves += [_citer(lecteur, d, c.ligne, "une commande de production", e.connus) for c in fautives]
-    avec_npm = [s for f in fichiers_dependances(e.depot) if Path(f).name == "package.json" and (s := _scripts(lecteur, f))] if pods else []
     for p in pods:
         for c in _tables(p.spec.get("containers")) + _tables(p.spec.get("initContainers")):
             texte = " ".join(str(m) for m in _liste(c.get("command")) + _liste(c.get("args")))
-            trouve = next((t for s in avec_npm or [{}] if (t := commande_de_developpement(texte, s))), None)
-            if trouve:
+            if trouve := commande_de_developpement(texte, None, avec_npm):
                 preuves.append(absence([f"une commande de production, et non `{nom_lisible(trouve, 80)}`"],
                                        f"{designer(p.objet)}, conteneur {nom_lisible(c.get('name'), 40)}", p.objet.modele))
     yield constat("raton:serveur-de-developpement", "deploiement", "moyenne", "Serveur de développement en production", (
@@ -484,8 +529,9 @@ def appels_changeants(modele: str) -> list[tuple[int, str]]:
         else:
             i, trouves = i + 2, []
             while (m := _JETON.match(modele, i)) and m[0] != "}}":
-                if _FONCTION.match(m[0]):
-                    trouves.append((m.start(), m[0]))
+                fonction = m[0].partition(".")[0]  # « now.Unix » appelle now
+                if _FONCTION.match(fonction):
+                    trouves.append((m.start(), fonction))
                 elif o := _OBJET.match(m[0]):
                     trouves.append((m.start(), o[1]))
                 i = m.end()
@@ -518,7 +564,7 @@ def regles(e: Entree) -> tuple[list[dict], list[tuple[str, str]]]:
     pods = rendu_helm.pods(e.rendu.objets) if e.rendu else []
     trouves = [*_manquants(e), *_images(e, pods, lecteur, limites), *_serveur(e, pods, lecteur)]
     if e.rendu:
-        trouves += [*_objets_non_admis(e), *_isolation_annulee(e, pods), *_exposition(e, pods), *_sondes(e, pods), *_chart_changeant(e, lecteur)]
+        trouves += [*_objets_non_admis(e), *_isolation_annulee(e, pods), *_exposition(e, pods), *_ressources_absentes(pods), *_sondes(e, pods), *_chart_changeant(e, lecteur)]
         if e.technique and e.etiquette:
             trouves += _conformite(e, pods, limites)
             if any(o.doc.get("kind") in ("Ingress", "HTTPRoute") for o in e.rendu.objets):
@@ -533,6 +579,6 @@ def rapport_raton(e: Entree, commit: str, date: str | None = None) -> dict:
     """Rapport `raton/rapport/v0` des règles de Raton."""
     trouves, limites = regles(e)
     verifie = [d.fichier for d in e.dockerfiles] or ([] if e.rendu else ["présence d'un Dockerfile et d'un chart"])
-    non_verifie = [*((f, ECARTE) for f in e.ecartes), *limites,
+    non_verifie = [*e.ecartes, *limites,
                    *(rendu_helm.non_verifies(e.rendu) if e.rendu else ()), ("contenu des images", "ni l'image de base ni l'image construite ne sont analysées")]
     return rapport(("raton", VERSION_RATON), commit, "R", trouves, verifie, non_verifie, e.rendu, date)

@@ -63,7 +63,7 @@ def preuve_des_lignes(lecteur: _Lecteur, fichier: str, debut, fin=None, connus: 
 
 def valeurs_secretes(instructions: Iterable[dockerfiles.Instruction]) -> set[str]:
     """Valeurs qu'un ARG ou un ENV donne à un nom de secret : à ne citer nulle part."""
-    return {v for i in instructions if i.nom in ("ARG", "ENV") for nom, v in dockerfiles.affectations(i.texte) if v and NOM_SECRET.search(nom)}
+    return {v for i in instructions if i.nom in ("ARG", "ENV") for nom, v in dockerfiles.affectations(i) if v and NOM_SECRET.search(nom)}
 
 
 def constat(regle: str, categorie: str, severite: str, titre: str, description: str, preuves: Iterable[dict | None],

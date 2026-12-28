@@ -5,6 +5,7 @@ Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 
 import base64
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -248,12 +249,80 @@ class TestRendre(Depot):
         self.assertEqual([o.modele for o in r.objets], ["templates/a.yaml"])
         self.assertEqual(self.appels[0][1], ["Chart.yaml", "templates/a.yaml"])
 
-    def test_lien_symbolique_ecarte(self):
+    def test_modeles_du_chart_seulement(self):
+        """À la racine du dépôt, les pages de l'application ne sont pas des modèles de Helm, ni ses archives des sous-charts."""
+        for f in ("Chart.yaml", "values.yaml", "templates/a.yaml", "templates/bas/b.tpl", "charts/x/templates/c.yaml", "charts/x/values.yaml", "charts/x/charts/y/templates/d.yaml", "charts/z.tgz",
+                  "app/templates/index.html", "app/values.yaml", "app/charts/x/templates/e.yaml", "donnees/z.tgz", "charts/templates/g.yaml"):
+            self.ecrire(f)
+        r = rendu_helm.rendre(self.depot, ".", None, "essai", self.travail, self.lancer())
+        self.assertEqual(sorted(r.textes), ["charts/x/charts/y/templates/d.yaml", "charts/x/templates/c.yaml", "charts/x/values.yaml", "templates/a.yaml", "templates/bas/b.tpl", "values.yaml"])
+        self.assertEqual(r.archives, ("charts/z.tgz",))
+
+    def test_lien_symbolique_dit(self):
+        """Raton ne le suit pas, Helm si : ce qui manque au rendu est dit."""
         self.chart(api="kind: A\n")
-        (self.depot / "chart/templates/fuite.yaml").symlink_to("/etc/passwd")
         (self.depot / "chart/files").symlink_to("/etc")
-        self.rendre()
-        self.assertEqual(self.appels[0][1], ["Chart.yaml", "templates/api.yaml", "values.yaml"])
+        self.ecrire("chart/node_modules/x/package.json", "{}")
+        (self.depot / "chart/node_modules/y").symlink_to("x")
+        r = self.rendre()
+        self.assertEqual(self.appels[0][1], ["Chart.yaml", "node_modules/x/package.json", "templates/api.yaml", "values.yaml"])
+        self.assertEqual(r.liens, ("chart/files",))
+        self.assertIn("chart/files", [e for e, _ in rendu_helm.non_verifies(r)])
+
+    def test_beaucoup_de_liens(self):
+        self.chart()
+        for i in range(30):
+            (self.depot / f"chart/lien{i:02d}").symlink_to("values.yaml")
+        dits = [(e, m) for e, m in rendu_helm.non_verifies(self.rendre()) if "lien" in e + m]
+        self.assertEqual((len(dits), dits[-1][0]), (21, "10 autres liens symboliques du chart"))
+
+    def test_lien_symbolique_indispensable(self):
+        """Le modèle ou le sous-chart que Helm lirait par ce lien serait absent du rendu : un échec, pas un silence."""
+        for lien in ("templates/fuite.yaml", "templates", "crds", "charts", "charts/commun", "charts/a/templates/x.yaml", "values.yaml", "values.schema.json", "Chart.lock", "values-revue.yaml",
+                     "charts/a/values.yaml"):
+            with self.subTest(lien=lien):
+                shutil.rmtree(self.depot, ignore_errors=True)
+                shutil.rmtree(self.travail)
+                self.travail.mkdir()
+                self.chart()
+                chemin = self.depot / "chart" / lien
+                chemin.parent.mkdir(parents=True, exist_ok=True)
+                chemin.unlink(missing_ok=True)
+                chemin.symlink_to("/etc/passwd")
+                with self.assertRaisesRegex(rendu_helm.ErreurRendu, f"chart/{lien}.*lien symbolique"):
+                    self.rendre()
+
+    def test_plusieurs_documents_de_valeurs(self):
+        """Helm les fusionne tous : un secret du deuxième est masqué comme les autres."""
+        self.chart("a: 1\n---\nb: 2\n", api="kind: A\n")
+        self.ecrire("chart/values-revue.yaml", "b: 3\n--- # suite\nc: {d: 1, e: 1}\n---\nc: {e: 2}\n")
+        r = self.rendre(devops=f"x: 1\n---\nbase:\n  password: {SECRET}\n---\n")
+        self.assertEqual(json.loads((self.travail / "complement.yaml").read_text()), {"c": {"d": 1, "e": 2}})
+        self.assertEqual(r.ignorees, ("b",))
+        self.assertIn(SECRET, r.secrets)
+        with self.assertRaises(rendu_helm.ErreurRendu) as e:
+            self.travail = self.rep / "encore"
+            self.travail.mkdir()
+            self.rendre(self.lancer(code=1, erreur=f"Error: {SECRET}\n".encode()), devops=f"x: 1\n---\nlibre: {SECRET}\n")
+        self.assertNotIn(SECRET, str(e.exception))
+
+    def test_document_de_valeurs_illisible(self):
+        self.chart()
+        for texte, motif in (("a: 1\n---\n- b\n", "table de valeurs attendue"), ("a: 1\n---\nb: 1\nc: [\n", "ligne 5"), ("a: 1\n---\n" * 101, "plus de 100 documents")):
+            self.ecrire("chart/values-revue.yaml", texte)
+            with self.subTest(texte=texte), self.assertRaisesRegex(rendu_helm.ErreurRendu, motif):
+                self.rendre()
+
+    def test_nom_trop_long_pour_helm(self):
+        """Helm refuse un nom de plus de 53 caractères ; Raton en admet 64."""
+        self.chart()
+        for code, nom in (("a" * 53, "a" * 53), ("a" * 64, "a" * 53), ("a" * 52 + "-b" * 5, "a" * 52)):
+            with self.subTest(code=code):
+                r = rendu_helm.rendre(self.depot, "chart", None, code, self.travail, self.lancer())
+                self.assertEqual((self.appels[0][0][2], self.appels[0][0][5]), (nom, code))
+                motif = dict(rendu_helm.non_verifies(r))["chart déployé sous un autre nom"]
+                self.assertEqual(nom != code, f"« {nom} »" in motif)
+                self.assertLessEqual(len(motif), 200)
 
     def test_mise_a_jour_seule(self):
         self.chart()

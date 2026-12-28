@@ -29,6 +29,7 @@ from pathlib import Path
 import yaml
 
 import dependances
+import raton_formats
 from dependances_modele import JETON_LONG, MASQUE, masquer_identifiants_url
 
 RENDU_MAX = 10_000_000  # octets
@@ -40,7 +41,11 @@ TEXTE_MAX = 1_000_000  # octets d'un modèle gardé pour les preuves
 SECRET_MIN = 8  # caractères : en deçà, une valeur se retrouve partout
 DEBUT_MIN = 4  # caractères d'un secret reconnus juste avant « … »
 ERREUR_MAX = 300
+NOM_MAX = 53  # caractères d'un nom que Helm accepte
+LIENS_MAX = 20
+DOCUMENTS_MAX = 100  # dans un fichier de valeurs
 VALEURS, REVUE = "values.yaml", "values-revue.yaml"
+INDISPENSABLES = {"Chart.yaml", "Chart.lock", "requirements.yaml", "requirements.lock", "values.schema.json", VALEURS, REVUE}
 
 Lancer = Callable[[list, Path], subprocess.CompletedProcess]
 
@@ -79,6 +84,8 @@ class Rendu:
     secrets: frozenset[str]  # à masquer dans tout ce qui sort
     textes: dict[str, str]  # modèles et values.yaml, par chemin dans le dépôt, pour les preuves
     archives: tuple[str, ...] = ()  # sous-charts compressés
+    liens: tuple[str, ...] = ()  # liens symboliques que Helm aurait suivis
+    nom: str | None = None  # celui donné à Helm, quand le code de l'application est trop long pour lui
 
 
 # --- YAML lu comme par Helm ----------------------------------------------------
@@ -159,15 +166,16 @@ def _compter(valeur) -> int:
     return vus
 
 
-def lire_yaml(texte: str) -> list:
-    """Documents d'un texte YAML, lus comme par Helm."""
+def lire_yaml(texte: str, lignes_avant: int = 0) -> list:
+    """Documents d'un texte YAML, lus comme par Helm. `lignes_avant` : celles qui précèdent ce
+    texte dans son fichier, pour situer une erreur."""
     try:
         documents = list(yaml.load_all(texte, _Chargeur))  # noqa: S506 — dérivé de SafeLoader
         _compter(documents)
         return documents
     except yaml.YAMLError as e:
         lieu = getattr(e, "problem_mark", None)
-        raise ErreurRendu(couper(f"YAML invalide{f', ligne {lieu.line + 1}' if lieu else ''} : {getattr(e, 'problem', None) or 'illisible'}", 200)) from None
+        raise ErreurRendu(couper(f"YAML invalide{f', ligne {lieu.line + 1 + lignes_avant}' if lieu else ''} : {getattr(e, 'problem', None) or 'illisible'}", 200)) from None
     except RecursionError:
         raise ErreurRendu("YAML trop imbriqué") from None
     except (ValueError, OverflowError) as e:
@@ -237,27 +245,66 @@ def fictives(complement: dict, devops: dict, chemin: str = "") -> list[str]:
     return res
 
 
+def _fusionner(a: dict, b: dict) -> dict:
+    """Les valeurs de `a` et de `b`, qui l'emporte (MergeMaps, dans Helm)."""
+    res = dict(a)
+    for cle, v in b.items():
+        res[cle] = _fusionner(res[cle], v) if isinstance(v, dict) and isinstance(res.get(cle), dict) else v
+    return res
+
+
+_FIN_DE_DOCUMENT = re.compile(r"(?m)^---[^\S\n]*(?:#.*)?$")
+
+
 def _lire_valeurs(chemin: Path, nom: str) -> dict:
+    """Les valeurs d'un fichier. Helm fusionne tous ses documents."""
+    valeurs, noeuds, lignes = {}, 0, 0
     try:
-        texte = chemin.read_bytes().decode("utf-8", errors="replace")
-        valeurs = next(iter(lire_yaml(texte)), None)
+        morceaux = _FIN_DE_DOCUMENT.split(chemin.read_bytes().decode("utf-8", errors="replace"))
+        if len(morceaux) > DOCUMENTS_MAX:
+            raise ErreurRendu(f"plus de {DOCUMENTS_MAX} documents")
+        for morceau in morceaux:
+            document = next(iter(lire_yaml(morceau, lignes)), None)
+            lignes += morceau.count("\n")
+            noeuds += _compter(document)
+            if noeuds > NOEUDS_RENDU_MAX:
+                raise ErreurRendu("trop gros une fois développé")
+            if not isinstance(document, (dict, type(None))):
+                raise ErreurRendu("table de valeurs attendue")
+            valeurs = _fusionner(valeurs, document or {})
     except OSError as e:
         raise ErreurRendu(f"{nom} : illisible ({e.strerror or type(e).__name__})") from None
     except ErreurRendu as e:
         raise ErreurRendu(f"{nom} : {e}") from None
-    if valeurs is None:
-        return {}
-    if not isinstance(valeurs, dict):
-        raise ErreurRendu(f"{nom} : table de valeurs attendue")
+    except RecursionError:
+        raise ErreurRendu(f"{nom} : YAML trop imbriqué") from None
     return valeurs
 
 
-def _copier(source: Path, dest: Path) -> None:
+def _dans_le_chart(relatif: str) -> tuple[str, ...]:
+    """Chemin d'un fichier dans le chart ou le sous-chart auquel il appartient."""
+    parties = Path(relatif).parts
+    while len(parties) > 2 and parties[0] == "charts":
+        parties = parties[2:]
+    return parties
+
+
+def _rendu_par_helm(relatif: str) -> bool:
+    """Ce fichier du chart change-t-il ce que Helm rend, au-delà de ce qu'un modèle va y lire ?"""
+    parties = _dans_le_chart(relatif)
+    return parties[0] in ("templates", "crds", "charts") or len(parties) == 1 and parties[0] in INDISPENSABLES
+
+
+def _copier(source: Path, dest: Path) -> list[str]:
     """Copie le chart sans liens symboliques ni fichiers spéciaux : Helm suivrait un lien, et
-    ferait entrer un fichier du job dans le rendu."""
-    total = 0
+    ferait entrer un fichier du job dans le rendu. Renvoie ces liens, hors des dépendances installées."""
+    total, liens, installes = 0, [], set()
     for racine, reps, fichiers in os.walk(source, followlinks=False):
         rel = Path(racine).relative_to(source)
+        if racine in installes or dependances.dossier_de_dependances(racine, os.path.basename(racine)):
+            installes |= {os.path.join(racine, r) for r in reps}
+        elif rel.parts[:1] != (".git",):
+            liens += [(rel / nom).as_posix() for nom in [*reps, *fichiers] if os.path.islink(os.path.join(racine, nom))]
         reps[:] = [r for r in reps if not os.path.islink(os.path.join(racine, r)) and not (rel == Path(".") and r == ".git")]
         (dest / rel).mkdir(parents=True, exist_ok=True)
         for nom in fichiers:
@@ -268,6 +315,7 @@ def _copier(source: Path, dest: Path) -> None:
             if total > CHART_MAX:
                 raise ErreurRendu(f"chart de plus de {CHART_MAX // 1_000_000} Mo")
             shutil.copyfile(os.path.join(racine, nom), dest / rel / nom)
+    return sorted(liens)
 
 
 # --- Secrets à masquer -----------------------------------------------------------
@@ -465,7 +513,12 @@ def non_verifies(rendu: Rendu) -> list[tuple[str, str]]:
     if not rendu.devops:
         res.append(("valeurs de production du chart", "l'équipe DevOps n'a pas fourni son fichier de valeurs : celles de l'auteur ont servi"))
     res += [(archive, "sous-chart compressé : son rendu est examiné, pas ses modèles") for archive in rendu.archives]
-    return res + [("chart déployé sous un autre nom", "rendu avec le code de l'application comme nom et comme namespace")]
+    res += [(lien, "lien symbolique du chart, que Raton ne suit pas : un modèle qui lit ce fichier le croit absent") for lien in rendu.liens[:LIENS_MAX]]
+    if (reste := len(rendu.liens) - LIENS_MAX) > 0:
+        res.append((f"{reste} autres liens symboliques du chart", "Raton ne les suit pas"))
+    nom = (f"rendu sous le nom « {rendu.nom} », car Helm refuse plus de {NOM_MAX} caractères ; namespace : le code de l'application" if rendu.nom
+           else "rendu avec le code de l'application comme nom et comme namespace")
+    return res + [("chart déployé sous un autre nom", nom)]
 
 
 def _helm(lancer: Lancer, argv, sortie: Path, a_masquer) -> str:
@@ -493,15 +546,23 @@ def rendre(depot: Path, chart: str, valeurs: Path | None, application: str, trav
     manque, puis celles de l'équipe DevOps. Lève ErreurRendu, dont le message ne contient aucune
     valeur de l'équipe DevOps."""
     copie = Path(travail) / "chart"
-    _copier(Path(depot) / chart, copie)
-    en_place = {p.relative_to(copie).as_posix(): p for p in copie.rglob("*") if p.is_file()}
-    fichiers = {posixpath.normpath(posixpath.join(chart, r)): p for r, p in en_place.items()}
+
+    def au_depot(relatif):
+        return posixpath.normpath(posixpath.join(chart, relatif))
+    liens = _copier(Path(depot) / chart, copie)
+    if suivis := [raton_formats.lisible(au_depot(l)) for l in liens if _rendu_par_helm(l)]:
+        raise ErreurRendu(f"{couper(', '.join(suivis), 200)} : lien symbolique, que Raton ne suit pas ; le remplacer par le fichier ou le dossier lui-même")
+    en_place = {r: p for p in copie.rglob("*") if p.is_file() and _rendu_par_helm(r := p.relative_to(copie).as_posix())}
+    if illisibles := [f for r in en_place if not raton_formats.citable(f := au_depot(r))]:
+        raise ErreurRendu(f"{couper(raton_formats.lisible(illisibles[0]), 150)} : {raton_formats.NON_CITABLE}")
+    fichiers = {au_depot(r): p for r, p in en_place.items()}
 
     def lues(nom):
-        return _lire_valeurs(en_place[nom], posixpath.normpath(posixpath.join(chart, nom))) if nom in en_place else {}
+        return _lire_valeurs(en_place[nom], au_depot(nom)) if nom in en_place else {}
     complement, ignorees = completer(lues(VALEURS), lues(REVUE))
     devops = _lire_valeurs(Path(valeurs), "fichier de valeurs de l'équipe DevOps") if valeurs else {}
-    argv = ["helm", "template", application, str(copie), "--namespace", application, "--include-crds"]
+    nom = application[:NOM_MAX].rstrip("-")
+    argv = ["helm", "template", nom, str(copie), "--namespace", application, "--include-crds"]
     if complement:
         chemin = Path(travail) / "complement.yaml"
         chemin.write_text(json.dumps(complement), encoding="utf-8")  # du JSON : aucun texte n'y passe pour un booléen
@@ -524,8 +585,9 @@ def rendre(depot: Path, chart: str, valeurs: Path | None, application: str, trav
             if cle not in vus:
                 vus.add(cle)
                 objets.append(o)
-    textes = {r: p.read_bytes().decode("utf-8", errors="replace") for r, p in sorted(fichiers.items())
-              if ("templates" in Path(r).parts or p.name == VALEURS) and p.stat().st_size <= TEXTE_MAX}
+    textes = {au_depot(r): p.read_bytes().decode("utf-8", errors="replace") for r, p in sorted(en_place.items())
+              if ((parties := _dans_le_chart(r))[0] == "templates" or parties == (VALEURS,)) and p.stat().st_size <= TEXTE_MAX}
     return Rendu(chart, tuple(objets), tuple(fictives(complement, devops)), tuple(ignorees), bool(valeurs),
                  _longs([*_textes(devops, True), *_secrets_rendus(objets)]), textes,
-                 tuple(r for r in sorted(fichiers) if r.endswith((".tgz", ".tar.gz"))))
+                 tuple(au_depot(r) for r in sorted(en_place) if _dans_le_chart(r)[0] == "charts" and r.endswith((".tgz", ".tar.gz"))),
+                 tuple(raton_formats.lisible(au_depot(l)) for l in liens), nom if nom != application else None)

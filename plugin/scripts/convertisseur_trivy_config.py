@@ -11,6 +11,7 @@ attendu, sauf si le réglage en cause s'y lit tel quel.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
@@ -18,13 +19,11 @@ from pathlib import Path
 
 import yaml
 
-import constats
 import dockerfiles
 import rendu_helm
-from convertisseur_opengrep import masquer_extrait
 from convertisseur_trivy import _Lecteur, _masquer
 from dependances_modele import MASQUE
-from rapport_kubernetes import EXTRAIT_MAX, NOM_SECRET, absence, constat, preuve_des_lignes, rapport, valeurs_secretes
+from rapport_kubernetes import NOM_SECRET, absence, constat, preuve_des_lignes, rapport, valeurs_secretes
 from raton_formats import ErreurFormat
 from rendu_helm import Objet, Rendu, designer, nom_lisible, table
 
@@ -91,7 +90,7 @@ INCONNUE = "trivy:regle-inconnue"
 _INCONNUE = Exigence("basse", "Réglage signalé par une règle de Trivy que Raton ne connaît pas", (
     "Une mise à jour de Trivy a apporté cette règle. L'équipe DevOps doit la ranger sous une exigence de Raton, ou l'écarter."), {})
 
-_RESSOURCES, _IMAGES, _OBJETS, _HADOLINT = ("comparées au dossier par Raton", "images vérifiées par Raton", "objets et namespace vérifiés par Raton",
+_RESSOURCES, _IMAGES, _OBJETS, _HADOLINT = ("vérifiées par Raton", "images vérifiées par Raton", "objets et namespace vérifiés par Raton",
                                             "vérifié par hadolint, ou sans effet sur la sécurité")
 ECARTEES = {
     **dict.fromkeys(("KSV-0011", "KSV-0015", "KSV-0016", "KSV-0018"), _RESSOURCES),
@@ -179,7 +178,8 @@ def brut_trivy_config(sortie: dict) -> dict:
 
 _NOM_CLE = re.compile(r"(?i)(?:^|[_-])key(?:$|[_-])")
 _NOM_ANNEXE = re.compile(r"(?i)(?:name|nom|file|fichier|path|chemin|dir|url|uri|endpoint|type|algorithm|algo|header|length|size|issuer|audience|scope|scopes)$")
-_VALEUR_ANODINE = re.compile(r"(?i)(?:true|false|yes|no|on|off|null|none|[\d.]{1,5}[smhd]?|/[\w./-]*|[a-z][a-z0-9+.-]*://[^@\s]*|\$[({].*)$")
+_VALEUR_ANODINE = re.compile(r"(?i)(?:true|false|yes|no|on|off|null|none|[\d.]{1,5}[smhd]?|/[\w./-]*|[a-z][a-z0-9+.-]*://[^@\s]*|"
+                             r"\{\{.*|\$\(.*|\$\{(?!\w+(?::?[-=]|:)[^}$+?=-]).*)$")  # une référence, sauf si elle donne une valeur par défaut
 
 
 def secret_plausible(nom: str, valeur: str | None) -> bool:
@@ -195,18 +195,41 @@ def secret_plausible(nom: str, valeur: str | None) -> bool:
     return bool(NOM_SECRET.search(nom) or _NOM_CLE.search(nom) and len(valeur) >= 16 and re.search(r"\d", valeur) and re.search(r"[a-zA-Z]", valeur))
 
 
-_LIGNE_CLE = re.compile(r"\s*[\"']?([\w.-]{1,100})[\"']?\s*[:=](.*)")
+_AFFECTATION = re.compile(r"(?<![\w.-])(?<!\$\{)([\w.-]+)[\"']?\s*[:=]\s*")
+_VALEUR = re.compile(r"\"[^\"]{0,200}|'[^']{0,200}|[^\s,;&}\])\"']{0,200}")
+
+
+def _affectations(ligne):
+    """(nom, valeur) de ce que donne une ligne : YAML, JSON, export, option d'une commande ou adresse."""
+    commentaire = ligne.lstrip().startswith(("#", "//", ";"))
+    for m in _AFFECTATION.finditer(ligne):
+        valeur = _VALEUR.match(ligne, m.end())
+        phrase = commentaire and ligne[valeur.end():].strip(" \t\"'")  # « # password: voir l'équipe »
+        yield m[1].strip("-."), "" if phrase else valeur[0].strip("\"'")
+
+
+def _citee(texte):
+    """Une clé, telle que Trivy l'écrit entre guillemets."""
+    try:
+        return json.loads(texte).strip()
+    except ValueError:
+        return texte[1:-1].strip()
 
 
 def _cles_secretes(doc, message):
-    """Clés d'une ConfigMap, ou d'un fichier qu'elle contient, que Trivy a citées et dont la valeur peut être un secret."""
-    res = []
+    """Noms, dans une ConfigMap, dont la valeur peut être un secret, parmi ce que Trivy a cité : une
+    clé, ou le début d'une ligne jusqu'à « : » ou « = ». None si rien de ce qu'il cite ne s'y retrouve."""
+    _, _, liste = message.partition(" value(s) '")
+    citees = {_citee(c) for c in re.findall(r'"(?:\\.|[^"\\])*"', liste)}
+    couples = []
     for cle, valeur in table(doc.get("data")).items():
-        if not isinstance(valeur, str):
-            continue
-        lignes = [m.groups() for l in valeur.splitlines() if (m := _LIGNE_CLE.match(l))]
-        res += [c for c, v in [(cle, valeur), *lignes] if c in message and secret_plausible(c, v)]
-    return list(dict.fromkeys(res))
+        valeur = "" if valeur is None else str(valeur).lower() if isinstance(valeur, bool) else str(valeur)
+        if cle.strip() in citees:
+            couples.append((cle, valeur))
+        for ligne in valeur.splitlines():
+            if citees & {ligne.partition(":")[0].strip(), ligne.partition("=")[0].strip(), re.split("[:=]", ligne, maxsplit=1)[0].strip()}:
+                couples += _affectations(ligne)
+    return list(dict.fromkeys(c for c, v in couples if secret_plausible(c, v))) if couples else None
 
 
 # --- Preuves ---------------------------------------------------------------------------------
@@ -269,18 +292,16 @@ def _seccomp(spec, conteneur):
     return ""
 
 
-def _ligne_du_modele(regle, objet, textes):
-    """Preuve par la ligne du modèle ou de values.yaml, si le réglage dangereux ne s'y trouve qu'une fois."""
+def _ligne_du_modele(regle, objet, textes, lecteur, connus):
+    """Preuve par la ligne du modèle de l'objet, sinon de values.yaml, si le réglage dangereux ne
+    s'y trouve qu'une fois. Dans un autre modèle, il concernerait un autre objet."""
     motif = _DANGEREUX.get(regle)
     if not motif:
         return None
-    trouves = [(fichier, n, ligne.strip()) for fichier, texte in textes.items() for n, ligne in enumerate(texte.splitlines(), 1)
+    trouves = [(fichier, n) for fichier, texte in textes.items() for n, ligne in enumerate(texte.splitlines(), 1)
                if (m := motif.search(ligne)) and "#" not in ligne[:m.start()]]
-    for candidats in ([t for t in trouves if t[0] == objet.modele], trouves):
-        if len(candidats) == 1:
-            fichier, n, ligne = candidats[0]
-            return constats.preuve_au_format({"type": "code", "fichier": fichier, "lignes": [n, n], "extrait": masquer_extrait(ligne[:EXTRAIT_MAX], False)})
-    return None
+    candidats = [t for t in trouves if t[0] == objet.modele] or [t for t in trouves if Path(t[0]).name == rendu_helm.VALEURS]
+    return preuve_des_lignes(lecteur, *candidats[0], connus=connus) if len(candidats) == 1 else None
 
 
 # --- Constats ----------------------------------------------------------------------------------
@@ -310,7 +331,7 @@ def _alertes(resultat):
         yield _Alerte(exigence, attendu, regle, message, cause.get("StartLine"), cause.get("EndLine"))
 
 
-def _preuves_d_un_objet(resultat, objets, rendu):
+def _preuves_d_un_objet(resultat, objets, rendu, lecteur, connus):
     """(exigence, preuve) des alertes d'un objet du chart, réunies par conteneur."""
     cible = resultat["Target"]
     objet = objets.composition.objets[cible]
@@ -330,10 +351,10 @@ def _preuves_d_un_objet(resultat, objets, rendu):
             explicite = contexte.get("allowPrivilegeEscalation") is True
         elif a.exigence == "trivy:secret-en-clair":
             cles = _cles_secretes(objet.doc, a.message)
-            if not cles:
+            if cles == []:
                 continue
-            lieu += f" : {nom_lisible(', '.join(cles), 80)}"
-        if explicite and (preuve := _ligne_du_modele(a.regle, objet, rendu.textes)):
+            lieu += f" : {nom_lisible(', '.join(cles), 80)}" if cles else ""
+        if explicite and (preuve := _ligne_du_modele(a.regle, objet, rendu.textes, lecteur, connus)):
             res.append((a.exigence, preuve))
         else:
             groupes.setdefault((a.exigence, lieu), {})[attendu] = None
@@ -349,7 +370,7 @@ def _preuves_d_un_dockerfile(resultat, fichier, lecteur, connus):
         instructions = dockerfiles.lire(lecteur.depot, fichier).instructions
     except dockerfiles.ErreurDockerfile:
         instructions = ()
-    valeurs = {(i.ligne, nom): valeur for i in instructions if i.nom in ("ARG", "ENV") for nom, valeur in dockerfiles.affectations(i.texte)}
+    valeurs = {(i.ligne, nom): valeur for i in instructions if i.nom in ("ARG", "ENV") for nom, valeur in dockerfiles.affectations(i)}
     connus = [*connus, *valeurs_secretes(instructions)]
     absents, res = {}, []
     for a in _alertes(resultat):
@@ -389,7 +410,7 @@ def rapport_trivy_config(depot: Path, commit: str, version: str, sortie: dict, c
     par_exigence: dict[str, list] = {nom: [] for nom in (*EXIGENCES, INCONNUE)}
     for r in _resultats(sortie):
         if r["Target"] in composition.objets:
-            trouvees = _preuves_d_un_objet(r, objets, rendu)
+            trouvees = _preuves_d_un_objet(r, objets, rendu, lecteur, connus)
         elif r["Target"] in composition.dockerfiles:
             trouvees = _preuves_d_un_dockerfile(r, composition.dockerfiles[r["Target"]], lecteur, connus)
         else:

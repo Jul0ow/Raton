@@ -19,7 +19,7 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `plugin/scripts/note.py` | note de l'application à la fin de la revue, calculée depuis la fiche et les rapports : lettre de A à E, points à gagner |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
 | `plugin/scripts/dependances*.py` | règles de Raton pour la chaîne d'approvisionnement : lecture sans exécution des manifestes, lockfiles et configurations de pip, uv, Poetry, npm, pnpm et Yarn ; lockfile absent ou désynchronisé, source hors des registres admis, scripts d'installation |
-| `plugin/scripts/deploiement.py`, `dockerfiles.py`, `rendu_helm.py` | palier Kubernetes : lecture des Dockerfiles, rendu du chart par Helm, règles de Raton sur les objets, l'exposition, les images et la conformité au dossier |
+| `plugin/scripts/deploiement.py`, `dockerfiles.py`, `mots_dockerfile.py`, `rendu_helm.py` | palier Kubernetes : lecture des Dockerfiles, rendu du chart par Helm, règles de Raton sur les objets, l'exposition, les images et la conformité au dossier |
 | `plugin/scripts/convertisseur_*.py` | conversion de la sortie de Trivy, d'osv-scanner, d'Opengrep et d'hadolint en rapports |
 | `plugin/regles/` | extension de Raton aux règles par défaut de Betterleaks, et règles de Raton pour Opengrep (FastAPI, Next.js, secrets) |
 | `plugin/scripts/constats.py` | validation des rapports, vérification des preuves dans le dépôt ; mesure de Raton sur le corpus (comparaison avec un corrigé) |

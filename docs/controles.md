@@ -1009,6 +1009,7 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 | **Images sûres** : venues d'un registre admis, épinglées par digest | Raton | moyenne |
 | **Dépendances suivies** : pas de paquet d'un langage (pip, npm, gem, go…) installé sans version par le Dockerfile | hadolint | moyenne |
 | **Sondes** présentes | Raton | moyenne |
+| **Ressources bornées** : `requests` et `limits` sur chaque conteneur | Raton | moyenne |
 | **Conforme au dossier** : pods, étiquettes, instances et ressources | Raton | moyenne |
 | **Serveur de production** : ni `--reload`, ni `fastapi dev`, ni `next dev` | Raton | moyenne |
 | **Chart stable** : le rendu examiné est celui qui sera déployé | Raton | moyenne |
@@ -1024,7 +1025,12 @@ Elles sont **les mêmes aux trois paliers**, car les applications partagent le m
 
 - **Le chart** : le seul `Chart.yaml` du dépôt, hors des sous-charts de `charts/`. S'il y en a plusieurs, l'équipe DevOps désigne celui qu'elle déploie avec la variable `RATON_CHART` ; sans elle, le contrôle échoue et les nomme.
 - **Les valeurs** : celles de l'auteur, complétées par celles de l'équipe DevOps (voir [Valeurs du chart](#valeurs-du-chart)).
-- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`, avec un point, un tiret ou un `_`. Ceux de développement et les modèles, dont le nom finit par `dev`, `test`, `local`, `ci`, `template`, `bak`… ne sont pas examinés ; le rapport les nomme, pour que personne ne les construise en production.
+- **Les Dockerfiles** : `Dockerfile`, `Containerfile`, `Dockerfile.<nom>` et `<nom>.Dockerfile`, avec un point, un tiret ou un `_`. D'autres ne sont pas examinés, et le rapport les nomme avec la raison :
+  - ceux de développement et les modèles, dont le nom finit par `dev`, `test`, `local`, `ci`, `template`, `bak`…, pour que personne ne les construise en production ;
+  - un fichier comme `dockerfile.py`, que Docker ne saurait pas construire malgré son nom ;
+  - un lien symbolique, sauf si sa cible est déjà examinée.
+
+  Raton les lit comme le ferait BuildKit, le constructeur de Docker, dont il suit le code : une différence de lecture suffirait à cacher une image. Une écriture que deux versions de Docker comprennent autrement (`<< EOF`, avec une espace) fait échouer le contrôle, qui dit quoi changer.
 - **La plateforme** : le `plateforme.yaml` de l'équipe DevOps, déjà utilisé pour les politiques réseau. Il donne l'étiquette qui porte le nom du composant. S'il manque ou n'est pas valide, les règles de Raton échouent ; Trivy et hadolint tournent quand même.
 - **Le dossier** : `.raton/technique.yaml`, pour les composants, leur exposition et leurs ressources.
 
@@ -1053,7 +1059,9 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 
 **Précautions**, car le chart vient de l'auteur :
 
-- Raton travaille sur une copie sans liens symboliques : Helm les suit, et l'un d'eux pourrait faire entrer un fichier du runner dans le rendu ;
+- Raton travaille sur une copie sans liens symboliques : Helm les suit, et l'un d'eux pourrait faire entrer un fichier du runner dans le rendu. Un lien à la place d'un modèle, d'un sous-chart ou d'un fichier de valeurs fait échouer le contrôle, car le rendu serait incomplet ; les autres sont nommés dans le rapport ;
+- les fichiers de valeurs sont lus comme par Helm, qui fusionne tous les documents d'un même fichier ;
+- Helm refuse un nom de plus de 53 caractères, alors que le code d'une application peut en compter 64 : Raton le raccourcit, et le dit ;
 - Helm ne joint aucun cluster et ne reçoit aucune variable du job. Il n'offre aux modèles ni commande système ni lecture de l'environnement, et sa recherche DNS reste désactivée ;
 - le rendu est borné à 60 secondes, 4 Go de mémoire et 10 Mo. Helm ne signale pas une sortie coupée : Raton en vérifie la taille ;
 - le rendu comprend les hooks et les définitions du dossier `crds/`. Il est fait deux fois, comme une installation puis comme une mise à jour, car un chart peut distinguer les deux ;
@@ -1067,9 +1075,9 @@ Un chart est un modèle : on ne peut le juger qu'une fois rempli avec ses valeur
 Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` lit un dossier que Raton compose lui-même : les manifestes rendus et une copie des Dockerfiles, où les marqueurs `trivy:` et `tfsec:` sont neutralisés sans déplacer de ligne. Rien d'autre du dépôt n'y entre, donc aucune configuration de l'auteur.
 
 - **Règles** : celles que Trivy embarque (`--skip-check-update`). Elles changent avec sa version, jamais entre deux revues.
-- **Tri** : un tableau de Raton range chacune des 197 règles de Trivy sous une exigence, ou l'écarte avec sa raison. Sont écartées celles qui font double emploi, comme les limites de ressources, que Raton compare au dossier, ou l'absence de `securityContext`, dont chaque réglage a déjà sa règle. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
+- **Tri** : un tableau de Raton range chacune des 197 règles de Trivy sous une exigence, ou l'écarte avec sa raison. Sont écartées celles qui font double emploi, comme les limites de ressources, que Raton vérifie lui-même, ou l'absence de `securityContext`, dont chaque réglage a déjà sa règle. Une règle absente du tableau, arrivée avec une mise à jour, devient un constat bas : elle n'est jamais tue.
 - **Complétude** : Raton compare les fichiers donnés à ceux que Trivy dit avoir examinés. S'il en manque un, ce rapport échoue.
-- **Secrets** : Trivy s'alarme du seul nom d'une variable. Raton écarte ce qui ne peut pas être un secret : une valeur vide, une adresse, un nombre court, une variable comme `TOKEN_URL`.
+- **Secrets** : Trivy s'alarme du seul nom d'une variable. Raton écarte ce qui ne peut pas être un secret : une valeur vide, une adresse, un nombre court, une variable comme `TOKEN_URL`. Dans une ConfigMap, il relit la ligne que Trivy a vue (YAML, JSON, `export`, option d'une commande). S'il ne la retrouve pas, il garde l'alerte.
 - **Profil « restricted »** : un réglage posé sur le pod vaut pour ses conteneurs, comme dans Kubernetes. Un conteneur qui revient dessus échappe à Trivy ; une règle de Raton le signale.
 
 ### hadolint
@@ -1090,14 +1098,15 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 | `raton:dockerfile-absent`, `raton:chart-absent` | l'un des deux manque |
 | `raton:objet-non-admis` | tout objet hors de la liste admise, d'une autre famille d'API que celle de Kubernetes, incomplet, ou placé dans un autre namespace |
 | `raton:isolation-annulee` | un conteneur qui remet `runAsNonRoot` à `false` alors que son pod l'exige |
-| `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune`, ou vers un service qui ne mène à aucun pod du chart ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
+| `raton:exposition-non-declaree` | une entrée vers un composant que le dossier dit `expose: aucune`, ou vers un service qui ne mène à aucun pod du chart, comme celui d'un autre namespace ; un `Service` `NodePort` ou `LoadBalancer`, quel que soit le composant |
 | `raton:image-hors-registre` | une image prise hors des registres admis |
 | `raton:image-sans-digest` | une image désignée par une étiquette, qui peut changer de contenu |
 | `raton:sonde-absente` | un pod qui reçoit des requêtes sans sonde `readiness` ou `liveness` |
-| `raton:ressources-differentes` | `requests` ou `limits` absents ou différents du dossier ; nombre d'instances différent. Les conteneurs d'un pod s'additionnent. Une tâche à côté d'un composant, comme une migration, doit être bornée, sans être égale au dossier |
+| `raton:ressources-absentes` | un conteneur sans `requests` ou sans `limits`, même s'il ne sert qu'au démarrage, et même si le dossier ne connaît pas son pod |
+| `raton:ressources-differentes` | des ressources ou un nombre d'instances différents du dossier, pour un composant ou un stockage déployé avec l'application. Les conteneurs d'un pod s'additionnent. Une tâche à côté d'un composant, comme une migration, n'est pas comparée |
 | `raton:pod-hors-dossier` | un pod sans l'étiquette attendue, ou dont le nom n'est ni un composant ni un stockage du dossier |
 | `raton:composant-sans-pod` | un composant du dossier que le chart ne déploie pas |
-| `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent |
+| `raton:serveur-de-developpement` | une commande de développement dans le Dockerfile, dans le chart ou dans le script npm qu'ils appellent. Quand plusieurs `package.json` ont ce script et que rien ne dit lequel sert, il faut que tous lancent un serveur de développement |
 | `raton:chart-changeant` | un modèle dont le résultat dépend du cluster ou du moment (`lookup`, `.Capabilities`, `now`…) |
 
 - **Objets admis** : `Deployment`, `StatefulSet`, `Job`, `CronJob`, `Pod`, `Service`, `Ingress`, `HTTPRoute`, `ConfigMap`, `Secret`, `ServiceAccount`, `Role`, `RoleBinding`, `PersistentVolumeClaim`, `HorizontalPodAutoscaler`, `PodDisruptionBudget`. Une liste de ce qui est permis, plutôt que de ce qui est interdit : un type inconnu est signalé au lieu de passer inaperçu.
@@ -1113,7 +1122,7 @@ Même version que pour la chaîne d'approvisionnement (0.76.1). `trivy config` l
 Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas servir de preuve. Raton cite donc :
 
 - pour un Dockerfile, la ligne ;
-- pour un réglage dangereux du chart (`privileged: true`), la ligne du modèle ou du `values.yaml` de l'auteur, si elle s'y trouve une seule fois ;
+- pour un réglage dangereux du chart (`privileged: true`), la ligne du modèle de l'objet en cause, sinon celle du `values.yaml` de l'auteur, si elle s'y trouve une seule fois ;
 - sinon, le fichier du modèle, avec le pod, le conteneur et ce qui était attendu.
 
 ### Périmètre déclaré non vérifié
@@ -1122,7 +1131,8 @@ Un manifeste rendu n'existe pas dans le dépôt : ses lignes ne peuvent pas serv
 - les paquets que le Dockerfile installe avec une version : ils ne sont pas comparés aux failles connues ;
 - le digest de l'image de l'application ;
 - le contenu des images : ni l'image de base ni l'image construite ne sont analysées (décision 29) ;
-- les Dockerfiles de développement, et ceux qu'hadolint ne sait pas lire ;
+- les Dockerfiles de développement, les liens symboliques, et les Dockerfiles qu'hadolint ne sait pas lire ;
+- un stockage à qui le dossier donne un nom, mais qu'aucun pod du chart ne porte ;
 - les modèles d'un sous-chart compressé : son rendu est examiné, mais un appel changeant n'y est pas cherché ;
 - la comparaison au dossier, si `.raton/technique.yaml` manque ou n'est pas valide ;
 - pour une entrée vers un composant exposé, le choix entre l'entrée interne et l'entrée externe ;
@@ -1227,7 +1237,7 @@ Le même pipeline pourra copier les bases d'OSV sous des noms datés, et le jeu 
 
 [`dependances.py`](../plugin/scripts/dependances.py) applique les règles de Raton de la chaîne d'approvisionnement. [`convertisseur_trivy.py`](../plugin/scripts/convertisseur_trivy.py) et [`convertisseur_opengrep.py`](../plugin/scripts/convertisseur_opengrep.py) convertissent la sortie de leur outil, et [`copie_opengrep.py`](../plugin/scripts/copie_opengrep.py) prépare la copie que lit Opengrep. `analyser` les appelle.
 
-Pour le palier Kubernetes, [`dockerfiles.py`](../plugin/scripts/dockerfiles.py) trouve et lit les Dockerfiles, [`rendu_helm.py`](../plugin/scripts/rendu_helm.py) rend le chart et relit les objets obtenus, [`convertisseur_trivy_config.py`](../plugin/scripts/convertisseur_trivy_config.py) et [`convertisseur_hadolint.py`](../plugin/scripts/convertisseur_hadolint.py) convertissent la sortie de leur outil, [`deploiement.py`](../plugin/scripts/deploiement.py) applique les règles de Raton, et [`rapport_kubernetes.py`](../plugin/scripts/rapport_kubernetes.py) tient ce que les trois rapports ont en commun.
+Pour le palier Kubernetes, [`dockerfiles.py`](../plugin/scripts/dockerfiles.py) trouve et lit les Dockerfiles, avec [`mots_dockerfile.py`](../plugin/scripts/mots_dockerfile.py) pour les guillemets, les variables et les options, [`rendu_helm.py`](../plugin/scripts/rendu_helm.py) rend le chart et relit les objets obtenus, [`convertisseur_trivy_config.py`](../plugin/scripts/convertisseur_trivy_config.py) et [`convertisseur_hadolint.py`](../plugin/scripts/convertisseur_hadolint.py) convertissent la sortie de leur outil, [`deploiement.py`](../plugin/scripts/deploiement.py) applique les règles de Raton, et [`rapport_kubernetes.py`](../plugin/scripts/rapport_kubernetes.py) tient ce que les trois rapports ont en commun.
 
 [`ci/telecharger.py`](../ci/telecharger.py) :
 

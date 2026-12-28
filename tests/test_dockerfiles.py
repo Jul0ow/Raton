@@ -5,6 +5,7 @@ Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -34,11 +35,26 @@ class Depot(unittest.TestCase):
 
 
 class TestTrouver(Depot):
+    def test_sans_from_ecarte(self):
+        """dockerfile.py ou Dockerfile.sh sont du code : Docker ne saurait pas les construire. Le contrôle continue, et le dit."""
+        self.ecrire("Dockerfile", "FROM a:1\n")
+        self.ecrire("ci/dockerfile.py", "import os\nMODELE = '\nFROM a:1\n'\n")
+        self.ecrire("Dockerfile.sh", "#!/bin/sh\ndocker build .\n")
+        self.ecrire("Dockerfile.frontal", "# syntax=mal/image:1\nimage: a\n")
+        self.ecrire("Dockerfile.casse", "FROM a:1\nRUN <<EOF\n")
+        examines, ecartes = dockerfiles.trouver(self.depot)
+        self.assertEqual(examines, ["Dockerfile", "Dockerfile.casse", "Dockerfile.frontal"])
+        self.assertEqual([f for f, _ in ecartes], ["Dockerfile.sh", "ci/dockerfile.py"])
+        for _, motif in ecartes:
+            self.assertIn("Docker", motif)
+        self.ecrire("vide/Dockerfile", "RUN x\n")  # ce nom-là ne trompe pas : c'est un Dockerfile cassé
+        self.assertIn("vide/Dockerfile", dockerfiles.trouver(self.depot)[0])
+
     def test_noms_reconnus(self):
         noms = ["Dockerfile", "api/Containerfile", "Dockerfile.api", "web.Dockerfile", "web/dockerfile", "Dockerfile.api.v2",
                 "Dockerfile-api", "Dockerfile_web", "worker-Dockerfile", "batch_containerfile"]
         for nom in [*noms, "Dockerfile.dockerignore", "NotreDockerfile", "dockerfile_parser.py", "build-dockerfile.sh", "docker-compose.yml", ".git/Dockerfile", "node_modules/a/Dockerfile"]:
-            self.ecrire(nom)
+            self.ecrire(nom, "FROM a:1\n")
         self.assertEqual(dockerfiles.trouver(self.depot), (sorted(noms), []))
 
     def test_noms_ecartes(self):
@@ -47,14 +63,22 @@ class TestTrouver(Depot):
                 "Dockerfile.j2", "Dockerfile.md"]
         for nom in noms:
             self.ecrire(nom)
-        self.ecrire("Dockerfile.device")
-        self.assertEqual(dockerfiles.trouver(self.depot), (["Dockerfile.device"], sorted(noms)))
+        self.ecrire("Dockerfile.device", "FROM a:1\n")
+        examines, ecartes = dockerfiles.trouver(self.depot)
+        self.assertEqual((examines, [f for f, _ in ecartes]), (["Dockerfile.device"], sorted(noms)))
+        self.assertEqual({motif for _, motif in ecartes}, {dockerfiles.DEVELOPPEMENT})
 
     def test_liens_symboliques(self):
-        self.ecrire("reel/Dockerfile")
-        (self.depot / "Dockerfile").symlink_to("/etc/passwd")
+        """Jamais suivis. Docker, lui, les suivrait : le rapport doit nommer celui que Raton n'a pas examiné."""
+        self.ecrire("reel/Dockerfile", "FROM a:1\n")
+        self.ecrire("image-api.txt", "FROM docker.io/x/y\n")
+        (self.depot / "Dockerfile").symlink_to("image-api.txt")
+        (self.depot / "web").mkdir()
+        (self.depot / "web" / "Dockerfile").symlink_to("../reel/Dockerfile")  # sa cible est examinée
         (self.depot / "lien").symlink_to(self.depot / "reel")
-        self.assertEqual(dockerfiles.trouver(self.depot), (["reel/Dockerfile"], []))
+        examines, ecartes = dockerfiles.trouver(self.depot)
+        self.assertEqual((examines, [f for f, _ in ecartes]), (["reel/Dockerfile"], ["Dockerfile"]))
+        self.assertIn("lien symbolique", ecartes[0][1])
 
 
 class TestImages(Depot):
@@ -102,6 +126,97 @@ COPY --from=z:$VERSION /a /a
 
     def test_onbuild(self):
         self.assertEqual(self.images("FROM a:1\nONBUILD COPY --from=b:1 /a /a\n")[1], ("b:1", 2, "COPY --from"))
+
+
+class TestCommeBuildKit(Depot):
+    """Chaque texte construirait à partir de mal.io/x : Raton doit voir cette image."""
+    MAL = "mal.io/x:1"
+
+    def voit(self, *cas):
+        for texte in cas:
+            with self.subTest(texte=texte):
+                self.assertIn(self.MAL, [i.reference for i in self.lire("FROM a:1\n" + texte + "\n").images])
+
+    def test_chevrons_sans_nom(self):
+        """« << » sans mot n'ouvre rien ; un guillemet ou une accolade mal fermés annulent toute la lecture des « heredocs »."""
+        self.voit("RUN cat <<\nFROM mal.io/x:1\n", "RUN cat <<-\nFROM mal.io/x:1\n",
+                  "RUN <<EOF echo l'heure\nFROM mal.io/x:1\nRUN a \\\nEOF", "RUN <<EOF echo ${a[0]}\nFROM mal.io/x:1\nRUN a \\\nEOF",
+                  "RUN 3<<${X:-EOF} cat\nFROM mal.io/x:1\nRUN a \\\n${X:-EOF}")
+
+    def test_chevrons_puis_espace(self):
+        """« << EOF » n'ouvre un texte que depuis BuildKit 0.21 : le contenu sert à trancher, et le doute fait échouer."""
+        d = self.lire("FROM a:1\nRUN cat << EOF\nmal\nEOF\nUSER 1\n")
+        self.assertEqual([i.nom for i in d.instructions], ["FROM", "RUN", "USER"])
+        self.voit("RUN echo $((1 << 3))\nFROM mal.io/x:1")
+        with self.assertRaisesRegex(dockerfiles.ErreurDockerfile, "selon la version"):
+            self.lire("FROM a:1\nRUN echo << EOF\nFROM mal.io/x:1\nRUN a \\\nEOF\n")
+
+    def test_fin_de_ligne_echappee(self):
+        self.voit("RUN echo a\\\\\nFROM mal.io/x:1")
+
+    def test_mot_coupe_en_deux_lignes(self):
+        self.voit("FR\\\nOM mal.io/x:1", "FROM mal.io\\\n/x:1", "\\\nFROM mal.io/x:1")
+
+    def test_options(self):
+        self.voit("RUN --mount=type=bind,FROM=mal.io/x:1,target=/x /x/run", "RUN --mount=type=bind,\"from=mal.io/x:1\",target=/x /x/run",
+                  "COPY --fr\"om\"=mal.io/x:1 /a /b", "COPY --fr\\om=mal.io/x:1 /a /b", "RUN --mount='type=bind,\"from=mal.io/x:1\"' /x/run",
+                  "COPY --chown=aà--from=mal.io/x:1 /a /b", "ONBUILD\tCOPY --\"from\"=mal.io/x:1 /a /b")
+        self.assertEqual([i.reference for i in self.lire("FROM a:1\nCOPY -- --from=b:1 /a /b\nRUN x --mount=from=c:1\n").images], ["a:1"])
+
+    def test_directives(self):
+        """Une directive inconnue arrête la lecture des suivantes ; escape ne vaut pas après #!, syntax si. « // syntax= » vaut « # syntax= »."""
+        for tete in ("# autre=1\n# escape=`\n", "#!/bin/x\n# escape=`\n"):
+            with self.subTest(tete=tete):
+                self.assertEqual(self.images(tete + "FROM a:1\nRUN echo `\nFROM mal.io/x:1\n")[-1][0], self.MAL)
+        with self.assertRaisesRegex(dockerfiles.ErreurDockerfile, "mal.io/x:1"):  # cette image lit le fichier à sa façon
+            self.lire("// syntax=mal.io/x:1\nFROM a:1\n")
+        with self.assertRaisesRegex(dockerfiles.ErreurDockerfile, "deux fois"):
+            self.lire("# escape=`\n# escape=\\\nFROM a:1\n")
+
+    def test_commentaire_qui_n_en_est_pas_un(self):
+        self.voit("RUN echo \\\n\x1c# x\nFROM mal.io/x:1")
+
+    def test_noms_des_arguments(self):
+        """Un nom entre guillemets en est un autre ; « ARG A B=c » en déclare deux."""
+        self.assertEqual([r for r, *_ in self.images('ARG R=a.io\nARG "R"=b.io\nFROM ${R}/x:1\n')], ["a.io/x:1"])
+        self.assertEqual([r for r, *_ in self.images("ARG R=a.io\nARG X R=mal.io\nFROM ${R}/x:1\n")], [self.MAL])
+
+    def test_numero_d_etape(self):
+        for numero in ("²", "9" * 5000, "7"):
+            with self.subTest(numero=numero[:9]):
+                self.assertEqual([r for r, *_ in self.images(f"FROM a:1\nFROM b:1\nCOPY --from={numero} /a /b\n")], ["a:1", "b:1", numero])
+
+    def test_formes_de_variable(self):
+        """Toutes celles de BuildKit. Une forme à motif, ou une variable sans valeur, reste telle quelle : l'image sera signalée."""
+        tete = "ARG R=b.io\nARG VIDE=\n"
+        for ecrit, lu in (("${R-docker.io}/x", "b.io/x"), ("${R:?requis}/x", "b.io/x"), ("${R?}/x", "b.io/x"), ("${S:-${R}/y}/x", "b.io/y/x"), ("${VIDE:-c}/x", "c/x"),
+                          ("${VIDE-c}/x", "/x"), ("${S-c}/x", "c/x"), ("${R+d}/x", "d/x"), ("${S:?requis}/x", "${S:?requis}/x"), ("${R%.io}/x", "${R%.io}/x"),
+                          ("\"b.io/x\"", "b.io/x"), ("\\$R/x", "$R/x"), ("${R/x", "${R/x")):
+            with self.subTest(ecrit=ecrit):
+                self.assertEqual([r for r, *_ in self.images(f"{tete}FROM {ecrit}\n")], [lu])
+
+    def test_imbrication_sans_fin(self):
+        with self.assertRaises(dockerfiles.ErreurDockerfile):
+            self.lire("FROM " + "${a:-" * 100_000 + "}" * 100_000 + "\n")
+
+    def test_lignes_piegees(self):
+        """Des espaces par milliers, là où une expression rationnelle reviendrait sans cesse en arrière."""
+        blancs = " " * 100_000
+        for texte in (f"# syntax=a{blancs}b\nFROM a\n", f"FROM a\nRUN x <<{blancs}<\n"):
+            debut = time.monotonic()
+            self.lire(texte)
+            self.assertLess(time.monotonic() - debut, 5)
+
+    def test_beaucoup_de_chevrons(self):
+        """Chaque ligne cherche la fin de son texte : le temps ne doit pas croître comme le carré."""
+        debut = time.perf_counter()
+        self.lire("FROM a:1\n" + "RUN a << b\n" * 80_000)
+        self.assertLess(time.perf_counter() - debut, 15)
+
+    def test_instruction_inconnue(self):
+        """Docker refuserait ce fichier : Raton ne fait pas comme s'il l'avait compris."""
+        with self.assertRaisesRegex(dockerfiles.ErreurDockerfile, "ligne 2.*inconnue"):
+            self.lire("FROM a:1\nRUNN x\n")
 
 
 class TestInstructions(Depot):

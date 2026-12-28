@@ -4,6 +4,7 @@ Lancer depuis la racine du dépôt : python3 -m unittest discover -s tests
 """
 
 import json
+import time
 import sys
 import tempfile
 import unittest
@@ -190,6 +191,27 @@ class TestObjets(Base):
         self.alerte("objets/0.yaml", "KSV-0017", debut=self.ligne("objets/0.yaml", "- "))
         self.assertEqual([p["type"] for p in self.constats()[0]["preuves"]], ["absence"])
 
+    def test_reglage_d_un_autre_modele(self):
+        """Hors du modèle de l'objet, seul values.yaml peut être en cause."""
+        for fichier, type_ in (("chart/templates/b.yaml", "absence"), ("chart/templates/_aides.tpl", "absence"), ("chart/values.yaml", "code"), ("chart/charts/x/values.yaml", "code")):
+            with self.subTest(fichier=fichier):
+                self.resultats.clear()
+                self.composer(rendu=self.rendu(deploiement(securityContext={"privileged": True}), textes={"chart/templates/a.yaml": "x: 1\n", fichier: "privileged: true\n"}))
+                self.alerte("objets/0.yaml", "KSV-0017", debut=self.ligne("objets/0.yaml", "- "))
+                (p,) = self.constats()[0]["preuves"]
+                self.assertEqual((p["type"], p.get("fichier", fichier)), (type_, fichier))
+
+    def test_secret_connu_a_cote_du_reglage(self):
+        """Le secret qu'un autre contrôle a trouvé sur la ligne citée est masqué ; seul, il ne le serait pas."""
+        connu = "zq81kfpw"
+        for connus, visible in (((), True), ((connu,), False)):
+            with self.subTest(connus=connus):
+                self.resultats.clear()
+                self.composer(rendu=self.rendu(deploiement(securityContext={"privileged": True}), textes={"chart/templates/a.yaml": f"x: {{privileged: true, note: {connu}}}\n"}))
+                self.alerte("objets/0.yaml", "KSV-0017", debut=self.ligne("objets/0.yaml", "- "))
+                (p,) = self.constats(connus=connus)[0]["preuves"]
+                self.assertEqual((p["type"], connu in p["extrait"]), ("code", visible))
+
     def test_reglage_oublie_n_est_pas_celui_du_voisin(self):
         """allowPrivilegeEscalation absent d'un conteneur, à vrai dans un autre du même modèle."""
         d = deploiement(conteneurs=("un", "deux"))
@@ -245,13 +267,44 @@ class TestConfigMap(Base):
     def configmap(self, donnees, *cles, regle="KSV-0109"):
         self.resultats.clear()
         self.composer(rendu=self.rendu({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "conf"}, "data": donnees}))
-        self.alerte("objets/0.yaml", regle, Message="ConfigMap 'conf' stores secrets in key(s) or value(s) '{" + ", ".join(f'"{c}"' for c in cles) + "}'")
+        self.alerte("objets/0.yaml", regle, Message="ConfigMap 'conf' in 'default' namespace stores secrets in key(s) or value(s) '{" + ", ".join(json.dumps(c) for c in cles) + "}'")
         return self.constats()
 
     def test_secret_d_une_configmap(self):
         (c,) = self.configmap({"DB_PASSWORD": SECRET, "conf.yaml": f"hote: x\n  api_token: {SECRET}\n"}, "DB_PASSWORD", "  api_token")
         self.assertEqual((c["regle"], c["severite"], c["categorie"]), ("trivy:secret-en-clair", "haute", "secret_expose"))
         self.assertEqual(c["preuves"][0]["attendu"], "aucun secret en clair (ConfigMap conf : DB_PASSWORD, api_token)")
+
+    def test_formes_d_un_secret_de_configmap(self):
+        """La clé telle que Trivy la cite, d'après sa règle : ce qui précède le premier « : » ou « = »."""
+        for texte, cle, nom in ((f"- password: {SECRET}", "- password", "password"), (f"export API_TOKEN={SECRET}", "export API_TOKEN", "API_TOKEN"), (f'{{"user": "x", "password": "{SECRET}"}}', '{"user"', "password"),
+                                (f"serveur --port=80 --password={SECRET}", "serveur --port", "password"), (f"{{a: 1, token: '{SECRET}'}}", "{a", "token"), (f"url: https://h/x?token={SECRET}", "url", "token"),
+                                (f"# password: {SECRET}", "# password", "password"), (f'args: "--password={SECRET}"', "args", "password"), ("password: |\n  abc", "password", "password"), (f"password: ${{MDP:-{SECRET}}}", "password", "password"),
+                                (f"password: ${{MDP:{SECRET}}}", "password", "password")):
+            with self.subTest(texte=texte):
+                (c,) = self.configmap({"conf": f"x: 1\n{texte}\n"}, cle)
+                self.assertEqual(c["preuves"][0]["attendu"], f"aucun secret en clair (ConfigMap conf : {nom})")
+
+    def test_secret_en_nombre(self):
+        self.assertEqual(len(self.configmap({"DB_PASSWORD": 12345678}, "DB_PASSWORD")), 1)
+
+    def test_cle_introuvable(self):
+        """Raton ne retrouve pas ce que Trivy a vu : l'alerte reste, sans recopier ce que Trivy cite."""
+        for cles in (("autre " + SECRET,), ()):
+            (c,) = self.configmap({"conf": "x: 1\n"}, *cles)
+            self.assertEqual(c["preuves"][0]["attendu"], "aucun secret en clair (ConfigMap conf)")
+
+    def test_faux_secret_dans_un_fichier(self):
+        for ligne, cle in (("- password: ${MDP}", "- password"), ("export TOKEN_URL=https://sso.exemple/token", "export TOKEN_URL"), ('{"token": "$(JETON)"}', '{"token"'), ("# password: voir le Secret app", "# password"),
+                           ("password: {{ .Values.x }}", "password"), ("password: ${MDP:?absent}", "password"), ("password: ${MDP:-}", "password"), ("password: ${MDP:-$AUTRE}", "password")):
+            with self.subTest(ligne=ligne):
+                self.assertEqual(self.configmap({"conf": f"x: 1\n{ligne}\n"}, cle), [])
+
+    def test_longue_ligne(self):
+        debut = time.monotonic()
+        self.configmap({"conf": "a" * 500_000 + " " * 500_000}, "x")
+        self.configmap({"conf": "a:" * 300_000}, "a")
+        self.assertLess(time.monotonic() - debut, 10)
 
     def test_faux_secret_d_une_configmap(self):
         """Trivy s'alarme d'un nom, ou de toute valeur en majuscules comme INFO."""

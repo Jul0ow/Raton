@@ -41,6 +41,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import traceback
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +65,7 @@ import dockerfiles
 import dossier
 import flux
 import qualification
+import raton_formats
 import rendu_helm
 from dependances_modele import JETON_LONG, Inventaire
 from raton_formats import ErreurFormat, charger, erreurs_schema
@@ -1285,7 +1287,7 @@ def code_opengrep(depot, commit, travail, contexte):
 class Deploiement:
     """Ce que les trois outils du palier Kubernetes lisent du dépôt."""
     dockerfiles: tuple[str, ...]
-    ecartes: tuple[str, ...]  # Dockerfiles de développement
+    ecartes: tuple[tuple[str, str], ...]  # (Dockerfile non examiné, motif)
     chart: str | None = None
     helm: str | None = None  # version
     rendu: rendu_helm.Rendu | None = None
@@ -1300,6 +1302,8 @@ def _rendre_chart(depot, contexte, travail):
     chart = rendu_helm.trouver(depot, contexte.get("chart"))
     if chart is None:
         return {}
+    if not raton_formats.citable(chart):
+        raise rendu_helm.ErreurRendu(f"chart « {rendu_helm.couper(raton_formats.lisible(chart), 100)} » : {raton_formats.NON_CITABLE}")
     exe, valeurs = shutil.which("helm"), contexte.get("valeurs")
     if not exe:
         raise rendu_helm.ErreurRendu("helm introuvable dans l'image")
@@ -1332,6 +1336,8 @@ def _lire_dockerfiles(lire, depot, fichiers):
     """lire(depot, fichier) pour chacun ; l'erreur nomme le fichier."""
     res = []
     for f in fichiers:
+        if not raton_formats.citable(f):
+            raise ErreurConversion(f"Dockerfile « {rendu_helm.couper(raton_formats.lisible(f), 100)} » : {raton_formats.NON_CITABLE}")
         try:
             res.append(lire(depot, f))
         except (dockerfiles.ErreurDockerfile, OSError) as e:
@@ -1367,7 +1373,7 @@ def palier_trivy(depot, commit, travail, contexte):
             if manquants := convertisseur_trivy_config.manquants(sortie, composition):
                 return Resultat("palier_kubernetes", "echec", d.sans_secret(f"Trivy n'a pas examiné : {', '.join(manquants)}"), outil)
         rapport = convertisseur_trivy_config.rapport_trivy_config(
-            depot, commit, outil["version"], sortie, composition, d.rendu, ignores=[(f, deploiement.ECARTE) for f in d.ecartes],
+            depot, commit, outil["version"], sortie, composition, d.rendu, ignores=d.ecartes,
             supplementaires=suppressions(depot, "trivy", connus, fichiers=False), connus=connus)
         brut = rendu_helm.masquer_rapport(convertisseur_trivy_config.brut_trivy_config(sortie), d.rendu.secrets if d.rendu else (), tout=True)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1402,7 +1408,7 @@ def palier_hadolint(depot, commit, travail, contexte):
                 raise ErreurConversion("hadolint n'a rien écrit")
             sortie = _charger_json(json_hadolint)
         rapport = convertisseur_hadolint.rapport_hadolint(
-            depot, commit, outil["version"], sortie, copies, ignores=[(f, deploiement.ECARTE) for f in d.ecartes],
+            depot, commit, outil["version"], sortie, copies, ignores=d.ecartes,
             supplementaires=suppressions(depot, "hadolint", connus), connus=connus)
         brut = rendu_helm.masquer_rapport(convertisseur_hadolint.brut_hadolint(sortie, copies), connus, tout=True)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -1622,7 +1628,7 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
             continue
         for fonction in OUTILS[controle]:
             with tempfile.TemporaryDirectory(prefix=f"raton-{controle}-") as travail:
-                res = fonction(depot, commit, Path(travail).resolve(), contexte)
+                res = _lancer(fonction, controle, depot, commit, Path(travail).resolve(), contexte)
             entree = _entree(res, controle, depot, sortie)
             if res.sbom is not None and entree["statut"] == "fait":
                 (sortie / "sbom.cdx.json").write_text(json.dumps(res.sbom, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1638,6 +1644,26 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
     return manifeste
 
 
+def _lancer(fonction, controle, *arguments):
+    """Le résultat d'un outil. Une erreur que personne n'attendait fait échouer ce contrôle, pas
+    l'analyse : ni son message, qui pourrait citer un secret, ni ses valeurs ne sont écrits."""
+    try:
+        return fonction(*arguments)
+    except Exception as e:  # noqa: BLE001
+        print(f"{fonction.__name__} : {type(e).__name__}\n{''.join(traceback.format_tb(e.__traceback__))}", file=sys.stderr)
+        nom = fonction.__name__.rpartition("_")[2]
+        return Resultat(controle, "echec", f"erreur inattendue de Raton : {type(e).__name__}", {"nom": {"osv": "osv-scanner"}.get(nom, nom), "version": "inconnue"})
+
+
+def _s_ecrit(doc):
+    """Le document s'écrit-il en UTF-8 ? Un nom de fichier du dépôt peut ne pas en être."""
+    try:
+        json.dumps(doc, ensure_ascii=False, default=str).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _entree(res, controle, depot, sortie):
     """Entrée du manifeste pour un outil ; écrit son rapport et ses sorties masquées."""
     entree = {"controle": controle}
@@ -1647,6 +1673,8 @@ def _entree(res, controle, depot, sortie):
         _, erreurs, _ = constats.valider_document(res.rapport)
         if erreurs:
             res.statut, res.motif = "echec", "rapport invalide : " + " ; ".join(erreurs[:3])
+        elif not _s_ecrit(res.bruts):
+            res.statut, res.motif = "echec", "sortie brute impossible à écrire : elle cite un texte du dépôt qui n'est pas de l'UTF-8"
     entree["statut"] = res.statut
     if res.statut == "fait":
         nom = f"rapports/{controle}-{res.outil['nom']}.yaml"
@@ -1662,7 +1690,7 @@ def _entree(res, controle, depot, sortie):
         entree["constats"] = len(res.rapport["constats"])
         entree["verification"] = {k: statuts.count(s) for k, s in (("verifies", "verifie"), ("refutes", "refute"), ("non_verifiables", "non_verifiable"))}
     else:
-        entree["motif"] = _couper(res.motif, MOTIF_MAX)  # un motif trop long invaliderait tout le manifeste
+        entree["motif"] = _couper(res.motif.encode("utf-8", errors="replace").decode("utf-8"), MOTIF_MAX)  # un motif trop long invaliderait tout le manifeste
     return entree
 
 
