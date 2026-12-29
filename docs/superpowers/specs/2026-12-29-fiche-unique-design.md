@@ -1,6 +1,6 @@
 # Une seule fiche par application
 
-Statut : **proposé** le 2026-12-29, à valider. Rien n'est construit.
+Statut : **validé** le 2026-12-29 (décisions 44 à 51). Rien n'est encore construit.
 
 ## Pourquoi
 
@@ -46,7 +46,7 @@ Hors du sujet : les exceptions par application, l'identité et les accès, la re
 
 La fiche est proposée à l'équipe DevOps dès l'étape 1, par demande de fusion ou par ticket. L'équipe peut ainsi arrêter tout de suite une demande qui n'a pas lieu d'être ; elle ne signe qu'à l'étape 3.
 
-## Décisions à valider
+## Décisions
 
 ### 44. Un fichier, deux parties bien séparées
 
@@ -106,13 +106,15 @@ L'adresse, ou la variable qui la porte, est déjà dans la matrice de flux.
 
 ### 49. L'équipe DevOps tranche devant un tableau
 
-Une nouvelle commande, `qualification.py confronter`, met côte à côte ce que dit le métier et ce que l'étape 2 a décrit du code. Par exemple, pour une application de notes de frais dont l'auteur a déclaré un outil de suivi des erreurs :
+Une nouvelle commande, `qualification.py confronter`, met côte à côte ce que dit le métier dans la fiche et ce que l'étape 2 a décrit du code dans `technique.yaml` et `flux.yaml`. Par exemple :
 
 | | Le métier dit | Le code fait | À trancher |
 |---|---|---|---|
 | I01 Annuaire | consulte ; dans l'entreprise | API, lecture, `DIRECTORY_URL` (`app/directory.py:10`) | sensibilité |
 | I02 Service d'IA | ne sait pas ; hors de l'entreprise | API, écriture, `AI_ENDPOINT` (`app/ai.py:15`) | droits, sensibilité |
 | — | *rien* | API, écriture, `sentry.io` (`app/main.py:16`) | **système absent de la fiche** |
+
+Ici, le métier n'a pas cité Sentry, mais la description du code le déclare : le tableau montre la différence.
 
 L'équipe DevOps remplit ensuite `decisions.interconnexions` : zone, droits accordés et sensibilité du système.
 
@@ -221,7 +223,14 @@ validation:
 
 ## Limites
 
-- **La description du code vient de l'auteur**, aidé d'une IA. Le tableau ne montre donc pas ce que l'auteur a omis. C'est le piège de l'application de test `notes-de-frais` : son code envoie des données à Sentry, et son dossier n'en dit rien ; le tableau n'en dirait rien non plus. Le trouver revient à la revue par agents, qui reste à construire et relira le code sans faire confiance à l'auteur. Sa lecture pourra alors alimenter le même tableau. D'ici là, les lignes citées permettent de vérifier ce qui est déclaré, pas ce qui manque.
+- **Le tableau compare deux déclarations ; il ne lit pas le code.** Il montre ce que l'une dit et que l'autre ne dit pas, jamais ce qui manque aux deux :
+
+  | Sentry est dans le code, et… | Le tableau |
+  |---|---|
+  | la description du code le déclare, le métier ne l'a pas cité (l'exemple de la décision 49) | le montre |
+  | ni la description du code ni le métier n'en parlent (l'application de test `notes-de-frais`) | ne montre rien |
+
+  Le deuxième cas arrive si l'IA qui décrit le code le manque, ou si l'auteur le retire de la description. Le trouver revient à la revue par agents, qui reste à construire et relira le code sans partir de cette description. Sa lecture pourra alors alimenter le même tableau.
 - **Le code ne dit pas toujours où il se connecte.** Il ne donne parfois qu'un nom de variable : l'équipe DevOps, qui connaît la valeur, tranche.
 - **Rien ne prouve que l'entretien s'est fait sans le code.** Comme aujourd'hui, seule l'attestation du métier en répond.
 - **Raton ne voit pas une fiche modifiée après l'attestation.** L'historique git du dépôt de l'équipe DevOps, lui, le montre.
