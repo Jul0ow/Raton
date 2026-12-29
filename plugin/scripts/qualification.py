@@ -276,9 +276,9 @@ def charger_intention(chemin):
 # --- Rendu lisible -----------------------------------------------------------
 
 
-_EXPOSITION = {"interne": "réseau de l'entreprise seulement", "externe": "réseau extérieur à l'entreprise"}
-_POPULATIONS = {"interne": "salariés", "externe": "personnes extérieures identifiées", "public": "public sans compte"}
-_DONNEES = {"non": "aucune, hors identité des utilisateurs", "oui": "oui", "sensibles": "oui, dont des données sensibles"}
+EXPOSITION = {"interne": "réseau de l'entreprise seulement", "externe": "réseau extérieur à l'entreprise"}
+POPULATIONS = {"interne": "salariés", "externe": "personnes extérieures identifiées", "public": "public sans compte"}
+DONNEES = {"non": "aucune, hors identité des utilisateurs", "oui": "oui", "sensibles": "oui, dont des données sensibles"}
 _VALEURS = {  # libellés des valeurs des interconnexions
     "a_verifier": "à vérifier",
     "ecriture": "écriture",
@@ -318,7 +318,7 @@ def rendre(fiche):
         lignes.append(f"- Dépôt : {md_inerte(app['depot'])}")
 
     u, dp = fiche["utilisateurs"], fiche["donnees_personnelles"]
-    donnees = _DONNEES[dp["niveau"]]
+    donnees = DONNEES[dp["niveau"]]
     if dp["niveau"] != "non":
         personnes = ", ".join(md_inerte(p) for p in dp["personnes"])
         donnees += f" ; {personnes} ; environ {dp['volume']} personnes"
@@ -328,8 +328,8 @@ def rendre(fiche):
         "",
         "| Critère | Réponse | Palier |",
         "|---|---|---|",
-        f"| Exposition | {_EXPOSITION[fiche['exposition']]} | {'un palier de plus' if fiche['exposition'] == 'externe' else '—'} |",
-        f"| Utilisateurs | {', '.join(_POPULATIONS[p] for p in u['populations'])} ; environ {u['effectif']} | {paliers['Utilisateurs']} |",
+        f"| Exposition | {EXPOSITION[fiche['exposition']]} | {'un palier de plus' if fiche['exposition'] == 'externe' else '—'} |",
+        f"| Utilisateurs | {', '.join(POPULATIONS[p] for p in u['populations'])} ; environ {u['effectif']} | {paliers['Utilisateurs']} |",
         f"| Données personnelles | {donnees} | {paliers['Données personnelles']} |",
     ]
 

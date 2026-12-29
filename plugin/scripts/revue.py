@@ -14,24 +14,17 @@ dedans. Ici, opencode part d'un dossier vide et n'a que les outils de Raton (ope
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import tempfile
 from pathlib import Path
 
 import opencode
+from passe import preparer
 from raton_formats import ErreurFormat
 
 CONSIGNE_ESSAI = "Tu vérifies qu'un outil fonctionne. Tu n'as qu'un outil, raton_repondre."
 OUVERTURE_ESSAI = "Appelle l'outil raton_repondre avec le mot « raton », puis arrête-toi."
 DELAI_ESSAI = 180  # secondes
-
-
-def preparer(dossier: Path, **passe) -> Path:
-    """Dossier d'une passe, avec ce que le serveur d'outils doit savoir."""
-    dossier.mkdir(parents=True)
-    (dossier / "passe.json").write_text(json.dumps(passe, ensure_ascii=False), encoding="utf-8")
-    return dossier
 
 
 def _cmd_essayer(args):

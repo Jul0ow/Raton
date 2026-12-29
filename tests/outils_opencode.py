@@ -32,3 +32,11 @@ class FauxOpencode:
     def recus(self):
         journal = Path(f"{self.scenario}.recu")
         return [json.loads(x) for x in journal.read_text(encoding="utf-8").splitlines()] if journal.exists() else []
+
+
+def tout_lire(depot, sans_dossier):
+    """Pas du scénario qui lisent tous les fichiers à lire du dépôt."""
+    import lecture
+
+    vue = lecture.Vue(depot, sans_dossier=sans_dossier, passe=1, marque="x")
+    return [{"outil": "lire", "arguments": {"fichier": f, "debut": d}} for f in vue.a_lire for d in range(1, vue.lignes[f] + 1, lecture.LIGNES_MAX)]

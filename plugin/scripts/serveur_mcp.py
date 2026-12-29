@@ -24,6 +24,8 @@ import os
 import sys
 from pathlib import Path
 
+from raton_formats import ErreurFormat, charger
+
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 VERSION = "2025-06-18"  # proposée à un client qui en demande une inconnue
 
@@ -126,11 +128,28 @@ def servir(poste, entree, sortie) -> None:
             sortie.flush()
 
 
+def _ouvrir_carnet(dossier: Path, passe: dict):
+    from carnet import Carnet
+    from lecture import Vue
+
+    depot, pieces = Path(passe["depot"]), {}
+    if passe["role"] == "informe":
+        for nom in ("intention", "technique", "flux"):
+            try:
+                pieces[nom] = charger(depot / ".raton" / f"{nom}.yaml")
+            except (ErreurFormat, OSError):  # le contrôle du dossier le dit déjà
+                pass
+    return Carnet(lambda lus: Vue(depot, sans_dossier=passe["role"] == "aveugle", passe=passe["passe"], marque=passe["marque"], lus=lus),
+                  passe["role"], dossier, pieces)
+
+
 def ouvrir_poste(dossier: Path):
-    role = json.loads((dossier / "passe.json").read_text(encoding="utf-8"))["role"]
-    if role == "essai":
+    passe = json.loads((dossier / "passe.json").read_text(encoding="utf-8"))
+    if passe["role"] == "essai":
         return Essai(dossier / "etat.json")
-    raise ValueError(f"rôle inconnu : {role}")
+    if passe["role"] in ("aveugle", "informe"):
+        return _ouvrir_carnet(dossier, passe)
+    raise ValueError(f"rôle inconnu : {passe['role']}")
 
 
 def main(argv=None):

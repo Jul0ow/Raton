@@ -176,6 +176,10 @@ def md_inerte(texte):
     return " ".join(str(texte).split()).translate(_MD_SPECIAUX)
 
 
+def maintenant() -> str:
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 # --- Identifiants -------------------------------------------------------------
 
 

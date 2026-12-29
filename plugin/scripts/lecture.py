@@ -175,7 +175,7 @@ class Vue:
         montrees = self.remplir(f"{i:>{largeur}}| {self._montrer(lignes[i - 1])}" for i in range(debut, min(debut + LIGNES_MAX, total + 1)))
         fin = debut + len(montrees) - 1
         self._noter_lecture(relatif, debut, fin)
-        suite = f"Suite : lis {nom} à partir de la ligne {fin + 1}." if fin < total else f"C'est la fin du fichier ({total} lignes)."
+        suite = f"Suite : raton_lire {nom} à partir de la ligne {fin + 1}." if fin < total else f"C'est la fin du fichier ({total} lignes)."
         return self.encadrer(f"{nom}, lignes {debut} à {fin}", "\n".join(montrees), suite)
 
     def chercher(self, texte: str) -> str:

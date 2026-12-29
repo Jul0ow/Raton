@@ -23,7 +23,7 @@ import constats
 import flux
 from lecture import Refus, Vue, visible
 from masquage import masquer
-from raton_formats import conforme, definition
+from raton_formats import conforme, definition, maintenant
 from serveur_mcp import ecrire_etat, lire_etat
 
 ROLES = {"aveugle": ("revue_aveugle", "relecteur-aveugle"), "informe": ("revue_informee", "relecteur-informe")}
@@ -249,7 +249,7 @@ class Carnet:
     def _journal(self, **entree):
         """Jamais de contenu du dépôt ni de texte du modèle : le journal se relit et se partage."""
         with (self._passe / "journal.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entree, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"heure": maintenant(), **entree}, ensure_ascii=False) + "\n")
 
     # --- Poste ---
 
@@ -262,7 +262,7 @@ class Carnet:
             if self.termine:
                 raise Refus("passe terminée", " : il n'y a plus rien à faire, arrête-toi")
             if outil is None:
-                raise Refus("outil inconnu", f" : ceux de Raton sont {', '.join(self._outils)}")
+                raise Refus("outil inconnu", f" : ceux de Raton sont {', '.join(f'raton_{n}' for n in self._outils)}")
             self._refuser_la_categorie(nom, arguments)
             donnes = _arguments(outil, arguments)
             texte = getattr(self, f"_{nom}")(**donnes)
@@ -297,7 +297,7 @@ class Carnet:
         if categorie in PAR_LES_OUTILS:
             raise Refus("catégorie des outils", " : les dépendances, les licences et le déploiement sont vérifiés par des outils, ne les signale pas")
         if categorie in PAR_LE_DOSSIER and self.role == "aveugle":
-            raise Refus("catégorie du dossier", " : tu relis sans le dossier de l'auteur ; décris ce que tu vois avec les outils decrire_*, la comparaison se fait après toi")
+            raise Refus("catégorie du dossier", " : tu relis sans le dossier de l'auteur ; décris ce que tu vois avec les outils raton_decrire_*, la comparaison se fait après toi")
 
     def _numero(self, section) -> str:
         if self._numeros[section] >= NUMERO_MAX:
@@ -456,8 +456,8 @@ class Carnet:
         if self.role != "aveugle":
             return []
         return [texte for absent, texte in (
-            (not self.elements["composant"], "décris au moins un composant avec decrire_composant"),
-            (not self.authentification, "décris l'authentification avec decrire_authentification (mecanisme aucune s'il n'y en a pas)"),
+            (not self.elements["composant"], "décris au moins un composant avec raton_decrire_composant"),
+            (not self.authentification, "décris l'authentification avec raton_decrire_authentification (mecanisme aucune s'il n'y en a pas)"),
         ) if absent]
 
     def bilan(self) -> str:
@@ -466,7 +466,7 @@ class Carnet:
             notes.append(f"authentification : {self.authentification['mecanisme']}")
         lignes = ["Déjà noté :", *notes] if notes else ["Rien n'est encore noté."]
         lignes.append(self._montrer_reste() if self.vue.non_lus() else "Tous les fichiers sont lus.")
-        suite = "Appelle terminer quand tout est lu et noté." if not self._manques() else f"Avant de terminer : {' ; '.join(self._manques())}."
+        suite = "Appelle raton_terminer quand tout est lu et noté." if not self._manques() else f"Avant de terminer : {' ; '.join(self._manques())}."
         return self.vue.encadrer("bilan", "\n".join(self.vue.remplir(lignes)), suite)
 
     @staticmethod
@@ -475,7 +475,7 @@ class Carnet:
 
     def _terminer(self):
         if self.vue.non_lus():
-            raise Refus("lecture incomplète", "\n" + self.vue.encadrer("fichiers à finir", self._montrer_reste(), "Lis-les avec l'outil lire, puis termine."))
+            raise Refus("lecture incomplète", "\n" + self.vue.encadrer("fichiers à finir", self._montrer_reste(), "Lis-les avec raton_lire, puis rappelle raton_terminer."))
         if self._manques():
             raise Refus("reconstruction incomplète", f" : {' ; '.join(self._manques())}")
         self.termine = True

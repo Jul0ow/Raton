@@ -68,7 +68,7 @@ import qualification
 import raton_formats
 import rendu_helm
 from dependances_modele import JETON_LONG, Inventaire
-from raton_formats import ErreurFormat, charger, erreurs_schema
+from raton_formats import ErreurFormat, charger, erreurs_schema, maintenant
 
 FORMAT = "raton/execution/v0"
 MASQUE = constats.MASQUE
@@ -732,10 +732,6 @@ def brut_masque(brut, secrets):
 
 
 # --- Exécution des outils -------------------------------------------------------
-
-
-def maintenant():
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _environnement(travail):
