@@ -8,6 +8,9 @@
   qualification.py valider FICHE     schéma et règles
   qualification.py calculer FICHE    palier calculé et contrôles obligatoires
   qualification.py rendre FICHE      rendu Markdown, pour le métier et l'équipe DevOps
+  qualification.py confronter FICHE --dossier REP
+                                     ce que dit le métier en face de ce que le code fait,
+                                     d'après la partie technique et la matrice de REP (.raton)
 
 La fiche a deux parties : le besoin, écrit et attesté par le métier sans partir du code,
 puis les décisions de l'équipe DevOps, qui valide.
@@ -545,6 +548,14 @@ def _cmd_rendre(args):
     return 0
 
 
+def _cmd_confronter(args):
+    import confrontation  # dossier.py et flux.py importent eux-mêmes ce module
+
+    fiche, technique, matrice = confrontation.lire(args.fiche, args.dossier)
+    sys.stdout.write(confrontation.rendre(confrontation.confronter(fiche, technique, matrice), fiche, technique))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="qualification.py", description=__doc__.split("\n\n")[0])
     sous = parser.add_subparsers(dest="commande", required=True)
@@ -557,6 +568,10 @@ def main(argv=None):
     p = sous.add_parser("rendre", help="rendre la fiche en Markdown")
     p.add_argument("fiche")
     p.set_defaults(func=_cmd_rendre)
+    p = sous.add_parser("confronter", help="ce que dit le métier en face de ce que le code fait")
+    p.add_argument("fiche")
+    p.add_argument("--dossier", required=True, help="répertoire .raton de l'application")
+    p.set_defaults(func=_cmd_confronter)
     args = parser.parse_args(argv)
     try:
         return args.func(args)
