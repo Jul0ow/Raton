@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:raton:schema:execution:v0",
-  "title": "Exécution des contrôles déterministes",
-  "description": "Manifeste d'une exécution du pipeline sur un commit : avec quelle fiche, quelle image, quelles bases de vulnérabilités, et ce qu'est devenu chaque contrôle. Un contrôle en échec n'a rien vérifié : il ne doit jamais passer pour un contrôle sans constat.",
+  "title": "Exécution des contrôles",
+  "description": "Manifeste d'une exécution, par le pipeline (controles.py) ou par la revue par agents (revue.py), sur un commit : avec quelle fiche, quelle image, quelles bases de vulnérabilités, quels modèles, et ce qu'est devenu chaque contrôle. Un contrôle en échec n'a rien vérifié : il ne doit jamais passer pour un contrôle sans constat.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "application", "commit", "date", "fiche", "controles"],
@@ -30,6 +30,12 @@
       "minLength": 1,
       "maxLength": 300,
       "description": "Image d'outillage, telle que le pipeline l'a lancée : nom et digest."
+    },
+    "opencode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "Version d'opencode qui a mené les passes de la revue par agents."
     },
     "historique": {
       "type": "object",
@@ -101,9 +107,20 @@
               "version": { "type": "string", "minLength": 1, "maxLength": 100 }
             }
           },
+          "agent": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["nom", "modele", "passe"],
+            "description": "À la place d'outil, pour une passe d'un relecteur ou du juge.",
+            "properties": {
+              "nom": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "modele": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "passe": { "type": "integer", "minimum": 1 }
+            }
+          },
           "statut": {
             "enum": ["fait", "echec", "non_outille"],
-            "description": "fait : l'outil a tourné et son rapport est valide. echec : l'outil n'a pas tourné jusqu'au bout, ou son rapport est invalide. non_outille : la fiche exige ce contrôle, mais aucun outil ne le réalise encore."
+            "description": "fait : l'outil a tourné, ou le relecteur a tout lu, et son rapport est valide. echec : l'outil ou le relecteur n'est pas allé jusqu'au bout, ou son rapport est invalide ; celui d'un relecteur est alors partiel. non_outille : la fiche exige ce contrôle, mais aucun outil ne le réalise encore."
           },
           "motif": { "type": "string", "minLength": 1, "maxLength": 500 },
           "rapport": { "$ref": "urn:raton:schema:constat:v0#/$defs/chemin" },
@@ -124,10 +141,11 @@
             }
           }
         },
+        "not": { "required": ["outil", "agent"] },
         "allOf": [
           {
             "if": { "properties": { "statut": { "const": "fait" } } },
-            "then": { "required": ["outil", "rapport", "constats", "verification"] }
+            "then": { "required": ["rapport", "constats", "verification"], "anyOf": [{ "required": ["outil"] }, { "required": ["agent"] }] }
           },
           {
             "if": { "properties": { "statut": { "enum": ["echec", "non_outille"] } } },

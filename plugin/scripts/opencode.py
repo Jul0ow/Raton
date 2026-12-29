@@ -146,6 +146,18 @@ def _tuer(processus) -> None:
         pass
 
 
+_en_cours: set[subprocess.Popen] = set()
+_arret = threading.Event()
+
+
+def arreter() -> None:
+    """Arrête toutes les passes en cours et empêche les suivantes : Raton est interrompu. opencode
+    tourne dans son propre groupe de processus, il continuerait sinon tout seul."""
+    _arret.set()
+    for processus in list(_en_cours):
+        _tuer(processus)
+
+
 def _tour(argv, message: str, passe: Path, env: dict, delai: float) -> _Tour:
     tour, entree, erreurs = _Tour(), passe / "message.txt", passe / "erreurs.txt"
     entree.write_text(message, encoding="utf-8")
@@ -156,6 +168,9 @@ def _tour(argv, message: str, passe: Path, env: dict, delai: float) -> _Tour:
         except OSError as erreur:
             quoi = "est introuvable" if isinstance(erreur, FileNotFoundError) else f"ne démarre pas ({erreur.strerror})"
             return _Tour(arret=f"opencode {quoi} : « {argv[0]} »")
+    _en_cours.add(processus)
+    if _arret.is_set():  # arrivé entre le lancement et l'ajout
+        _tuer(processus)
     depasse = threading.Event()
     minuteur = threading.Timer(max(delai, 0), lambda: (depasse.set(), _tuer(processus)))
     minuteur.start()
@@ -180,6 +195,7 @@ def _tour(argv, message: str, passe: Path, env: dict, delai: float) -> _Tour:
         _tuer(processus)
         processus.stdout.close()
         code = processus.wait()
+        _en_cours.discard(processus)
     if depasse.is_set() and tour.arret is None:
         tour.arret = "délai dépassé"
     if code and tour.erreur is None and tour.arret is None:
@@ -203,12 +219,14 @@ def mener(commande: str, modele: str, consigne: str, ouverture: str, passe: Path
         return Bilan(statut, motif, relances, time.monotonic() - debut)
 
     while True:
+        if _arret.is_set():
+            return fin("echec", "revue interrompue")
         avant = lire_etat(etat).get("progres", 0)
         reste = delai - (time.monotonic() - debut)
         tour = _tour([*argv, *(["--session", session] if session else [])], message, passe, env, reste)
         session = tour.session or session
-        if tour.arret:
-            return fin("echec", tour.arret)
+        if tour.arret or _arret.is_set():
+            return fin("echec", "revue interrompue" if _arret.is_set() else tour.arret)
         apres = lire_etat(etat)
         if apres.get("termine"):
             return fin("fait")

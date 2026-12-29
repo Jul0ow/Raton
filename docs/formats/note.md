@@ -170,6 +170,6 @@ python3 plugin/scripts/note.py noter <fiche validée> <rapport>… --json   # do
 python3 plugin/scripts/note.py noter <fiche validée> <rapport>… --execution execution.yaml
 ```
 
-`--execution` donne le manifeste écrit par `controles.py analyser`. Plusieurs outils réalisent parfois un même contrôle : sans ce manifeste, le rapport de l'un cacherait l'échec de l'autre. Avec lui, le contrôle compte parmi ceux qui manquent, et la note est provisoire. Un échec ne fait perdre aucun point.
+`--execution` donne le manifeste écrit par `controles.py analyser`. Plusieurs outils réalisent parfois un même contrôle : sans ce manifeste, le rapport de l'un cacherait l'échec de l'autre. Avec lui, le contrôle compte parmi ceux qui manquent, et la note est provisoire. Un échec ne fait perdre aucun point. La revue par agents écrit le sien (`revue.py relire`) : `--execution` se répète, une fois par manifeste.
 
 Le script refuse une fiche non validée et des rapports portant sur des commits différents : une note porte sur un commit.

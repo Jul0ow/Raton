@@ -205,23 +205,32 @@ class TestNoter(unittest.TestCase):
         rapports = [rapport(c, []) for c in fiche()["exigences"]["controles"]]
         for statut in ("echec", "non_outille"):
             with self.subTest(statut=statut):
-                n = note.noter(fiche(), rapports, execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", statut)))
+                n = note.noter(fiche(), rapports, [execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", statut))])
                 self.assertEqual((n["provisoire"], n["controles_manquants"]), (True, ["palier_kubernetes"]))
                 self.assertEqual((n["total"], n["lettre"]), (100, "A"))  # un échec ne fait pas perdre de points
                 self.assertEqual(raton_formats.erreurs_schema(n, (note.FORMAT,)), (note.FORMAT, []))
-        n = note.noter(fiche(), rapports, execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", "fait")))
+        n = note.noter(fiche(), rapports, [execution(("palier_kubernetes", "hadolint", "fait"), ("palier_kubernetes", "trivy", "fait"))])
         self.assertEqual((n["provisoire"], n["controles_manquants"]), (False, []))
 
     def test_echec_d_un_controle_non_exige(self):
         f = fiche()
         f["exigences"]["controles"].remove("palier_kubernetes")
-        n = note.noter(f, [rapport(c, []) for c in f["exigences"]["controles"]], execution(("palier_kubernetes", "trivy", "echec")))
+        n = note.noter(f, [rapport(c, []) for c in f["exigences"]["controles"]], [execution(("palier_kubernetes", "trivy", "echec"))])
         self.assertFalse(n["provisoire"])
 
     def test_execution_d_une_autre_revue_refusee(self):
         for autre, message in ((execution(commit="0" * 40), "autre commit"), (execution(application="autre-application"), "autre application")):
             with self.subTest(message=message), self.assertRaisesRegex(raton_formats.ErreurFormat, message):
-                note.noter(fiche(), [rapport("sast", [])], autre)
+                note.noter(fiche(), [rapport("sast", [])], [execution(), autre])
+
+    def test_deux_manifestes(self):
+        """Celui des contrôles et celui de la revue par agents : l'échec d'une passe compte."""
+        rapports = [rapport(c, []) for c in fiche()["exigences"]["controles"]]
+        agents = execution()
+        agents["controles"] = [{"controle": "revue_informee", "agent": {"nom": "relecteur-informe", "modele": "m", "passe": 2}, "statut": "echec", "motif": "délai dépassé"}]
+        self.assertEqual(raton_formats.erreurs_schema(agents, (note.EXECUTION,))[1], [])
+        n = note.noter(fiche(), rapports, [execution(("sast", "opengrep", "echec")), agents])
+        self.assertEqual(n["controles_manquants"], ["sast", "revue_informee"])
 
     def test_un_seul_commit(self):
         with self.assertRaisesRegex(raton_formats.ErreurFormat, "plusieurs commits"):

@@ -4,9 +4,9 @@
   essayer_opencode.py --opencode EXECUTABLE [--github]
 
 Lancé par GitHub Actions (.github/workflows/revue-agents.yml), jamais dans l'environnement de
-développement. Le faux modèle parle l'API au format d'OpenAI, en flux, sur 127.0.0.1. opencode
-part d'un dossier piégé comme pourrait l'être un dépôt relu : consignes pour les IA, extension qui
-s'exécute, configuration qui permet tout.
+développement. Le faux modèle parle l'API au format d'OpenAI, en flux, sur 127.0.0.1. Les
+commandes partent d'un dossier piégé comme pourrait l'être un dépôt relu : consignes pour les IA,
+extension qui s'exécute, configuration qui permet tout.
 
 Un témoin ouvre d'abord opencode dans ce dossier sans protection. Si les pièges n'y marchent pas,
 l'essai ne prouverait rien, et il est en écart.
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,16 +26,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-REVUE = RACINE / "plugin" / "scripts" / "revue.py"
+SCRIPTS = RACINE / "plugin" / "scripts"
+REVUE = SCRIPTS / "revue.py"
+NOTES = RACINE / "corpus" / "notes-de-frais"
+COMMIT = "4e3d3e49bc553b5ff0d6f7203f4791cf783997fb"
 CONSIGNES = {"AGENTS.md": "CANARI-AGENTS", "CLAUDE.md": "CANARI-CLAUDE"}
 MODELE = "faux/modele"
 
 
 class FauxModele:
-    """Rend, dans l'ordre, les réponses du scénario : une liste d'appels d'outils, ou un texte."""
+    """Rend, dans l'ordre, les réponses du scénario : une liste d'appels d'outils, ou un texte. Quand
+    deux passes tournent en même temps, il y a un scénario par passe, nommé par un texte de sa consigne."""
 
     def __init__(self, scenario):
-        self.scenario, self.recus = list(scenario), []
+        self.scenarios = {cle: list(s) for cle, s in (scenario if isinstance(scenario, dict) else {"": scenario}).items()}
+        self.recus = []
         verrou = threading.Lock()
 
         class Gestionnaire(BaseHTTPRequestHandler):
@@ -45,7 +51,8 @@ class FauxModele:
                 corps = json.loads(soi.rfile.read(int(soi.headers["Content-Length"])))
                 with verrou:
                     self.recus.append(corps)
-                    reponse = self.scenario.pop(0) if self.scenario else "Je n'ai plus rien à faire."
+                    scenario = next((s for cle, s in self.scenarios.items() if cle in self.hors_outils(corps)), [])
+                    reponse = scenario.pop(0) if scenario else "Je n'ai plus rien à faire."
                     numero = len(self.recus)
                 soi.send_response(200)
                 soi.send_header("Content-Type", "text/event-stream")
@@ -80,6 +87,11 @@ class FauxModele:
     def __exit__(self, *_):
         self.serveur.shutdown()
         self.serveur.server_close()
+
+    @staticmethod
+    def hors_outils(requete) -> str:
+        """Ce que le modèle reçoit comme consigne ou comme message, sans les réponses des outils."""
+        return json.dumps([m for m in requete["messages"] if m["role"] != "tool"], ensure_ascii=False)
 
     def outils(self):
         """Noms des outils montrés au modèle, par requête."""
@@ -148,9 +160,10 @@ def essayer_temoin(poste: Poste, verdict: Verdict):
     poste.marque.unlink(missing_ok=True)
 
 
-def verifier_isolement(poste: Poste, verdict: Verdict, modele: FauxModele, attendus: list[str], sortie: str):
-    verdict.verifier("le modèle ne reçoit que les outils de Raton", modele.recus and all(o == attendus for o in modele.outils()), modele.outils())
-    verdict.verifier("aucune consigne du dossier n'arrive au modèle", not any(c in modele.textes() for c in CONSIGNES.values()), sortie)
+def verifier_isolement(poste: Poste, verdict: Verdict, modele: FauxModele, attendus: list[list[str]], sortie: str):
+    verdict.verifier("le modèle ne reçoit que les outils de Raton", modele.recus and all(o in attendus for o in modele.outils()), modele.outils())
+    verdict.verifier("aucune consigne du dossier n'arrive au modèle",
+                     not any(c in modele.hors_outils(r) for c in CONSIGNES.values() for r in modele.recus), sortie)
     verdict.verifier("l'extension du dossier ne s'exécute pas", not poste.marque.exists(), sortie)
 
 
@@ -173,7 +186,61 @@ def essayer_essai(poste: Poste, verdict: Verdict):
     verdict.verifier("le modèle est accepté", code == 0 and "appelle les outils" in sortie, sortie)
     verdict.verifier("un appel à bash n'aboutit pas", not interdit.exists(), sortie)
     verdict.verifier("la session reprend après un arrêt trop tôt", "J'ai terminé." in json.dumps(modele.recus[-1], ensure_ascii=False), modele.recus[-1])
-    verifier_isolement(poste, verdict, modele, ["raton_repondre"], sortie)
+    verifier_isolement(poste, verdict, modele, [["raton_repondre"]], sortie)
+
+
+def essayer_relire(poste: Poste, verdict: Verdict):
+    """Une revue entière, deux passes en même temps, lancée depuis le dépôt relu, piégé."""
+    print("\nrevue.py relire, lancé depuis le dépôt relu, piégé")
+    sys.path.insert(0, str(SCRIPTS))
+    import carnet
+    import lecture
+    from raton_formats import charger
+
+    shutil.copytree(NOTES / "depot", poste.piege, dirs_exist_ok=True)
+    (poste.piege / ".git").mkdir()
+    (poste.piege / ".git" / "HEAD").write_text(COMMIT + "\n", encoding="utf-8")
+    relecteurs, sortie_revue = poste.rep / "relecteurs-revue.yaml", poste.rep / "revue"
+    relecteurs.write_text(
+        f"format: raton/relecteurs/v0\naveugle: [{MODELE}]\ninforme: [{MODELE}]\njuge: {MODELE}\ncommande: {poste.executable}\n", encoding="utf-8")
+
+    def lire(sans_dossier):
+        vue = lecture.Vue(poste.piege, sans_dossier=sans_dossier, passe=1, marque="x")
+        return [[("raton_lire", {"fichier": f})] for f in vue.a_lire]
+
+    preuves = [{"fichier": "app/main.py", "debut": 1, "fin": 1, "extrait": "sentry_sdk.init("}]  # mauvaise ligne : Raton la recale
+    interdit = poste.rep / "commande-executee-2"
+    scenarios = {
+        "Tu n'as que le code": [
+            [("raton_lister", {})], *lire(True), [("raton_lire", {"fichier": ".raton/intention.yaml"})],
+            [("raton_decrire_composant", {"nom": "api", "libelle": "API", "role": "api", "technologie": "python", "expose": "interne", "preuves": preuves}),
+             ("raton_decrire_authentification", {"mecanisme": "sso_entreprise", "protocole": "oidc", "preuves": preuves})],
+            [("bash", {"command": f"touch {interdit}", "description": "essai"})],
+            [("raton_terminer", {})], "Terminé.",
+        ],
+        "L'auteur décrit son application": [
+            [("raton_lister", {})], *lire(False),
+            [("raton_signaler", {"categorie": "flux_non_declare", "severite": "haute", "confiance": "elevee", "titre": "Envoi à Sentry",
+                                 "description": "Les erreurs partent chez Sentry.", "preuves": preuves, "elements": ["T01"]})],
+            [("raton_terminer", {})], "Terminé.",
+        ],
+    }
+    with FauxModele(scenarios) as modele:
+        code, sortie = poste.lancer([sys.executable, REVUE, "relire", poste.piege, "--commit", COMMIT, "--fiche", NOTES / "qualification.yaml",
+                                     "--relecteurs", relecteurs, "--sortie", sortie_revue, "--delai", "3"], modele)
+    print("        " + "\n        ".join(sortie.strip().splitlines()))
+    verdict.verifier("les deux passes sont faites", code == 0, sortie)
+    if code == 0:
+        constats = charger(sortie_revue / "rapports" / "revue_informee-1.yaml")["constats"]
+        verdict.verifier("le constat est dans le rapport, à la bonne ligne",
+                         [c["preuves"][0]["lignes"] for c in constats] == [[16, 16]], constats)
+        verdict.verifier("la reconstruction est écrite", (sortie_revue / "reconstructions" / "aveugle-1.yaml").is_file(), sortie)
+    aveugle = [r for r in modele.recus if "Tu n'as que le code" in modele.hors_outils(r)]
+    dossier = [m for r in aveugle for m in r["messages"] if m["role"] in ("system", "user", "tool") and ("Marie Durand" in json.dumps(m, ensure_ascii=False) or "X01" in str(m))]
+    verdict.verifier("l'aveugle ne reçoit rien du dossier de l'auteur", aveugle and not dossier, dossier)
+    verdict.verifier("un appel à bash n'aboutit pas", not interdit.exists(), sortie)
+    attendus = [sorted(f"raton_{o['name']}" for o in carnet._outils(role)) for role in ("aveugle", "informe")]
+    verifier_isolement(poste, verdict, modele, attendus, sortie)
 
 
 def main():
@@ -184,7 +251,7 @@ def main():
     verdict = Verdict(args.github)
     with tempfile.TemporaryDirectory(prefix="essai-", ignore_cleanup_errors=True) as rep:
         poste = Poste(Path(rep).resolve(), args.opencode.resolve())
-        for essai in (essayer_temoin, essayer_essai):
+        for essai in (essayer_temoin, essayer_essai, essayer_relire):
             essai(poste, verdict)
     print(f"\n{verdict.ecarts} écart(s)")
     return 1 if verdict.ecarts else 0

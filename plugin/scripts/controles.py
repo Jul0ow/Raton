@@ -1465,7 +1465,7 @@ def _manifeste_du_deploiement(contexte):
     for nom in ("valeurs", "plateforme"):
         chemin = contexte.get(nom)
         if chemin and Path(chemin).is_file():
-            res[nom] = {"fichier": Path(chemin).name, "empreinte": _empreinte(chemin)}
+            res[nom] = {"fichier": Path(chemin).name, "empreinte": empreinte(chemin)}
     return res
 
 
@@ -1477,7 +1477,7 @@ OUTILS = {"secrets": (secrets_betterleaks,), "chaine_approvisionnement": (chaine
 # --- Bases préparées --------------------------------------------------------------
 
 
-def _empreinte(chemin):
+def empreinte(chemin):
     h = hashlib.sha256()
     with open(chemin, "rb") as f:
         for bloc in iter(lambda: f.read(1 << 20), b""):
@@ -1507,7 +1507,7 @@ def inventaire(rep: Path):
         rel = chemin.relative_to(rep).as_posix()
         if rel == "inventaire.yaml":
             continue
-        e = {"fichier": rel, "empreinte": _empreinte(chemin)}
+        e = {"fichier": rel, "empreinte": empreinte(chemin)}
         if chemin.name == "metadata.json" and (date := _date_metadata(chemin)):
             e["date"] = date
         elif chemin.name == "all.zip" and chemin.parent.parent.name == "osv-scalibr":
@@ -1538,7 +1538,7 @@ def _nombre_de_commits(depot, commit):
     return int(sortie) if res.returncode == 0 and sortie.isdigit() and int(sortie) > 0 else None
 
 
-def _fiche_validee(chemin):
+def fiche_validee(chemin):
     fiche = charger(chemin)
     erreurs, _ = qualification.valider_document(fiche)
     if erreurs:
@@ -1552,7 +1552,7 @@ def _fiche_validee(chemin):
     return fiche, exigences
 
 
-def _ecrire_yaml(chemin, doc):
+def ecrire_yaml(chemin, doc):
     chemin.parent.mkdir(parents=True, exist_ok=True)
     chemin.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True, default_flow_style=False), encoding="utf-8")
 
@@ -1583,7 +1583,7 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
     lu = constats.commit_du_depot(depot)
     if lu != commit:
         raise ErreurFormat(f"{depot} n'est pas au commit {commit} (HEAD : {lu or 'introuvable'})")
-    fiche, exigences = _fiche_validee(Path(fiche_chemin))
+    fiche, exigences = fiche_validee(Path(fiche_chemin))
     code = fiche["application"]["code"]
     if application and application != code:
         raise ErreurFormat(f"la fiche est celle de {code}, pas de {application}")
@@ -1604,7 +1604,7 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
         "application": code,
         "commit": commit,
         "date": maintenant(),
-        "fiche": {"empreinte": _empreinte(fiche_chemin), "palier": exigences["palier"]},
+        "fiche": {"empreinte": empreinte(fiche_chemin), "palier": exigences["palier"]},
     }
     if image:
         manifeste["image"] = image[:300]
@@ -1636,7 +1636,7 @@ def analyser(depot, commit, fiche_chemin, sortie, bases=None, image=None, applic
     erreurs = valider_execution(manifeste)
     if erreurs:
         raise ErreurFormat("manifeste invalide : " + " ; ".join(erreurs))
-    _ecrire_yaml(sortie / "execution.yaml", manifeste)
+    ecrire_yaml(sortie / "execution.yaml", manifeste)
     return manifeste
 
 
@@ -1660,6 +1660,18 @@ def _s_ecrit(doc):
     return True
 
 
+def motif(texte: str) -> str:
+    """Un motif trop long, ou qui n'est pas de l'UTF-8, invaliderait tout le manifeste."""
+    return _couper(texte.encode("utf-8", errors="replace").decode("utf-8"), MOTIF_MAX)
+
+
+def verification(rapport, depot) -> dict:
+    """Pour le manifeste : combien de constats, et ce que vaut chacun face au dépôt."""
+    statuts = [s for _, s, _ in constats.verifier(rapport, depot)]
+    return {"constats": len(rapport["constats"]),
+            "verification": {k: statuts.count(s) for k, s in (("verifies", "verifie"), ("refutes", "refute"), ("non_verifiables", "non_verifiable"))}}
+
+
 def _entree(res, controle, depot, sortie):
     """Entrée du manifeste pour un outil ; écrit son rapport et ses sorties masquées."""
     entree = {"controle": controle}
@@ -1674,7 +1686,7 @@ def _entree(res, controle, depot, sortie):
     entree["statut"] = res.statut
     if res.statut == "fait":
         nom = f"rapports/{controle}-{res.outil['nom']}.yaml"
-        _ecrire_yaml(sortie / nom, res.rapport)
+        ecrire_yaml(sortie / nom, res.rapport)
         entree["rapport"] = nom
         if res.bruts:
             entree["brut"] = []
@@ -1682,11 +1694,9 @@ def _entree(res, controle, depot, sortie):
                 (sortie / "brut").mkdir(parents=True, exist_ok=True)
                 (sortie / "brut" / fichier).write_text(json.dumps(contenu, ensure_ascii=False, indent=1), encoding="utf-8")
                 entree["brut"].append(f"brut/{fichier}")
-        statuts = [s for _, s, _ in constats.verifier(res.rapport, depot)]
-        entree["constats"] = len(res.rapport["constats"])
-        entree["verification"] = {k: statuts.count(s) for k, s in (("verifies", "verifie"), ("refutes", "refute"), ("non_verifiables", "non_verifiable"))}
+        entree |= verification(res.rapport, depot)
     else:
-        entree["motif"] = _couper(res.motif.encode("utf-8", errors="replace").decode("utf-8"), MOTIF_MAX)  # un motif trop long invaliderait tout le manifeste
+        entree["motif"] = motif(res.motif)
     return entree
 
 
@@ -1696,11 +1706,12 @@ def valider_execution(doc):
         return erreurs
     vus = set()
     for c in doc["controles"]:
-        cle = (c["controle"], c.get("outil", {}).get("nom"))
+        agent = c.get("agent", {})
+        cle = (c["controle"], c.get("outil", agent).get("nom"), agent.get("passe"))
         if cle in vus:
-            erreurs.append(f"contrôle {c['controle']} : outil {cle[1]} en double")
+            erreurs.append(f"contrôle {c['controle']} : {'outil' if 'outil' in c else 'relecteur'} {cle[1]} en double")
         vus.add(cle)
-        if c["statut"] == "fait" and sum(c["verification"].values()) != c["constats"]:
+        if "constats" in c and sum(c.get("verification", {}).values()) != c["constats"]:
             erreurs.append(f"contrôle {c['controle']} : la vérification ne compte pas autant de constats que le rapport")
     return erreurs
 

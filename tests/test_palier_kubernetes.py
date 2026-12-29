@@ -108,8 +108,8 @@ class TestTroisRapports(Palier):
         self.assertEqual({r["controle"] for r in rapports.values()}, {"palier_kubernetes"})
         self.assertEqual(m["deploiement"], {
             "chart": "chart", "helm": "4.3.3",
-            "valeurs": {"fichier": "notes.yaml", "empreinte": controles._empreinte(valeurs)},
-            "plateforme": {"fichier": "plateforme.yaml", "empreinte": controles._empreinte(PLATEFORME)}})
+            "valeurs": {"fichier": "notes.yaml", "empreinte": controles.empreinte(valeurs)},
+            "plateforme": {"fichier": "plateforme.yaml", "empreinte": controles.empreinte(PLATEFORME)}})
         self.assertEqual(raton_formats.charger(self.sortie / "execution.yaml"), m)
 
     def test_sans_fichier_de_valeurs(self):
@@ -122,7 +122,7 @@ class TestTroisRapports(Palier):
         fiche = raton_formats.charger(FICHE)
         exigences = {"palier": 1, "controles": ["palier_kubernetes"]}
         self.installer_faux(rendu=RENDU)
-        with mock.patch.object(controles, "_fiche_validee", return_value=(fiche, exigences)):
+        with mock.patch.object(controles, "fiche_validee", return_value=(fiche, exigences)):
             m = self.analyser(registres=["jfrog.example.com"])
         self.assertEqual((m["registres"], [c["controle"] for c in m["controles"]]), (["jfrog.example.com"], ["palier_kubernetes"] * 3))
 
