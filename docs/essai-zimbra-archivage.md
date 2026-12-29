@@ -84,8 +84,17 @@ Installez d'abord les skills, dans l'outil que vous utilisez.
 - Dans la version 2 d'opencode, la ligne s'écrit `"skills": ["~/essai-raton/Raton/plugin/skills"]`.
 - **Retirez `raton:` des commandes de ce guide** : `/raton:dat intention …` devient `/dat intention …`.
 - opencode demande l'accès aux fichiers situés hors du dossier ouvert, ceux de Raton et la fiche : acceptez.
+- Restez dans l'agent `build`, celui par défaut : `plan` n'a pas le droit d'écrire les fichiers du dossier.
 
 ✔ En tapant `/`, vous voyez les trois skills : `qualification`, `dat` et `matrice-flux`.
+
+**Vérifiez que les scripts de Raton tournent sur votre poste.** Les skills les lancent, dans les deux outils, et ils ont besoin de deux paquets Python que `uv` télécharge la première fois :
+
+```bash
+uv run ~/essai-raton/Raton/plugin/scripts/qualification.py calculer ~/essai-raton/Raton/corpus/reservation-vehicules/qualification.yaml
+```
+
+✔ La commande affiche un palier et des contrôles. Si votre poste ne joint pas PyPI, définissez avant `UV_DEFAULT_INDEX=https://jfrog.example.com/artifactory/api/pypi/pypi/simple`, dans le terminal d'où vous lancez l'outil.
 
 Les skills n'ont encore jamais été essayés dans opencode, ni avec un autre modèle que Claude. Notez les questions mal posées et les règles non suivies, par exemple un skill qui lit le code pendant l'étape 1.2.
 
