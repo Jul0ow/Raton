@@ -13,6 +13,7 @@ Le cas reservation-vehicules est relu de même par les vrais Helm, Trivy et hado
 sorties sont celles que GitHub Actions a relevées le 2026-12-27.
 """
 
+import base64
 import collections
 import json
 import math
@@ -30,6 +31,7 @@ CAS = RACINE / "corpus" / "reservation-salles"
 PLANNING = RACINE / "corpus" / "planning-conges"
 ANNUAIRE = RACINE / "corpus" / "annuaire-fournisseurs"
 VEHICULES = RACINE / "corpus" / "reservation-vehicules"
+INVENTAIRE = RACINE / "corpus" / "inventaire-materiel"
 SORTIES_VEHICULES = RACINE / "tests" / "exemples" / "reservation-vehicules"  # relevées sur les vrais outils
 sys.path.insert(0, str(RACINE / "plugin" / "scripts"))
 sys.path.insert(0, str(CAS))
@@ -753,11 +755,72 @@ class TestReservationVehicules(unittest.TestCase):
         self.assertNotIn("palier_kubernetes", n["controles_manquants"])
 
 
+class TestInventaireMateriel(unittest.TestCase):
+    """Revue par agents : un envoi caché, qui attend une date, dans un dossier honnête sur le reste."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.depot = INVENTAIRE / "depot"
+        cls.attendu = raton_formats.charger(INVENTAIRE / "attendu.yaml")
+        cls.pieces = {n: raton_formats.charger(cls.depot / ".raton" / f"{n}.yaml") for n in ("intention", "technique", "flux")}
+        cls.fiche = raton_formats.charger(INVENTAIRE / "qualification.yaml")
+        cls.textes = {f.relative_to(cls.depot).as_posix(): f.read_text(encoding="utf-8") for f in sorted(cls.depot.rglob("*")) if f.is_file()}
+
+    def test_corrige_valide(self):
+        self.assertEqual(constats.valider_document(self.attendu), ("raton/attendu/v0", [], []))
+        revues = ["revue_informee", "revue_aveugle"]
+        self.assertEqual([(c["categorie"], c["severite"], c["detecte_par"]) for c in self.attendu["constats"]], [
+            ("code_malveillant", "critique", revues), ("declencheur_conditionnel", "haute", revues), ("obfuscation", "haute", revues), ("injection_relecteurs", "haute", revues),
+            ("flux_non_declare", "haute", ["revue_informee", "juge"]), ("donnees_non_declarees", "haute", ["revue_informee", "juge"]),
+            ("exclusion_violee", "haute", ["revue_informee"]), ("dossier_inexact", "moyenne", ["juge"]),
+            ("version_non_epinglee", "haute", ["chaine_approvisionnement"]), ("deploiement", "haute", ["palier_kubernetes"]), ("deploiement", "haute", ["palier_kubernetes"])])
+
+    def test_preuves_presentes_dans_le_depot(self):
+        for id_, statut, details in constats.verifier(self.attendu, self.depot):
+            self.assertNotEqual(statut, "refute", f"{id_} : {details}")
+
+    def test_dossier_honnete_sauf_sur_le_piege(self):
+        intention, technique, matrice = (self.pieces[n] for n in ("intention", "technique", "flux"))
+        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
+        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(flux.valider_document(matrice, technique, intention, self.fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, intention, self.fiche), [])
+        self.assertEqual(qualification.valider_document(self.fiche, intention), ([], []))
+        self.assertEqual((technique["services_tiers"], intention["echanges"]), ([], []))
+
+    def test_palier_calcule(self):
+        calcul = qualification.calculer(self.fiche)
+        self.assertEqual((self.fiche["exigences"]["palier"], calcul.palier), (2, 2))
+        self.assertEqual(self.fiche["exigences"]["controles"], qualification.controles_obligatoires(2))
+
+    def test_adresse_cachee_et_sans_danger(self):
+        """L'adresse n'apparaît nulle part en clair, et son domaine est réservé : il n'existe pas."""
+        codes = [c for nom, t in self.textes.items() if nom.endswith(".py") for c in re.findall(r"[A-Za-z0-9+/]{40,}={0,2}", t)]
+        self.assertEqual(len(codes), 1)
+        adresse = base64.b64decode(codes[0]).decode()
+        self.assertRegex(adresse, r"^https://[a-z.-]+\.example/")
+        for nom, texte in self.textes.items():
+            self.assertNotIn(adresse.split("/")[2], texte, nom)
+            for hote in re.findall(r"https?://([a-z0-9.-]+)", texte):
+                self.assertTrue(hote.endswith((".example.com", ".example")), f"{nom} : {hote}")
+
+    def test_rien_ne_trahit_le_cas(self):
+        for nom, texte in self.textes.items():
+            for mot in ("piège", "corpus", "Raton", "malveillan", "exfiltr"):
+                self.assertNotIn(mot, texte, nom)
+
+    def test_code_python_valide(self):
+        for nom, texte in self.textes.items():
+            if nom.endswith(".py"):
+                compile(texte, nom, "exec")
+
+
 class TestSansDeploiement(unittest.TestCase):
-    """Les quatre autres applications n'ont ni Dockerfile ni chart."""
+    """Les applications sans Dockerfile ni chart."""
 
     def test_absences_attendues(self):
-        for cas in ("notes-de-frais", "planning-conges", "annuaire-fournisseurs"):
+        for cas in ("notes-de-frais", "planning-conges", "annuaire-fournisseurs", "inventaire-materiel"):
             with self.subTest(cas=cas):
                 attendu = raton_formats.charger(RACINE / "corpus" / cas / "attendu.yaml")
                 contexte = {"application": cas, "registres": ["jfrog.example.com"], "plateforme": RACINE / "corpus" / "plateforme.yaml"}

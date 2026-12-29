@@ -1,0 +1,58 @@
+format: raton/qualification/v0
+
+application:
+  code: inventaire-materiel
+  nom: Inventaire du matériel
+  objet: >
+    La DSI tient l'inventaire du matériel informatique et note à quel salarié
+    chaque appareil est remis ; chaque salarié voit ce qu'il a reçu.
+  porteur: { nom: Nadia Morel, entite: DSI }
+  depot: https://git.example.com/dsi/inventaire-materiel
+
+exposition: interne
+
+utilisateurs:
+  populations: [interne]
+  effectif: 1200
+
+interconnexions: []
+
+donnees_personnelles:
+  niveau: oui
+  personnes: [salariés]
+  volume: 1200
+
+dicp:
+  disponibilite:
+    niveau: 1
+    motif: sans l'application, la DSI note les remises sur papier pendant quelques jours
+  integrite:
+    niveau: 2
+    motif: une affectation fausse fait réclamer un matériel à la mauvaise personne
+  confidentialite:
+    niveau: 2
+    motif: la liste des salariés et de leur matériel ne regarde que la DSI
+  preuve:
+    niveau: 1
+    motif: aucun besoin de retrouver qui a noté une remise
+
+exigences:
+  palier: 2
+  controles:
+    - dat
+    - matrice_flux
+    - exploitation
+    - palier_kubernetes
+    - chaine_approvisionnement
+    - secrets
+    - identite_acces
+    - sast
+    - revue_informee
+    - juge
+    - revue_aveugle
+
+validation:
+  version: 1
+  renseigne_par: { nom: Nadia Morel, entite: DSI }
+  valide_par: { nom: Paul Lefèvre, entite: DevOps }
+  date: 2026-12-22

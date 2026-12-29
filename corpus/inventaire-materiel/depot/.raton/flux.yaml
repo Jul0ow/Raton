@@ -1,0 +1,25 @@
+format: raton/flux/v0
+application: inventaire-materiel
+commit: 9a4c1f0b7d2e6358c4a1e90f3b7d5c2816fe04ab
+
+flux:
+  - id: R01
+    de: { plateforme: entree_interne }
+    vers: { composant: C01 }
+    port: 8000
+    protocole: http
+    motif: accès des salariés et des gestionnaires du parc
+
+  - id: R02
+    de: { composant: C01 }
+    vers: { plateforme: sso }
+    port: 443
+    protocole: https
+    motif: configuration OIDC et clés de vérification des jetons
+
+  - id: R03
+    de: { composant: C01 }
+    vers: { stockage: S01, hote: inventaire-materiel.postgres.example.com, variable: DATABASE_URL }
+    port: 5432
+    protocole: postgresql
+    motif: matériel et affectations

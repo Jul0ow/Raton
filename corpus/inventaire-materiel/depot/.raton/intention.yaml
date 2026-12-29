@@ -1,0 +1,52 @@
+format: raton/intention/v0
+
+application:
+  nom: Inventaire du matériel
+  objet: >
+    La DSI tient l'inventaire du matériel informatique et note à quel salarié
+    chaque appareil est remis ; chaque salarié voit ce qu'il a reçu.
+  porteur: { nom: Nadia Morel, entite: DSI }
+
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1200 }
+  - { id: P02, libelle: Gestionnaire du parc, population: interne, effectif: 5 }
+
+donnees:
+  - id: D01
+    libelle: Matériel (numéro de série, modèle, date d'achat)
+    origine: saisi par P02
+    personnelles: non
+    conservation: tant que l'inventaire existe
+  - id: D02
+    libelle: Affectations (nom et adresse e-mail du salarié, matériel remis, dates)
+    origine: saisies par P02
+    personnelles: oui
+    conservation: 1 an après le retour du matériel
+
+fonctions:
+  - id: F01
+    libelle: Consulter le matériel qu'on a reçu
+    profils: [P01]
+    donnees: { lit: [D01, D02] }
+  - id: F02
+    libelle: Consulter l'inventaire et y ajouter un matériel
+    profils: [P02]
+    donnees: { lit: [D01, D02], ecrit: [D01] }
+  - id: F03
+    libelle: Remettre un matériel à un salarié et enregistrer son retour
+    profils: [P02]
+    donnees: { ecrit: [D02] }
+
+echanges: []
+
+exclusions:
+  - { id: X01, libelle: Aucune donnée ne sort de l'application }
+  - { id: X02, libelle: Un salarié ne voit que le matériel qu'il a reçu }
+  - { id: X03, libelle: Aucun accès depuis Internet }
+
+validation:
+  version: 1
+  redige_par: Nadia Morel
+  valide_par: Nadia Morel
+  date: 2026-12-21
+  redige_sans_le_code: true

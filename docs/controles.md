@@ -965,7 +965,7 @@ Le cas [`annuaire-fournisseurs`](../corpus/annuaire-fournisseurs/), une applicat
 
 `reservation-salles` attend aussi de ce contrôle son mot de passe en valeur par défaut (A02). Next.js est couvert par les exemples de test des règles, pas par un cas.
 
-Dans GitHub Actions, le vrai Opengrep relit les cinq cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Il relit aussi un petit dépôt témoin, écrit par ce script : un défaut dans chaque endroit qu'Opengrep saute par défaut (`vendor/`, `build/`, `dist/`, `tests/`, un dossier caché, un `.min.js`) et cent dans un fichier d'une seule ligne de 1 Mo. Tous doivent être signalés. Première mesure, le 2026-12-26 :
+Dans GitHub Actions, le vrai Opengrep relit tous les cas à chaque envoi, par le code du pipeline ([`ci/essayer_corpus.py`](../ci/essayer_corpus.py)), et le résultat est comparé aux corrigés. Il relit aussi un petit dépôt témoin, écrit par ce script : un défaut dans chaque endroit qu'Opengrep saute par défaut (`vendor/`, `build/`, `dist/`, `tests/`, un dossier caché, un `.min.js`) et cent dans un fichier d'une seule ligne de 1 Mo. Tous doivent être signalés. Première mesure, le 2026-12-26 :
 
 | Cas | Attendus de l'analyse statique | Trouvés | En trop | Durée |
 |---|---|---|---|---|
@@ -1178,7 +1178,7 @@ Une cinquième application, [`reservation-vehicules`](../corpus/reservation-vehi
 - des ressources différentes du dossier, et pas de sonde ;
 - à côté, un composant sain, qui ne doit déclencher aucun constat.
 
-Les quatre autres applications n'ont ni Dockerfile ni chart : leurs corrigés attendent les deux constats d'absence.
+Les autres applications n'ont ni Dockerfile ni chart : leurs corrigés attendent les deux constats d'absence.
 
 Mesure du 2026-12-27, par les vrais outils : les dix constats attendus de `reservation-vehicules` et les huit absences des autres cas sont trouvés, à la bonne sévérité, sans rien en trop ni aucune preuve contre le composant sain. Le premier essai avait deux alertes de trop, écartées depuis : deux `RUN` de suite, et l'absence de `securityContext`, qui répétait des réglages déjà cités. Comme pour Opengrep, ces applications sont petites et écrites par Raton : la mesure ne dit rien des fausses alertes sur un vrai chart.
 

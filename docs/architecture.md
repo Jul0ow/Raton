@@ -317,7 +317,7 @@ Composants transverses :
 | Palier Kubernetes : chart rendu par Helm, puis Trivy, hadolint et règles de Raton, essayés dans GitHub Actions | validé, construit |
 | Ressources, capacités et cycle de vie des données dans la partie technique du DAT | en place |
 | Notation de l'application : règle publique, script `note.py` | en place |
-| Corpus de test | cinq cas : `notes-de-frais`, `reservation-salles`, `planning-conges`, `annuaire-fournisseurs`, `reservation-vehicules` |
+| Corpus de test | six cas : `notes-de-frais`, `reservation-salles`, `planning-conges`, `annuaire-fournisseurs`, `reservation-vehicules`, `inventaire-materiel` |
 
 ## Rôles
 

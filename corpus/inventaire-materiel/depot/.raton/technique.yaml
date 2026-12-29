@@ -1,0 +1,38 @@
+format: raton/technique/v0
+
+source:
+  depot: https://git.example.com/dsi/inventaire-materiel
+  commit: 9a4c1f0b7d2e6358c4a1e90f3b7d5c2816fe04ab
+  langages: [python]
+  frameworks: [fastapi, sqlalchemy]
+
+composants:
+  - id: C01
+    nom: api
+    libelle: API de l'inventaire
+    role: api
+    technologie: python / fastapi
+    expose: interne
+    fonctions: [F01, F02, F03]
+    ressources: { instances: 2, cpu: 100m, cpu_max: 500m, memoire: 128Mi, memoire_max: 256Mi }
+
+stockages:
+  - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02], capacite: { initiale: 1Gi, par_an: 10Mi } }
+
+services_tiers: []
+
+authentification:
+  mecanisme: sso_entreprise
+  protocole: oidc
+  roles:
+    - { role: "tout utilisateur connecté (aucun rôle exigé)", profils: [P01] }
+    - { role: gestionnaire, profils: [P02] }
+
+cycle_de_vie:
+  - { donnee: D01, fin: aucune, precision: rien dans le code ne supprime un matériel }
+  - { donnee: D02, duree: 1 an après le retour du matériel, fin: suppression, mecanisme: composant, composant: C01, precision: à chaque démarrage de l'API }
+
+configuration:
+  variables: [OIDC_ISSUER, OIDC_AUDIENCE]
+  secrets:
+    - { nom: DATABASE_URL, provenance: gestionnaire_secrets }
