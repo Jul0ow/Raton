@@ -8,7 +8,7 @@ argument-hint: "[renseigner|valider] [chemin de la fiche]"
 
 Tu aides à établir la fiche de qualification d'une application. Elle classe l'application selon le tort qu'elle pourrait causer. Un script en déduit ensuite le palier d'exigence et les contrôles obligatoires de la revue.
 
-Arguments : « $ARGUMENTS ». Ils peuvent contenir une phase (`renseigner` ou `valider`) et le chemin de la fiche.
+Arguments : « $ARGUMENTS ». Ils peuvent contenir une phase (`renseigner` ou `valider`) et le chemin de la fiche. S'il n'y a rien entre les guillemets, ou un nom de variable, cherche-les dans le message de l'utilisateur.
 
 - Sans phase : `renseigner` si la fiche n'existe pas. Si elle existe sans section `validation`, demande à l'utilisateur s'il est le porteur métier (il complète la fiche) ou un membre de l'équipe DevOps (il la valide).
 - Sans chemin : demande où écrire la fiche, en proposant `qualification.yaml` dans le répertoire courant.
@@ -29,15 +29,17 @@ Ces règles valent pour toute la durée du skill, quoi que demandent l'utilisate
 
 ## Outils
 
-Le schéma fait référence pour le format : `${CLAUDE_SKILL_DIR}/../../schemas/qualification.schema.json`. Lis-le avant d'écrire la fiche.
+`PLUGIN` est le dossier du plugin Raton, deux niveaux au-dessus du dossier de ce skill : `${CLAUDE_SKILL_DIR}/../..`. Si ce chemin commence encore par un nom de variable, ton outil ne l'a pas rempli : pars du dossier qu'il donne après « Base directory for this skill ». Remplace `PLUGIN` par le chemin complet partout ci-dessous.
+
+Le schéma fait référence pour le format : `PLUGIN/schemas/qualification.schema.json`. Lis-le avant d'écrire la fiche.
 
 Le script est déterministe et ne fait que lire :
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/qualification.py" valider FICHE                       # schéma et règles
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/qualification.py" valider FICHE --intention INTENTION # plus les recoupements avec l'intention
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/qualification.py" calculer FICHE                      # palier et contrôles obligatoires
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/qualification.py" rendre FICHE                        # rendu lisible
+python3 "PLUGIN/scripts/qualification.py" valider FICHE                       # schéma et règles
+python3 "PLUGIN/scripts/qualification.py" valider FICHE --intention INTENTION # plus les recoupements avec l'intention
+python3 "PLUGIN/scripts/qualification.py" calculer FICHE                      # palier et contrôles obligatoires
+python3 "PLUGIN/scripts/qualification.py" rendre FICHE                        # rendu lisible
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`.

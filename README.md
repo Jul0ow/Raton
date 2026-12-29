@@ -1,6 +1,6 @@
 # Raton
 
-Bibliothèque de skills Claude Code pour relire du code non fiable avant sa mise en production : vérifier qu'une application est inoffensive, qu'elle fait ce que déclare sa documentation et qu'elle est déployable dans le SI (Kubernetes), puis produire un avis argumenté que l'entreprise peut signer, et une note qui motive le métier à améliorer son application.
+Bibliothèque de skills, pour Claude Code et opencode, qui aide à relire du code non fiable avant sa mise en production : vérifier qu'une application est inoffensive, qu'elle fait ce que déclare sa documentation et qu'elle est déployable dans le SI (Kubernetes), puis produire un avis argumenté que l'entreprise peut signer, et une note qui motive le métier à améliorer son application.
 
 Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l'[architecture](docs/architecture.md), qui schématise l'enchaînement des skills, les données qu'ils produisent et le rôle de chaque partie prenante.
 
@@ -8,7 +8,7 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 
 | Chemin | Rôle |
 |---|---|
-| `plugin/` | le plugin Claude Code `raton` : skills, schémas, scripts |
+| `plugin/` | le plugin Claude Code `raton` : skills, schémas, scripts ; opencode lit directement ses skills |
 | `plugin/skills/qualification/` | skill de qualification : entretien avec le métier, validation par l'équipe DevOps |
 | `plugin/skills/dat/` | skill de co-rédaction du DAT |
 | `plugin/skills/matrice-flux/` | skill de rédaction de la matrice de flux |
@@ -31,16 +31,34 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | `docs/` | feuille de route, [architecture](docs/architecture.md), [contrôles déterministes](docs/controles.md), [page pour l'auteur sur le Dockerfile et le chart](docs/dockerfile-et-chart.md), [essai complet, pas à pas](docs/essai-zimbra-archivage.md) et formats ([qualification](docs/formats/qualification.md), [DAT](docs/formats/dat.md), [matrice de flux](docs/formats/flux.md), [constats](docs/formats/constats.md), [note](docs/formats/note.md)) |
 | `tests/` | tests des schémas, du script et du corpus |
 
-## Utiliser le plugin en local
+## Installer les skills
 
-Dans Claude Code :
+**Dans Claude Code**, l'une après l'autre. À la place de `Jul0ow/Raton`, vous pouvez donner le chemin complet d'une copie locale.
 
 ```
-/plugin marketplace add /chemin/vers/Raton
+/plugin marketplace add Jul0ow/Raton
+```
+
+```
 /plugin install raton@raton
 ```
 
-Les skills se lancent ainsi :
+**Dans opencode**, qui ne lit pas les plugins de Claude Code mais lit leurs skills : gardez une copie complète de ce dépôt, car les skills se servent de ses scripts, et indiquez-la dans `~/.config/opencode/opencode.json`.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": { "paths": ["/chemin/vers/Raton/plugin/skills"] }
+}
+```
+
+- Dans la version 2 d'opencode, la ligne s'écrit `"skills": ["/chemin/vers/Raton/plugin/skills"]`.
+- Les commandes n'ont pas de préfixe : `/raton:dat` devient `/dat`.
+- opencode demande l'accès aux fichiers de Raton, situés hors du dossier ouvert : acceptez.
+- **N'ouvrez pas sans précaution un dépôt que vous ne connaissez pas** : opencode exécute à son démarrage les plugins que ce dépôt contient (`.opencode/`, `opencode.json`). Les skills actuels ne le demandent à personne : chaque auteur ouvre sa propre application.
+
+## Lancer les skills
+
 
 - `/raton:qualification` (ou `/raton:qualification renseigner`, `/raton:qualification valider <fiche>`), hors du dépôt de l'application : la fiche appartient à l'équipe DevOps ;
 - `/raton:dat <fiche de qualification>` (ou `/raton:dat intention <fiche>`, `/raton:dat technique <fiche>`), depuis le dépôt de l'application à décrire ;

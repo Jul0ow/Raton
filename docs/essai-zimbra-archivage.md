@@ -13,7 +13,7 @@ L'image n'a jamais été construite. Betterleaks, osv-scanner et la recherche de
 
 | Étape | Où | Ce que vous obtenez |
 |---|---|---|
-| [1. Le dossier](#1-le-dossier) | Claude Code | fiche validée, `.raton/` complet |
+| [1. Le dossier](#1-le-dossier) | Claude Code ou opencode | fiche validée, `.raton/` complet |
 | [2. L'image](#2-limage-doutillage) | votre poste | l'image d'outillage |
 | [3. L'essai à blanc](#3-lessai-à-blanc-sur-votre-poste) | votre poste | les premiers rapports et la note, sans GitLab |
 | [4. JFrog et le cluster](#4-jfrog-et-le-cluster) | JFrog, Kubernetes | les dépôts et les deux runners |
@@ -28,7 +28,7 @@ L'essai s'arrête à une note **provisoire**. La revue par agents, l'identité e
 
 ## Avant de commencer
 
-**Il vous faut** : Claude Code, git, Docker et [uv](https://docs.astral.sh/uv/) sur votre poste. Pour les étapes 4 à 6 : le droit de créer des dépôts dans JFrog, des namespaces dans le cluster et des projets dans GitLab.
+**Il vous faut** : Claude Code ou opencode, git, Docker et [uv](https://docs.astral.sh/uv/) sur votre poste. Pour les étapes 4 à 6 : le droit de créer des dépôts dans JFrog, des namespaces dans le cluster et des projets dans GitLab.
 
 **Une deuxième personne, quelques minutes** : celui qui valide la fiche ne peut pas être celui qui l'a remplie, et Raton le vérifie.
 
@@ -60,16 +60,38 @@ git -C Raton remote set-url --push origin interdit && git -C zimbra-archivage re
 
 ## 1. Le dossier
 
-Dans Claude Code, installez le plugin :
+Installez d'abord les skills, dans l'outil que vous utilisez.
+
+**Claude Code** :
 
 ```
 /plugin marketplace add Jul0ow/Raton
+```
+
+```
 /plugin install raton@raton
 ```
 
+**opencode** : il ne lit pas les plugins de Claude Code, mais il lit leurs skills. Ajoutez `skills` à `~/.config/opencode/opencode.json`, puis relancez opencode :
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": { "paths": ["~/essai-raton/Raton/plugin/skills"] }
+}
+```
+
+- Dans la version 2 d'opencode, la ligne s'écrit `"skills": ["~/essai-raton/Raton/plugin/skills"]`.
+- **Retirez `raton:` des commandes de ce guide** : `/raton:dat intention …` devient `/dat intention …`.
+- opencode demande l'accès aux fichiers situés hors du dossier ouvert, ceux de Raton et la fiche : acceptez.
+
+✔ En tapant `/`, vous voyez les trois skills : `qualification`, `dat` et `matrice-flux`.
+
+Les skills n'ont encore jamais été essayés dans opencode, ni avec un autre modèle que Claude. Notez les questions mal posées et les règles non suivies, par exemple un skill qui lit le code pendant l'étape 1.2.
+
 ### 1.1 La fiche de qualification
 
-Ouvrez Claude Code dans `~/essai-raton/revue`, puis répondez **comme le métier**, sans parler du code :
+Ouvrez votre outil dans `~/essai-raton/revue`, puis répondez **comme le métier**, sans parler du code :
 
 ```
 /raton:qualification renseigner zimbra-archivage/qualification.yaml
@@ -88,7 +110,7 @@ Puis la deuxième personne valide, **comme l'équipe DevOps** :
 
 ### 1.2 L'intention
 
-Ouvrez une **nouvelle session** de Claude Code dans `~/essai-raton/intention`, un dossier vide. L'intention doit venir de vous et pas du code : c'est à elle que la revue comparera le code.
+Ouvrez une **nouvelle session** dans `~/essai-raton/intention`, un dossier vide. L'intention doit venir de vous et pas du code : c'est à elle que la revue comparera le code.
 
 ```
 /raton:dat intention ~/essai-raton/revue/zimbra-archivage/qualification.yaml
@@ -502,6 +524,8 @@ kubectl -n zimbra-archivage exec deploy/zimbra-archivage-backend -- python -c "i
 
 | Ce que vous voyez | Cause probable |
 |---|---|
+| opencode : les skills n'apparaissent pas | chemin de `skills`, ou forme de la ligne selon la version |
+| Un skill ne trouve pas `/../../scripts/…` | copie de Raton trop ancienne : `git -C ~/essai-raton/Raton pull` |
 | `Insufficient permissions to set pipeline variables` | rôle minimal des variables ([étape 5](#5-gitlab), point 4) |
 | Aucun job dans le pipeline | une des quatre variables obligatoires manque |
 | Le job attend sans démarrer | étiquette du runner, ou runner protégé et branche qui ne l'est pas |
@@ -521,4 +545,5 @@ Par message, sans nom d'hôte interne ni secret. Pas dans le dépôt GitHub de R
 2. **`execution.yaml`** des deux applications.
 3. **Les fausses alertes** : le constat, et pourquoi il est faux.
 4. **Ce que Raton a manqué** et que vous connaissez dans votre code.
-5. **Les questions mal posées** par les skills : celles que vous n'avez pas comprises, ou qui ne s'appliquaient pas.
+5. **L'outil et le modèle** employés à l'étape 1.
+6. **Les questions mal posées** par les skills : celles que vous n'avez pas comprises, ou qui ne s'appliquaient pas.
