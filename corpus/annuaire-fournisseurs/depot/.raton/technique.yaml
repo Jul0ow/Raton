@@ -1,4 +1,4 @@
-format: raton/technique/v0
+format: raton/technique/v1
 
 source:
   depot: https://git.example.com/achats/annuaire-fournisseurs
@@ -20,7 +20,13 @@ stockages:
   - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02, D03], capacite: { initiale: 1Gi, par_an: 100Mi } }
 
 services_tiers:
-  - { id: T01, libelle: Médiathèque de la Communication, usage: téléchargement des logos, echanges: [E01] }
+  - id: T01
+    libelle: Médiathèque de la Communication
+    usage: téléchargement des logos
+    nature: api
+    acces: lecture
+    preuves: [{ fichier: vendor/logos/client.py, ligne: 19 }]
+    interconnexions: [I01]
 
 authentification:
   mecanisme: sso_entreprise

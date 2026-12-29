@@ -5,18 +5,19 @@
 # ///
 """Matrice de flux : validation, écarts avec le dossier, rendu lisible, politiques réseau.
 
-  flux.py valider FLUX [--dossier REP] [--qualification FICHE]   schéma, règles et références
-  flux.py ecarts FLUX [--dossier REP] [--qualification FICHE]    flux non déclarés, échanges sans flux…
-  flux.py rendre FLUX [--dossier REP]                            rendu Markdown, pour l'auteur et l'équipe DevOps
-  flux.py egress FLUX                                            destinations hors du namespace, pour un proxy ou un pare-feu
-  flux.py generer FLUX --dossier REP --plateforme PLATEFORME     politiques réseau à appliquer au déploiement
+  flux.py valider FLUX [--dossier REP] [--fiche FICHE]         schéma, règles et références
+  flux.py ecarts FLUX [--dossier REP] [--fiche FICHE]          flux non déclarés, interconnexions sans flux…
+  flux.py rendre FLUX [--dossier REP]                          rendu Markdown, pour l'auteur et l'équipe DevOps
+  flux.py egress FLUX                                          destinations hors du namespace, pour un proxy ou un pare-feu
+  flux.py generer FLUX --dossier REP --plateforme PLATEFORME   politiques réseau à appliquer au déploiement
                      [--namespace NS]
 
-REP est le répertoire .raton (intention.yaml, technique.yaml). La plateforme est l'ensemble
-des services communs que l'équipe DevOps fournit à toutes les applications : entrées des
-utilisateurs, SSO, secrets, journalisation, supervision, DNS. La matrice vient de l'auteur :
-c'est une donnée non fiable, que le script ne fait qu'analyser. Les politiques générées
-refusent tout par défaut : un flux absent de la matrice est bloqué.
+REP est le répertoire .raton, où se trouve technique.yaml ; FICHE, la fiche de qualification,
+dans le dépôt de l'équipe DevOps. La plateforme est l'ensemble des services communs que cette
+équipe fournit à toutes les applications : entrées des utilisateurs, SSO, secrets,
+journalisation, supervision, DNS. La matrice vient de l'auteur : c'est une donnée non fiable,
+que le script ne fait qu'analyser. Les politiques générées refusent tout par défaut : un flux
+absent de la matrice est bloqué.
 """
 
 from __future__ import annotations
@@ -28,9 +29,10 @@ from pathlib import Path
 
 import yaml
 
-from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte
+import qualification
+from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte, non_conforme
 
-FORMAT = "raton/flux/v0"
+FORMAT = "raton/flux/v1"
 FORMAT_PLATEFORME = "raton/plateforme/v0"
 
 NATURES = ("composant", "stockage", "service", "systeme", "plateforme")
@@ -87,7 +89,7 @@ def hors_namespace(ext):
 
 def tiers(ext):
     """Système que l'application ne possède pas, hors services de la plateforme : un
-    tel flux doit renvoyer à un échange et à une interconnexion."""
+    tel flux doit renvoyer à une interconnexion de la fiche."""
     return "service" in ext or "systeme" in ext
 
 
@@ -143,9 +145,9 @@ def coherence(doc):
     return erreurs, avert
 
 
-def references(doc, technique=None, intention=None, qualification=None):
-    """Références vers la partie technique (C, S, T), l'intention (E) et la fiche de
-    qualification (I). Renvoie la liste des erreurs."""
+def references(doc, technique=None, fiche=None):
+    """Références vers la partie technique (C, S, T) et la fiche de qualification (I).
+    Renvoie la liste des erreurs."""
     erreurs = []
     connus = {}
     if technique is not None:
@@ -154,8 +156,7 @@ def references(doc, technique=None, intention=None, qualification=None):
             "stockage": set(ids(technique["stockages"])),
             "service": set(ids(technique["services_tiers"])),
         }
-    echanges = set(ids(intention["echanges"])) if intention is not None else None
-    inter = set(ids(qualification["interconnexions"])) if qualification is not None else None
+    inter = set(ids(fiche["interconnexions"])) if fiche is not None else None
     sans_nom = {s["id"] for s in technique["stockages"] if "nom" not in s} if technique is not None else set()
     for f in doc["flux"]:
         nom = f"flux {f['id']}"
@@ -165,35 +166,32 @@ def references(doc, technique=None, intention=None, qualification=None):
                     erreurs.append(f"{nom} : {ext[n]} absent de la partie technique")
             if dans_le_namespace(ext) and ident(ext) in sans_nom:
                 erreurs.append(f"{nom} : {ident(ext)} est déployé dans le namespace, il lui faut un nom dans la partie technique")
-        if echanges is not None:
-            erreurs += [f"{nom} : échange {e} absent de l'intention" for e in f.get("echanges", []) if e not in echanges]
         if inter is not None:
             erreurs += [f"{nom} : interconnexion {i} absente de la fiche de qualification" for i in f.get("interconnexions", []) if i not in inter]
     if technique is not None and doc["commit"] != technique["source"]["commit"]:
         erreurs.append(f"commit : {doc['commit']}, alors que la partie technique décrit {technique['source']['commit']}")
-    if qualification is not None and doc["application"] != qualification["application"]["code"]:
-        erreurs.append(f"application : « {doc['application']} » au lieu de « {qualification['application']['code']} », le code de la fiche de qualification")
+    if fiche is not None and doc["application"] != fiche["application"]["code"]:
+        erreurs.append(f"application : « {doc['application']} » au lieu de « {fiche['application']['code']} », le code de la fiche de qualification")
     return erreurs
 
 
-def valider_document(doc, technique=None, intention=None, qualification=None):
+def valider_document(doc, technique=None, fiche=None):
     """Renvoie (erreurs, avertissements)."""
     _, erreurs = erreurs_schema(doc, (FORMAT,))
     if erreurs:  # les règles supposent un document conforme au schéma
         return erreurs, []
     erreurs, avert = coherence(doc)
-    return erreurs + references(doc, technique, intention, qualification), avert
+    return erreurs + references(doc, technique, fiche), avert
 
 
 # --- Écarts ------------------------------------------------------------------
 
 
-def ecarts(doc, technique=None, intention=None, qualification=None):
+def ecarts(doc, technique=None, fiche=None):
     """Points à examiner, constatés par jeu de références : ce ne sont pas des erreurs
     de format. Chaque écart est un couple (code, message)."""
     res = []
     flux = sorted(doc["flux"], key=lambda f: f["id"])
-    prevues = {e["id"]: set(e.get("interconnexions", [])) for e in intention["echanges"]} if intention else {}
 
     for f in flux:
         extremites = (f["de"], f["vers"])
@@ -204,32 +202,20 @@ def ecarts(doc, technique=None, intention=None, qualification=None):
                 reseau = ipaddress.ip_network(e["cidr"])
                 if reseau.prefixlen < PREFIXE_MIN[reseau.version]:
                     res.append(("bloc_large", f"{resume(f)} : le bloc {e['cidr']} couvre {reseau.num_addresses} adresses"))
-        if any(tiers(e) for e in extremites):
-            if intention is not None and not f.get("echanges"):
-                res.append(("flux_sans_echange", f"{resume(f)} : ne renvoie à aucun échange de l'intention"))
-            if qualification is not None and not f.get("interconnexions"):
-                res.append(("flux_sans_interconnexion", f"{resume(f)} : ne renvoie à aucune interconnexion de la fiche de qualification"))
-        if intention is not None and qualification is not None and f.get("echanges"):
-            attendues = set().union(*(prevues.get(e, set()) for e in f["echanges"]))
-            hors = [i for i in f.get("interconnexions", []) if i not in attendues]
-            if attendues and hors:
-                res.append((
-                    "interconnexion_hors_echange",
-                    f"{resume(f)} : passe par {', '.join(hors)}, que ses échanges ({', '.join(f['echanges'])}) ne citent pas",
-                ))
-        if qualification is not None and f["de"].get("plateforme") == "entree_externe" and qualification["exposition"] != "externe":
+        if fiche is not None and any(tiers(e) for e in extremites) and not f.get("interconnexions"):
+            res.append(("flux_sans_interconnexion", f"{resume(f)} : ne renvoie à aucune interconnexion de la fiche de qualification"))
+        if fiche is not None and f["de"].get("plateforme") == "entree_externe" and fiche["exposition"] != "externe":
             res.append(("exposition_sous_evaluee", f"{resume(f)} : connexions depuis l'extérieur, alors que la fiche de qualification déclare une exposition interne"))
 
-    if intention is not None:
-        cites = {e for f in flux for e in f.get("echanges", [])}
-        for e in intention["echanges"]:
-            if e["id"] not in cites:
-                res.append(("echange_sans_flux", f"{e['id']} ({e['partenaire']}) : aucun flux ne le réalise ; les politiques générées le bloqueraient"))
-    if qualification is not None:
+    if fiche is not None:
         cites = {i for f in flux for i in f.get("interconnexions", [])}
-        for i in qualification["interconnexions"]:
+        for i in fiche["interconnexions"]:
             if i["id"] not in cites:
-                res.append(("interconnexion_sans_flux", f"{i['id']} ({i['systeme']}) : aucun flux n'y passe ; si elle ne sert pas, elle ne doit pas recevoir de droits"))
+                res.append((
+                    "interconnexion_sans_flux",
+                    f"{i['id']} ({i['systeme']}) : aucun flux n'y passe ; les politiques générées la bloqueraient, "
+                    "et si elle ne sert pas, elle ne doit pas recevoir de droits",
+                ))
     if technique is not None:
         utilises = {(n, ext[n]) for f in flux for ext in (f["de"], f["vers"]) for n in ("stockage", "service") if n in ext}
         for s in technique["stockages"]:
@@ -284,12 +270,7 @@ def rendre(doc, technique=None):
         return texte
 
     def renvois(f):
-        r = []
-        if f.get("echanges"):
-            r.append("échange " + ", ".join(f["echanges"]))
-        if f.get("interconnexions"):
-            r.append("interconnexion " + ", ".join(f["interconnexions"]))
-        return " ; ".join(r) or "—"
+        return "interconnexion " + ", ".join(f["interconnexions"]) if f.get("interconnexions") else "—"
 
     grille = []
     if technique is not None:
@@ -556,22 +537,14 @@ def _conforme(chemin, format_):
     doc = charger(chemin)
     _, erreurs = erreurs_schema(doc, (format_,))
     if erreurs:
-        raise ErreurFormat(f"{chemin} : non conforme au schéma {format_}")
+        raise non_conforme(chemin, doc, f"non conforme au schéma {format_}")
     return doc
 
 
-def _dossier(rep):
-    """(technique, intention) du répertoire .raton, chacune None si absente."""
-    if rep is None:
-        return None, None
-    rep = Path(rep)
-    technique = _conforme(rep / "technique.yaml", "raton/technique/v0") if (rep / "technique.yaml").exists() else None
-    intention = _conforme(rep / "intention.yaml", "raton/intention/v0") if (rep / "intention.yaml").exists() else None
-    return technique, intention
-
-
-def _qualification(chemin):
-    return _conforme(Path(chemin), "raton/qualification/v0") if chemin else None
+def _technique(rep):
+    """Partie technique du répertoire .raton, None si elle est absente."""
+    chemin = Path(rep) / "technique.yaml" if rep is not None else None
+    return _conforme(chemin, "raton/technique/v1") if chemin is not None and chemin.exists() else None
 
 
 def _flux_valide(chemin):
@@ -583,8 +556,7 @@ def _flux_valide(chemin):
 
 
 def _cmd_valider(args):
-    technique, intention = _dossier(args.dossier)
-    erreurs, avert = valider_document(charger(Path(args.flux)), technique, intention, _qualification(args.qualification))
+    erreurs, avert = valider_document(charger(Path(args.flux)), _technique(args.dossier), qualification.charger_fiche(args.fiche))
     print(f"{'✗' if erreurs else '✓'} {args.flux}")
     for e in erreurs:
         print(f"  erreur : {e}")
@@ -595,12 +567,11 @@ def _cmd_valider(args):
 
 def _cmd_ecarts(args):
     doc = _flux_valide(Path(args.flux))
-    technique, intention = _dossier(args.dossier)
-    qualification = _qualification(args.qualification)
-    erreurs = references(doc, technique, intention, qualification)
+    technique, fiche = _technique(args.dossier), qualification.charger_fiche(args.fiche)
+    erreurs = references(doc, technique, fiche)
     if erreurs:
         raise ErreurFormat("références invalides, lancer d'abord « flux.py valider » avec les mêmes options")
-    liste = ecarts(doc, technique, intention, qualification)
+    liste = ecarts(doc, technique, fiche)
     for code, message in liste:
         print(f"[{code}] {message}")
     print(f"{len(liste)} écart(s)")
@@ -608,7 +579,7 @@ def _cmd_ecarts(args):
 
 
 def _cmd_rendre(args):
-    technique, _ = _dossier(args.dossier)
+    technique = _technique(args.dossier)
     sys.stdout.write(rendre(_flux_valide(Path(args.flux)), technique))
     return 0
 
@@ -626,7 +597,7 @@ def _cmd_egress(args):
 
 def _cmd_generer(args):
     doc = _flux_valide(Path(args.flux))
-    technique, _ = _dossier(args.dossier)
+    technique = _technique(args.dossier)
     if technique is None:
         raise ErreurFormat(f"{args.dossier} : technique.yaml absent ; il donne le nom des composants")
     if erreurs := references(doc, technique):
@@ -650,13 +621,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="flux.py", description=__doc__.split("\n\n")[0])
     sous = parser.add_subparsers(dest="commande", required=True)
     for nom, func, aide in (
-        ("valider", _cmd_valider, "valider la matrice, et ses références avec --dossier et --qualification"),
+        ("valider", _cmd_valider, "valider la matrice, et ses références avec --dossier et --fiche"),
         ("ecarts", _cmd_ecarts, "écarts entre la matrice, le dossier et la fiche de qualification"),
     ):
         p = sous.add_parser(nom, help=aide)
         p.add_argument("flux")
-        p.add_argument("--dossier", help="répertoire .raton : intention.yaml et technique.yaml")
-        p.add_argument("--qualification", help="fiche de qualification validée")
+        p.add_argument("--dossier", help="répertoire .raton : technique.yaml")
+        p.add_argument("--fiche", help="fiche de qualification")
         p.set_defaults(func=func)
     p = sous.add_parser("rendre", help="rendre la matrice en Markdown")
     p.add_argument("flux")

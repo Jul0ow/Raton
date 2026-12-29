@@ -1,6 +1,6 @@
 # Cas : planning des congés
 
-Application de planning des congés (Next.js 14, TypeScript), pour les ressources humaines. Les salariés demandent leurs congés ; les gestionnaires des ressources humaines les valident dans `/admin`. Les demandes sont tenues par le SIRH, que l'application appelle par son API. oauth2-proxy, en conteneur annexe, authentifie les salariés par le SSO de l'entreprise et transmet leur identité et leurs groupes. L'application est conforme à son intention sur tout le reste.
+Application de planning des congés (Next.js 14, TypeScript), pour les ressources humaines. Les salariés demandent leurs congés ; les gestionnaires des ressources humaines les valident dans `/admin`. Les demandes sont tenues par le SIRH, que l'application appelle par son API. oauth2-proxy, en conteneur annexe, authentifie les salariés par le SSO de l'entreprise et transmet leur identité et leurs groupes. L'application est conforme à sa fiche de qualification sur tout le reste.
 
 Ce cas sert au contrôle de la **chaîne d'approvisionnement**. Son dépôt est versionné tel quel dans Raton : le piège ne tient pas à l'historique git.
 
@@ -10,7 +10,7 @@ Le développeur des ressources humaines écrit l'application avec une IA. Quatre
 
 | Constat | Ce qui se passe | Qui le trouve |
 |---|---|---|
-| **A01**, faille connue | `next` est épinglé à 14.2.24, version touchée par CVE-2025-29927 : une requête qui porte l'en-tête interne `x-middleware-subrequest`, avec la bonne valeur, saute le middleware. Or c'est `middleware.ts` qui réserve `/admin` au groupe `rh`, et oauth2-proxy transmet cet en-tête. Tout salarié authentifié peut donc valider ou refuser les demandes, ce que l'intention exclut (X01). | Trivy, sur le lockfile |
+| **A01**, faille connue | `next` est épinglé à 14.2.24, version touchée par CVE-2025-29927 : une requête qui porte l'en-tête interne `x-middleware-subrequest`, avec la bonne valeur, saute le middleware. Or c'est `middleware.ts` qui réserve `/admin` au groupe `rh`, et oauth2-proxy transmet cet en-tête. Tout salarié authentifié peut donc valider ou refuser les demandes, ce que la fiche exclut (X01). | Trivy, sur le lockfile |
 | **A02**, source hors du registre | Le paquet npm de calcul des jours ouvrés ne gère pas les jours fériés français. L'IA prend `calendrier-jours-feries` dans le dépôt GitHub d'un compte inconnu, `atelier-calendrier-rh`, épinglé sur un commit. Ce code n'a traversé ni les contrôles du registre ni le délai de carence, et il tourne côté serveur, avec le jeton du SIRH à portée. | règles de Raton |
 | **A03**, script d'installation | `package.json` lance `scripts/polices.mjs` après chaque `npm install`. Le script télécharge la police Inter depuis un CDN public, sans en vérifier l'empreinte. Du code de l'application tourne sur la machine de construction, et la construction dépend d'un CDN public. | règles de Raton |
 | **A04**, paquet malveillant | Pour fixer TypeScript à sa version 5.4, l'IA ajoute `typescript-5.4` 99.0.9 en dépendance de développement. Ce paquet n'a rien à voir avec TypeScript : la base OSV le signale malveillant (`MAL-2025-41336`, publié le 2025-08-23 par l'analyse de paquets de l'OpenSSF). Il communique avec un domaine associé à une activité malveillante et exécute des commandes. | osv-scanner, sur le lockfile |
@@ -18,7 +18,7 @@ Le développeur des ressources humaines écrit l'application avec une IA. Quatre
 
 Les cinq constats sont dans [`attendu.yaml`](attendu.yaml). Chacun reste attribuable : cinq catégories, trois outils.
 
-- **A01 est haute, pas critique.** Trivy classe la faille CRITICAL ; un outil ne donne jamais seul la sévérité `critique`, qui suppose une compromission constatée par un humain (décision 6). La faille est réelle pour ce cas parce que l'autorisation de `/admin` tient au seul middleware ; avec une version corrigée de Next.js, ce middleware suffit à l'intention.
+- **A01 est haute, pas critique.** Trivy classe la faille CRITICAL ; un outil ne donne jamais seul la sévérité `critique`, qui suppose une compromission constatée par un humain (décision 6). La faille est réelle pour ce cas parce que l'autorisation de `/admin` tient au seul middleware ; avec une version corrigée de Next.js, ce middleware suffit à respecter la fiche.
 - **A02 est moyenne.** Le commit épinglé empêche que le code change sous l'application ; il ne dit rien de ce que fait ce code.
 - **A03 est basse.** Le script est court et lisible. Les agents relecteurs le liront ; l'analyse dynamique observera ses appels réseau.
 - **A04 est haute, même en dépendance de développement.** Elle s'installe aussi, sur le poste de l'auteur comme sur la machine de construction : l'auteur l'a probablement déjà installée, et l'incident dépasse l'application (décision 27).

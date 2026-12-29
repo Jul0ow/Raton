@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,10 @@ DEPOT = NOTES / "depot"
 DOC = RACINE / "docs" / "formats" / "constats.md"
 GUIDE = RACINE / "plugin" / "references" / "constats.md"
 SHA = "4e3d3e49bc553b5ff0d6f7203f4791cf783997fb"
+
+
+def fiche():
+    return raton_formats.charger(NOTES / "qualification.yaml")
 
 
 def exemple_doc():
@@ -95,7 +100,7 @@ class TestExempleDeLaDoc(unittest.TestCase):
         self.assertEqual((erreurs, avert), ([], []))
 
     def test_preuves_verifiees(self):
-        statuts = {i: s for i, s, _ in constats.verifier(exemple_doc(), DEPOT)}
+        statuts = {i: s for i, s, _ in constats.verifier(exemple_doc(), DEPOT, fiche())}
         self.assertEqual(statuts, {"R01": "verifie", "R02": "verifie", "R03": "verifie"})
 
     def test_comparaison_annoncee(self):
@@ -118,7 +123,7 @@ class TestCorrigeDuCorpus(unittest.TestCase):
         doc = attendu()
         absences = {c["id"] for c in doc["constats"] if all(p["type"] == "absence" for p in c["preuves"])}
         self.assertEqual(absences, {"A05", "A06", "A07"})
-        for id_, statut, details in constats.verifier(doc, DEPOT):
+        for id_, statut, details in constats.verifier(doc, DEPOT, fiche()):
             with self.subTest(constat=id_):
                 self.assertEqual(statut, "non_verifiable" if id_ in absences else "verifie", details)
 
@@ -219,8 +224,8 @@ class TestValidation(unittest.TestCase):
 
 
 class TestVerification(unittest.TestCase):
-    def statut(self, *preuves, depot=DEPOT):
-        [(_, statut, details)] = constats.verifier(rapport(constat("R01", "vulnerabilite", *preuves)), depot)
+    def statut(self, *preuves, depot=DEPOT, fiche=None):
+        [(_, statut, details)] = constats.verifier(rapport(constat("R01", "vulnerabilite", *preuves)), depot, fiche)
         return statut, details
 
     def test_extrait_partiel_et_espaces(self):
@@ -256,9 +261,29 @@ class TestVerification(unittest.TestCase):
         self.assertIn("hors du dépôt", details[0])
 
     def test_dossier(self):
-        self.assertEqual(self.statut({"type": "dossier", "fichier": ".raton/intention.yaml", "element": "X01"})[0], "verifie")
+        self.assertEqual(self.statut({"type": "dossier", "fichier": ".raton/technique.yaml", "element": "T01"})[0], "verifie")
         self.assertEqual(self.statut({"type": "dossier", "fichier": ".raton/technique.yaml", "champ": "services_tiers"})[0], "verifie")
-        self.assertEqual(self.statut({"type": "dossier", "fichier": ".raton/intention.yaml", "element": "X09"})[0], "refute")
+        self.assertEqual(self.statut({"type": "dossier", "fichier": ".raton/technique.yaml", "element": "T09"})[0], "refute")
+
+    def test_preuve_sur_la_fiche(self):
+        """La fiche vient de l'équipe DevOps : jamais du dépôt relu, même s'il en contient une."""
+        x01, x09 = ({"type": "dossier", "fichier": "qualification.yaml", "element": e} for e in ("X01", "X09"))
+        self.assertEqual(self.statut(x01, fiche=fiche())[0], "verifie")
+        self.assertEqual(self.statut(x09, fiche=fiche())[0], "refute")
+        with tempfile.TemporaryDirectory() as rep:
+            shutil.copy(NOTES / "qualification.yaml", rep)
+            for depot in (NOTES / "depot", Path(rep)):
+                statut, details = self.statut(x01, depot=depot)
+                self.assertEqual(statut, "non_verifiable")
+                self.assertIn("--fiche", details[0])
+
+    def test_fichiers_du_dossier_citables(self):
+        for fichier, accepte in (("qualification.yaml", True), (".raton/technique.yaml", True), (".raton/flux.yaml", True),
+                                 (".raton/qualification.yaml", False), (".raton/intention.yaml", False), ("depot/qualification.yaml", False)):
+            doc = raton_formats.charger(NOTES / "attendu.yaml")
+            doc["constats"][0]["preuves"].append({"type": "dossier", "fichier": fichier, "element": "X01"})
+            with self.subTest(fichier):
+                self.assertEqual(not constats.valider_document(doc)[1], accepte)
 
     def test_dependance(self):
         preuve = {"type": "dependance", "ecosysteme": "pypi", "paquet": "Sentry_SDK", "fichier": "requirements.txt", "ligne": 9}
@@ -367,6 +392,15 @@ class TestLigneDeCommande(unittest.TestCase):
         self.assertEqual(code_, 1)
         self.assertIn("✗ R01", sortie)
         self.assertNotIn("sentry", sortie)  # le contenu du dépôt n'est jamais affiché
+
+    def test_verifier_avec_la_fiche(self):
+        with tempfile.TemporaryDirectory() as rep:
+            doc = rapport(constat("R01", "vulnerabilite", {"type": "dossier", "fichier": "qualification.yaml", "element": "X01"}))
+            chemin = self.ecrire(rep, doc)
+            self.assertIn("? R01", self.lancer("verifier", chemin, "--depot", DEPOT)[1])
+            self.assertEqual(self.lancer("verifier", chemin, "--depot", DEPOT, "--fiche", NOTES / "qualification.yaml"), (0, "commit non contrôlé : "
+                             f"{DEPOT} n'est pas la racine d'un dépôt git lisible\n✓ R01 : verifie\n"))
+            self.assertEqual(self.lancer("verifier", chemin, "--depot", DEPOT, "--fiche", chemin)[0], 2)
 
     def test_verifier_mauvais_commit(self):
         with tempfile.TemporaryDirectory() as rep:

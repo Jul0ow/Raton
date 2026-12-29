@@ -6,7 +6,9 @@
 """Outils déterministes sur les constats (rapports de contrôle et corrigés du corpus).
 
   constats.py valider FICHIER…                 schéma et règles de cohérence
-  constats.py verifier FICHIER --depot DEPOT   les preuves citées existent-elles dans le dépôt ?
+  constats.py verifier FICHIER --depot DEPOT [--fiche FICHE]
+                                               les preuves citées existent-elles dans le dépôt,
+                                               ou dans la fiche de qualification ?
   constats.py comparer ATTENDU RAPPORT…        mesure de Raton sur un cas du corpus
 
 valider et verifier servent à la revue de toute application. comparer ne sert qu'au
@@ -28,9 +30,11 @@ import re
 import sys
 from pathlib import Path
 
+import qualification
 from raton_formats import ErreurFormat, charger, conforme, doublons, erreurs_schema
 
 FORMATS = ("raton/rapport/v0", "raton/attendu/v0")
+FICHE = "qualification.yaml"  # la fiche de qualification, telle qu'une preuve la cite
 MASQUE = "***"
 EXTRAIT_MIN = 5  # caractères significatifs : en deçà, un extrait se retrouve partout
 PLAGE_MAX = 200  # lignes
@@ -172,14 +176,19 @@ def _ids_du_fichier(valeur):
             yield from _ids_du_fichier(v)
 
 
-def _verifier_dossier(depot, p):
-    chemin, err = _fichier_du_depot(depot, p["fichier"])
-    if err:
-        return False, err
-    try:
-        contenu = charger(chemin)
-    except (ErreurFormat, OSError):
-        return False, "fichier du dossier illisible"
+def _verifier_dossier(depot, p, fiche=None):
+    if p["fichier"] == FICHE:  # elle vient de l'équipe DevOps, jamais du dépôt relu
+        if fiche is None:
+            return None, "fiche de qualification non fournie (--fiche)"
+        contenu = fiche
+    else:
+        chemin, err = _fichier_du_depot(depot, p["fichier"])
+        if err:
+            return False, err
+        try:
+            contenu = charger(chemin)
+        except (ErreurFormat, OSError):
+            return False, "fichier du dossier illisible"
     if "element" in p and p["element"] not in set(_ids_du_fichier(contenu)):
         return False, f"élément {p['element']} absent"
     if "champ" in p and not (isinstance(contenu, dict) and p["champ"] in contenu):
@@ -213,14 +222,15 @@ def _verifier_dependance(depot, p):
 VERIFICATEURS = {"code": _verifier_code, "dossier": _verifier_dossier, "dependance": _verifier_dependance}
 
 
-def verifier(doc, depot: Path):
+def verifier(doc, depot: Path, fiche=None):
     """Pour chaque constat : (id, statut, détails). Statut : verifie si toutes les
     preuves vérifiables le sont, refute si l'une est fausse, non_verifiable sinon."""
+    verificateurs = {**VERIFICATEURS, "dossier": functools.partial(_verifier_dossier, fiche=fiche)}
     resultats = []
     for c in doc["constats"]:
         details, ok, ko = [], 0, 0
         for i, p in enumerate(c["preuves"]):
-            fonction = VERIFICATEURS.get(p["type"])
+            fonction = verificateurs.get(p["type"])
             res, raison = fonction(depot, p) if fonction else (None, f"preuve {p['type']} non vérifiable ici")
             if res is True:
                 ok += 1
@@ -359,6 +369,7 @@ def _cmd_verifier(args):
     depot = Path(args.depot)
     if not depot.is_dir():
         raise ErreurFormat(f"{depot} : pas un répertoire")
+    fiche = qualification.charger_fiche(args.fiche)
     if "commit" in doc:
         sha = commit_du_depot(depot)
         if sha is None:
@@ -368,7 +379,7 @@ def _cmd_verifier(args):
             return 1
     code = 0
     symboles = {"verifie": "✓", "refute": "✗", "non_verifiable": "?"}
-    for id_, statut, details in verifier(doc, depot):
+    for id_, statut, details in verifier(doc, depot, fiche):
         if statut == "refute":
             code = 1
         print(f"{symboles[statut]} {id_} : {statut.replace('_', ' ')}")
@@ -410,6 +421,7 @@ def main(argv=None):
     p = sous.add_parser("verifier", help="vérifier les preuves dans le dépôt")
     p.add_argument("fichier")
     p.add_argument("--depot", required=True, help="racine du dépôt relu, au commit du rapport")
+    p.add_argument("--fiche", help="fiche de qualification, pour les preuves qui la citent")
     p.set_defaults(func=_cmd_verifier)
     p = sous.add_parser("comparer", help="mesurer Raton : comparer les rapports d'un cas du corpus à son corrigé")
     p.add_argument("attendu")

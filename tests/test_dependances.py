@@ -1197,9 +1197,12 @@ class TestRegles(unittest.TestCase):
         self.assertEqual([s for s in statuts if s[1] == "refute"], [])
         self.assertIn("registres admis : pypi.org", " ".join(rapport["perimetre"]["verifie"]))
 
-    def test_version_raton_egale_plugin_json(self):
+    def test_plugin_sans_version_figee(self):
+        """Claude Code garde sa copie tant que « version » ne change pas. Sans elle, chaque commit compte."""
         plugin = json.loads((RACINE / "plugin" / ".claude-plugin" / "plugin.json").read_text())
-        self.assertEqual(dependances.VERSION_RATON, plugin["version"])
+        catalogue = json.loads((RACINE / ".claude-plugin" / "marketplace.json").read_text())
+        for declaration in (plugin, *catalogue["plugins"]):
+            self.assertNotIn("version", declaration)
 
 
 

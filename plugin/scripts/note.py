@@ -28,7 +28,7 @@ from pathlib import Path
 
 import constats
 import qualification
-from raton_formats import ErreurFormat, charger, erreurs_schema, md_inerte
+from raton_formats import ErreurFormat, charger, erreurs_schema, md_inerte, non_conforme
 
 FORMAT = "raton/note/v0"
 EXECUTION = "raton/execution/v0"
@@ -295,7 +295,7 @@ def charger_fiche(chemin):
     fiche = charger(chemin)
     erreurs, _ = qualification.valider_document(fiche)
     if erreurs:
-        raise ErreurFormat(f"{chemin} : fiche non valide, lancer d'abord « qualification.py valider »")
+        raise non_conforme(chemin, fiche, "fiche non valide, lancer d'abord « qualification.py valider »")
     if "validation" not in fiche:
         raise ErreurFormat(f"{chemin} : fiche non validée par l'équipe DevOps ; la note s'appuie sur ses contrôles obligatoires")
     return fiche

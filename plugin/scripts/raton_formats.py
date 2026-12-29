@@ -25,15 +25,21 @@ except ImportError:  # pragma: no cover
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 FORMATS = {
-    "raton/intention/v0": "intention.schema.json",
-    "raton/technique/v0": "technique.schema.json",
+    "raton/technique/v1": "technique.schema.json",
     "raton/rapport/v0": "rapport.schema.json",
     "raton/attendu/v0": "attendu.schema.json",
-    "raton/qualification/v0": "qualification.schema.json",
-    "raton/flux/v0": "flux.schema.json",
+    "raton/qualification/v1": "qualification.schema.json",
+    "raton/flux/v1": "flux.schema.json",
     "raton/plateforme/v0": "plateforme.schema.json",
     "raton/execution/v0": "execution.schema.json",
     "raton/note/v0": "note.schema.json",
+}
+_REPRENDRE = "relancer le skill qualification (renseigner), qui en reprend le contenu"
+ANCIENS_FORMATS = {  # ancien format → quoi faire du fichier
+    "raton/qualification/v0": _REPRENDRE,
+    "raton/intention/v0": _REPRENDRE,
+    "raton/technique/v0": "relancer le skill dat, qui la met à jour",
+    "raton/flux/v0": "relancer le skill matrice-flux, qui la met à jour",
 }
 TAILLE_MAX = 5_000_000  # octets
 
@@ -144,10 +150,23 @@ def _chemin_json(erreur):
     return "/".join(str(p) for p in erreur.absolute_path) or "(racine)"
 
 
+def ancien_format(doc):
+    """Quoi faire d'un fichier écrit dans un format que Raton ne lit plus ; None sinon."""
+    lu = doc.get("format") if isinstance(doc, dict) else None
+    return f"le format {lu} n'est plus lu : {ANCIENS_FORMATS[lu]}" if isinstance(lu, str) and lu in ANCIENS_FORMATS else None
+
+
+def non_conforme(chemin, doc, sinon):
+    """Exception à lever pour un fichier refusé : l'ancien format d'abord, il dit quoi faire."""
+    return ErreurFormat(f"{chemin} : {ancien_format(doc) or sinon}")
+
+
 def erreurs_schema(doc, formats):
     """Valide doc contre le schéma de son champ format, parmi les formats acceptés.
     Renvoie (format, erreurs)."""
     if not isinstance(doc, dict) or doc.get("format") not in formats:
+        if ancien := ancien_format(doc):
+            return None, [ancien]
         return None, [f"champ « format » absent ou inconnu (attendu : {', '.join(formats)})"]
     format_ = doc["format"]
     erreurs = [
@@ -183,3 +202,7 @@ def doublons(section, liste):
             res.append(f"{section} : identifiant en double {i}")
         vus.add(i)
     return res
+
+
+def refs_inconnues(contexte, refs, connus):
+    return [f"{contexte} : référence inconnue {r}" for r in refs or [] if r not in connus]

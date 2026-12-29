@@ -1,4 +1,4 @@
-format: raton/flux/v0
+format: raton/flux/v1
 application: reservation-vehicules
 commit: 3f0c9d5b7a1e42886c5d9b0e7f3a6412d8c95b1e
 

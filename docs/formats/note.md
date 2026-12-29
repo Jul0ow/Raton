@@ -10,7 +10,7 @@ Le schéma fait foi : [`note.schema.json`](../../plugin/schemas/note.schema.json
 
 - **Motiver sans négocier.** Comme le palier, la note se calcule par une règle publique et déterministe. Personne ne la choisit : ni le métier, ni une IA, ni l'équipe DevOps. Une note discutée au cas par cas ne motiverait personne.
 - **Dire comment monter.** Chaque constat a un coût connu d'avance, et la note liste les corrections qui font gagner une lettre. Le métier sait par où commencer.
-- **Récompenser l'honnêteté.** Déclarer coûte moins cher que cacher. Un service tiers déclaré dans l'intention, la fiche et la matrice de flux ne coûte rien à la note : son risque est traité par la qualification et par l'avis. Le même service, trouvé par la revue, coûte un constat haut, qui plafonne la note à C.
+- **Récompenser l'honnêteté.** Déclarer coûte moins cher que cacher. Un service tiers déclaré dans la fiche, la partie technique et la matrice de flux ne coûte rien à la note : son risque est traité par la qualification et par l'avis. Le même service, trouvé par la revue, coûte un constat haut, qui plafonne la note à C.
 - **Ne pas décider à la place de l'avis.** Une bonne note n'autorise rien. La mise en production dépend de l'avis, signé par le change manager.
 - **Dire ses limites.** La note est provisoire tant qu'un contrôle obligatoire n'a pas tourné, et elle le dit.
 

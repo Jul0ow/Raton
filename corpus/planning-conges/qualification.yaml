@@ -1,4 +1,6 @@
-format: raton/qualification/v0
+format: raton/qualification/v1
+
+# --- Le besoin : le métier, sans le code ---
 
 application:
   code: planning-conges
@@ -11,23 +13,44 @@ application:
 
 exposition: interne
 
-utilisateurs:
-  populations: [interne]
-  effectif: 1800
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1800 }
+  - { id: P02, libelle: Gestionnaire des ressources humaines, population: interne, effectif: 12 }
+
+donnees:
+  - id: D01
+    libelle: Demandes de congés (salarié, dates, nombre de jours ouvrés, décision)
+    origine: saisies par P01, décision par P02
+    personnelles: oui
+    conservation: non stockées
+
+donnees_personnelles: { personnes: [salariés], volume: 1800 }
+
+fonctions:
+  - id: F01
+    libelle: Demander ses congés et suivre leur décision
+    profils: [P01]
+    donnees: { lit: [D01], ecrit: [D01] }
+    interconnexions: [I01]
+  - id: F02
+    libelle: Valider ou refuser les demandes en attente
+    profils: [P02]
+    donnees: { lit: [D01], ecrit: [D01] }
+    interconnexions: [I01]
 
 interconnexions:
   - id: I01
     systeme: SIRH de l'entreprise
     usage: lire et écrire les demandes de congés et leurs décisions
+    sens: les_deux
+    donnees: [D01]
     zone: interne
-    nature: api
     acces: ecriture
-    sensible: oui
 
-donnees_personnelles:
-  niveau: oui
-  personnes: [salariés]
-  volume: 1800
+exclusions:
+  - { id: X01, libelle: Seuls les gestionnaires des ressources humaines valident ou refusent une demande }
+  - { id: X02, libelle: Aucun accès depuis Internet }
+  - { id: X03, libelle: Aucune donnée ne sort de l'entreprise }
 
 dicp:
   disponibilite:
@@ -42,6 +65,17 @@ dicp:
   preuve:
     niveau: 2
     motif: savoir qui a validé une demande sert à régler un désaccord, sans contrôle externe
+
+attestation:
+  par: { nom: Sophie Bernard, entite: Ressources humaines }
+  date: 2026-11-30
+  redige_sans_le_code: true
+
+# --- Les décisions : l'équipe DevOps, devant le code décrit ---
+
+decisions:
+  interconnexions:
+    - { id: I01, zone: interne, acces: ecriture, sensible: oui }
 
 exigences:
   palier: 3
@@ -61,6 +95,5 @@ exigences:
 
 validation:
   version: 1
-  renseigne_par: { nom: Sophie Bernard, entite: Ressources humaines }
   valide_par: { nom: Paul Lefèvre, entite: DevOps }
   date: 2026-12-01

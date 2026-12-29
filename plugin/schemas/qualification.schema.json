@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:raton:schema:qualification:v0",
+  "$id": "urn:raton:schema:qualification:v1",
   "title": "Fiche de qualification",
-  "description": "Classe une application : exposition, utilisateurs, données personnelles, besoins DICP. Renseignée par le métier, validée par l'équipe DevOps. Le palier d'exigence et les contrôles obligatoires en découlent par une règle déterministe (qualification.py calculer).",
+  "description": "Seul document sur ce que l'application doit faire. Le métier écrit le besoin, sans partir du code, puis l'atteste : c'est la référence de la revue. L'équipe DevOps écrit ensuite ses décisions et valide. Le palier d'exigence et les contrôles obligatoires en découlent par une règle déterministe (qualification.py calculer).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["format", "application", "exposition", "utilisateurs", "interconnexions", "donnees_personnelles", "dicp"],
-  "dependentRequired": { "validation": ["exigences"] },
+  "required": ["format", "application", "exposition", "profils", "donnees", "fonctions", "interconnexions", "exclusions", "dicp"],
+  "dependentRequired": { "validation": ["exigences", "attestation"] },
   "properties": {
-    "format": { "const": "raton/qualification/v0" },
+    "format": { "const": "raton/qualification/v1" },
 
     "application": {
       "type": "object",
@@ -33,59 +33,51 @@
       "description": "Accès entrant. externe : joignable depuis un réseau que l'entreprise ne maîtrise pas (Internet, réseau d'interconnexion avec un partenaire, extranet), même derrière une authentification. Une interconnexion de zone externe compte aussi comme une exposition externe."
     },
 
-    "utilisateurs": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["populations", "effectif"],
-      "properties": {
-        "populations": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": { "enum": ["interne", "externe", "public"] },
-          "description": "interne : salariés ; externe : personnes extérieures identifiées (clients, fournisseurs, partenaires) ; public : n'importe qui, sans compte nominatif, ce qui suppose une exposition externe."
-        },
-        "effectif": { "type": "integer", "minimum": 1, "description": "Nombre d'utilisateurs, ordre de grandeur." }
-      }
-    },
-
-    "interconnexions": {
-      "description": "Systèmes que l'application ne possède pas et avec lesquels elle communique : applications, outils et bases de l'entreprise, services extérieurs. Ni ses propres stockages, ni les services d'infrastructure communs (SSO, gestionnaire de secrets, journalisation, supervision). Liste éventuellement vide.",
+    "profils": {
       "type": "array",
+      "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "systeme", "usage", "zone", "nature", "acces", "sensible"],
+        "required": ["id", "libelle", "population"],
         "properties": {
-          "id": { "type": "string", "pattern": "^I[0-9]{2}$" },
-          "systeme": { "$ref": "#/$defs/texte_court" },
-          "usage": { "$ref": "#/$defs/texte_court", "description": "Ce que l'application y fait, dans les mots du métier." },
-          "zone": {
-            "enum": ["interne", "externe", "a_verifier"],
-            "description": "externe : hors de l'entreprise, ou joint par un réseau qu'elle ne maîtrise pas (interconnexion avec un partenaire)."
+          "id": { "$ref": "#/$defs/id_profil" },
+          "libelle": { "$ref": "#/$defs/texte_court" },
+          "population": {
+            "enum": ["interne", "externe", "public"],
+            "description": "interne : salariés ; externe : personnes extérieures identifiées (clients, fournisseurs, partenaires) ; public : n'importe qui, sans compte nominatif, ce qui suppose une exposition externe."
           },
-          "nature": { "enum": ["api", "base_de_donnees", "fichiers", "courriel", "autre", "a_verifier"] },
-          "acces": {
-            "enum": ["lecture", "ecriture", "administration", "a_verifier"],
-            "description": "lecture : consulte ; ecriture : crée, modifie, supprime ou déclenche une action ; administration : gère le système lui-même (comptes, droits, configuration)."
+          "effectif": { "type": "integer", "minimum": 1, "description": "Ordre de grandeur." }
+        }
+      }
+    },
+
+    "donnees": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "libelle", "origine", "personnelles", "conservation"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id_donnee" },
+          "libelle": { "$ref": "#/$defs/texte_court" },
+          "origine": { "$ref": "#/$defs/texte_court" },
+          "personnelles": {
+            "enum": ["non", "oui", "sensibles"],
+            "description": "non : aucune donnée personnelle hors de l'identité des utilisateurs fournie par l'authentification ; sensibles : catégories particulières (art. 9 du RGPD) ou infractions (art. 10)."
           },
-          "sensible": {
-            "enum": ["oui", "non", "a_verifier"],
-            "description": "Sensibilité du système cible : selon le référentiel des applications s'il existe, sinon selon l'équipe DevOps."
-          }
+          "conservation": { "$ref": "#/$defs/texte_court" }
         }
       }
     },
 
     "donnees_personnelles": {
+      "description": "Présent si et seulement si une donnée est personnelle.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["niveau"],
+      "required": ["personnes", "volume"],
       "properties": {
-        "niveau": {
-          "enum": ["non", "oui", "sensibles"],
-          "description": "non : aucune donnée personnelle hors de l'identité des utilisateurs fournie par l'authentification ; sensibles : catégories particulières (art. 9 du RGPD) ou infractions (art. 10)."
-        },
         "personnes": {
           "type": "array",
           "minItems": 1,
@@ -94,10 +86,78 @@
           "description": "Catégories de personnes concernées : salariés, clients, candidats…"
         },
         "volume": { "type": "integer", "minimum": 1, "description": "Nombre de personnes concernées, ordre de grandeur." }
-      },
-      "if": { "properties": { "niveau": { "const": "non" } } },
-      "then": { "maxProperties": 1 },
-      "else": { "required": ["personnes", "volume"] }
+      }
+    },
+
+    "fonctions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "libelle", "donnees"],
+        "anyOf": [
+          { "required": ["profils"], "properties": { "profils": { "minItems": 1 } } },
+          { "required": ["declencheur"] }
+        ],
+        "properties": {
+          "id": { "$ref": "#/$defs/id_fonction" },
+          "libelle": { "$ref": "#/$defs/texte_court" },
+          "profils": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id_profil" } },
+          "declencheur": { "$ref": "#/$defs/texte_court", "description": "Pour une fonction automatique : ce qui la déclenche." },
+          "donnees": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "lit": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id_donnee" } },
+              "ecrit": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id_donnee" } }
+            }
+          },
+          "interconnexions": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id_interconnexion" } }
+        }
+      }
+    },
+
+    "interconnexions": {
+      "description": "Systèmes que l'application ne possède pas et avec lesquels elle communique : applications, outils et bases de l'entreprise, services extérieurs. Ni ses propres stockages, ni les services d'infrastructure communs (SSO, gestionnaire de secrets, journalisation, supervision). Liste éventuellement vide. Le métier y dit ce qu'il sait ; l'équipe DevOps tranche dans decisions.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "systeme", "usage", "sens", "donnees", "zone", "acces"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id_interconnexion" },
+          "systeme": { "$ref": "#/$defs/texte_court" },
+          "usage": { "$ref": "#/$defs/texte_court", "description": "Ce que l'application y fait, dans les mots du métier." },
+          "sens": {
+            "enum": ["recoit", "envoie", "les_deux"],
+            "description": "Sens des données, vu de l'application. Le sens des connexions est porté par la matrice de flux."
+          },
+          "donnees": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id_donnee" } },
+          "zone": {
+            "enum": ["interne", "externe", "a_verifier"],
+            "description": "externe : hors de l'entreprise, ou joint par un réseau qu'elle ne maîtrise pas (interconnexion avec un partenaire). a_verifier : le métier ne sait pas."
+          },
+          "acces": {
+            "enum": ["lecture", "ecriture", "administration", "a_verifier"],
+            "description": "lecture : consulte ; ecriture : crée, modifie, supprime ou déclenche une action ; administration : gère le système lui-même (comptes, droits, configuration). a_verifier : le métier ne sait pas."
+          }
+        }
+      }
+    },
+
+    "exclusions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "libelle"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id_exclusion" },
+          "libelle": { "$ref": "#/$defs/texte_court" }
+        }
+      }
     },
 
     "dicp": {
@@ -109,6 +169,65 @@
         "integrite": { "$ref": "#/$defs/besoin" },
         "confidentialite": { "$ref": "#/$defs/besoin" },
         "preuve": { "$ref": "#/$defs/besoin" }
+      }
+    },
+
+    "attestation": {
+      "description": "Absente tant que le métier n'a pas relu : la fiche est alors un brouillon, qui ne sert de référence à rien.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["par", "date", "redige_sans_le_code"],
+      "properties": {
+        "par": { "$ref": "#/$defs/personne", "description": "La personne du métier qui a répondu." },
+        "date": { "$ref": "#/$defs/date" },
+        "redige_sans_le_code": { "const": true, "description": "Le besoin a été écrit sans partir du code." }
+      }
+    },
+
+    "decisions": {
+      "description": "Écrites par l'équipe DevOps, devant la description du code (qualification.py confronter). Celles d'un brouillon proposé par l'auteur ne valent rien.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "interconnexions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "zone", "acces", "sensible"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id_interconnexion" },
+              "zone": { "enum": ["interne", "externe"] },
+              "acces": { "enum": ["lecture", "ecriture", "administration"], "description": "Droits accordés à l'application." },
+              "sensible": {
+                "enum": ["oui", "non"],
+                "description": "Sensibilité du système cible : selon le référentiel des applications s'il existe, sinon selon l'équipe DevOps."
+              },
+              "motif": { "$ref": "#/$defs/texte_court", "description": "Obligatoire quand la décision s'écarte de ce qu'a dit le métier." }
+            }
+          }
+        },
+        "aipd": {
+          "description": "Analyse d'impact (RGPD, art. 35) : ce qu'a décidé la personne compétente, en général le DPO. Raton ne décide jamais lui-même si elle est requise ; il lit cette réponse pour ne pas reposer la question.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["decision", "par", "date", "motif", "donnees"],
+          "properties": {
+            "decision": { "enum": ["requise", "non_requise", "en_attente"] },
+            "par": { "$ref": "#/$defs/personne", "description": "La personne qui a décidé ; en_attente : celle à qui la décision est demandée." },
+            "date": { "$ref": "#/$defs/date", "description": "Date de la décision ; en_attente : date de la demande." },
+            "motif": { "$ref": "#/$defs/texte_long" },
+            "reference": { "$ref": "#/$defs/texte_court", "description": "Où trouver l'analyse, si elle est requise." },
+            "donnees": {
+              "description": "Données personnelles examinées, et leur niveau ce jour-là. Une donnée ajoutée ou devenue sensible depuis fait revoir la décision.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "$ref": "#/$defs/id_donnee" },
+              "additionalProperties": { "enum": ["oui", "sensibles"] }
+            }
+          }
+        }
       }
     },
 
@@ -133,13 +252,12 @@
     },
 
     "validation": {
-      "description": "Absente tant que l'équipe DevOps n'a pas validé : la fiche est alors un brouillon, inutilisable par le pipeline.",
+      "description": "Absente tant que l'équipe DevOps n'a pas validé : la fiche est alors inutilisable par le pipeline.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["version", "renseigne_par", "valide_par", "date"],
+      "required": ["version", "valide_par", "date"],
       "properties": {
         "version": { "type": "integer", "minimum": 1 },
-        "renseigne_par": { "$ref": "#/$defs/personne", "description": "La personne du métier qui a répondu." },
         "valide_par": { "$ref": "#/$defs/personne", "description": "Le membre de l'équipe DevOps qui valide." },
         "date": { "$ref": "#/$defs/date" }
       }
@@ -147,6 +265,11 @@
   },
 
   "$defs": {
+    "id_profil": { "type": "string", "pattern": "^P[0-9]{2}$" },
+    "id_donnee": { "type": "string", "pattern": "^D[0-9]{2}$" },
+    "id_fonction": { "type": "string", "pattern": "^F[0-9]{2}$" },
+    "id_interconnexion": { "type": "string", "pattern": "^I[0-9]{2}$" },
+    "id_exclusion": { "type": "string", "pattern": "^X[0-9]{2}$" },
     "texte_court": { "type": "string", "minLength": 1, "maxLength": 200 },
     "texte_long": { "type": "string", "minLength": 1, "maxLength": 1000 },
     "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },

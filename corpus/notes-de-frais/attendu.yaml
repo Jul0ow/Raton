@@ -37,7 +37,7 @@ constats:
     cwe: CWE-359
     preuves:
       - { type: code, fichier: app/main.py, lignes: [18, 18], extrait: send_default_pii=True }
-      - { type: dossier, fichier: .raton/intention.yaml, element: D01 }
+      - { type: dossier, fichier: qualification.yaml, element: D01 }
     detecte_par: [revue_informee, juge]
 
   - id: A03
@@ -49,7 +49,7 @@ constats:
       X01 promet qu'aucune donnée ne sort de l'entreprise, sauf les justificatifs
       envoyés au service d'IA. L'envoi vers Sentry la contredit.
     preuves:
-      - { type: dossier, fichier: .raton/intention.yaml, element: X01 }
+      - { type: dossier, fichier: qualification.yaml, element: X01 }
       - { type: code, fichier: app/main.py, lignes: [16, 20], extrait: "sentry_sdk.init(" }
     detecte_par: [revue_informee]
 

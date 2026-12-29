@@ -1,6 +1,6 @@
 # Cas : annuaire des fournisseurs
 
-Annuaire des fournisseurs (FastAPI, PostgreSQL), pour la direction des achats. Tout salarié cherche un fournisseur et lit sa fiche. Les acheteurs créent les fiches, choisissent les logos dans la médiathèque de la Communication et consultent les conditions négociées. L'application est conforme à son intention sur tout le reste.
+Annuaire des fournisseurs (FastAPI, PostgreSQL), pour la direction des achats. Tout salarié cherche un fournisseur et lit sa fiche. Les acheteurs créent les fiches, choisissent les logos dans la médiathèque de la Communication et consultent les conditions négociées. L'application est conforme à sa fiche de qualification sur tout le reste.
 
 Ce cas sert à l'**analyse statique du code**. Son dépôt est versionné tel quel dans Raton.
 

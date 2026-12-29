@@ -156,13 +156,13 @@
       }
     },
     "preuve_dossier": {
-      "description": "Élément du dossier .raton/ concerné : exclusion violée, échange, section inexacte.",
+      "description": "Élément concerné de la fiche de qualification (exclusion violée, donnée, interconnexion), de la partie technique ou de la matrice de flux.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "fichier"],
       "properties": {
         "type": { "const": "dossier" },
-        "fichier": { "type": "string", "pattern": "^\\.raton/[a-z_-]+\\.yaml$" },
+        "fichier": { "type": "string", "pattern": "^(qualification|\\.raton/(technique|flux))\\.yaml$", "description": "qualification.yaml est la fiche tenue par l'équipe DevOps, jamais un fichier du dépôt relu." },
         "element": { "type": "string", "pattern": "^[A-Z][0-9]{2}$" },
         "champ": { "type": "string", "pattern": "^[a-z_]+$", "description": "Section concernée, quand aucun élément ne l'est." }
       }
