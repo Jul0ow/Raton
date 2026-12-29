@@ -1,0 +1,51 @@
+# Rejoue la revue par agents avec le vrai opencode et un faux modèle, sur une machine jetable de
+# GitHub.
+#
+# Aucun outil téléchargé ne s'exécute dans l'environnement de développement de Raton
+# (docs/controles.md, « Où les règles maison sont testées »). Ce fichier n'a accès à aucun
+# secret, et son jeton ne peut que lire le dépôt. Il n'est lancé que par un envoi sur le
+# dépôt, jamais par la pull request d'un autre dépôt. Aucun vrai modèle n'est appelé.
+name: Revue par agents
+
+on:
+  push:
+    paths:
+      - .github/workflows/revue-agents.yml
+      - ci/essayer_opencode.py
+      - ci/requirements-image.txt
+      - corpus/notes-de-frais/**
+      - plugin/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  opencode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Version d'opencode que vise Raton, et somme de son paquet npm pour Linux : à changer ensemble.
+      OPENCODE_VERSION: 1.19.6
+      OPENCODE_SHA512: 494412d36deee3afb6fb03147a3d429bc5521691d477673a70ee26dabeecb9168282b7488d1d625ebede6e5df5c5bfe01f36984bae719e3d5fc51a87a73854d4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Télécharger opencode, vérifier sa somme, l'extraire
+        run: |
+          paquet="$RUNNER_TEMP/opencode.tgz"
+          curl -sSfL -o "$paquet" "https://registry.npmjs.org/opencode-linux-x64/-/opencode-linux-x64-$OPENCODE_VERSION.tgz"
+          echo "$OPENCODE_SHA512  $paquet" | sha512sum -c -
+          mkdir "$RUNNER_TEMP/opencode"
+          tar -xzf "$paquet" -C "$RUNNER_TEMP/opencode"
+          ls -l "$RUNNER_TEMP/opencode/package/bin"
+      - name: Installer les dépendances de Raton
+        run: |
+          # Python 3.13, comme l'image : les sommes de requirements-image.txt sont pour lui.
+          "$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.13.*/x64/bin/python3 | tail -n 1)" -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet --require-hashes --only-binary=:all: --no-deps -r ci/requirements-image.txt
+      - name: Rejouer la revue
+        run: >-
+          "$RUNNER_TEMP/venv/bin/python3" -I ci/essayer_opencode.py
+          --opencode "$RUNNER_TEMP/opencode/package/bin/opencode" --github

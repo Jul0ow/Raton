@@ -34,6 +34,7 @@ FORMATS = {
     "raton/plateforme/v0": "plateforme.schema.json",
     "raton/execution/v0": "execution.schema.json",
     "raton/note/v0": "note.schema.json",
+    "raton/relecteurs/v0": "relecteurs.schema.json",
 }
 TAILLE_MAX = 5_000_000  # octets
 

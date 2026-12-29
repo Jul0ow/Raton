@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:raton:schema:relecteurs:v0",
+  "title": "Relecteurs",
+  "description": "Modèles qui relisent les applications, choisis par l'équipe DevOps. Un modèle s'écrit comme dans opencode, fournisseur/modèle ; son adresse et sa clé restent dans la configuration d'opencode.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "aveugle", "informe", "juge"],
+  "properties": {
+    "format": { "const": "raton/relecteurs/v0" },
+    "aveugle": { "$ref": "#/$defs/passes", "description": "Passes du relecteur aveugle, une par élément." },
+    "informe": { "$ref": "#/$defs/passes", "description": "Passes du relecteur informé, une par élément." },
+    "juge": { "$ref": "#/$defs/modele" },
+    "commande": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^\\s-][^\\r\\n]*$",
+      "description": "Nom ou chemin de l'exécutable d'opencode sur le poste ; « opencode » par défaut."
+    }
+  },
+  "$defs": {
+    "modele": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.:/@-]*$"
+    },
+    "passes": { "type": "array", "minItems": 1, "maxItems": 5, "items": { "$ref": "#/$defs/modele" } }
+  }
+}
