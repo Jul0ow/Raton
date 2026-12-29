@@ -23,7 +23,7 @@ Les relecteurs sont des **modèles internes** de l'entreprise, qui tournent dans
 | B. Un skill dans l'opencode ouvert sur le dépôt relu | rien à construire | opencode charge les consignes du dépôt et **exécute** ses `.opencode/plugins/` au démarrage : le code de l'auteur tournerait sur le poste |
 | C. Une boucle de lecture propre à Raton, qui appelle les modèles sans opencode | aucun intermédiaire | refait ce qu'opencode sait faire ; un second accès aux modèles à ouvrir et à tenir |
 
-> **N'ouvrez jamais opencode dans le dépôt d'une application à relire.** Il exécuterait les extensions que l'auteur y a mises, avec les droits de votre poste.
+> **N'ouvrez jamais opencode dans le dépôt d'une application à relire.** Il exécuterait les extensions que l'auteur y a mises, avec les droits de votre poste. Ne lancez pas non plus les commandes de Raton depuis ce dépôt : `uv` y lirait la configuration de l'auteur, qui peut choisir d'où viennent les paquets.
 
 ## Le parcours
 
@@ -134,11 +134,11 @@ Raton lance `opencode run` pour chaque passe, dans un dossier vide créé pour e
 | `lire` | 300 lignes d'un fichier au plus, numérotées |
 | `chercher` | lignes qui contiennent un texte, sans expression régulière, 50 au plus |
 
-- Les liens symboliques ne sont pas suivis. Ne sont pas à lire : `.git`, les dépendances installées, les lockfiles (la [chaîne d'approvisionnement](controles.md#contrôle-de-la-chaîne-dapprovisionnement) s'en charge), les fichiers binaires et ceux de plus de 1 Mo. Le rapport les nomme.
+- Les liens symboliques ne sont pas suivis. Ne sont pas à lire : `.git`, les dépendances installées, les lockfiles (la [chaîne d'approvisionnement](controles.md#contrôle-de-la-chaîne-dapprovisionnement) s'en charge), les fichiers binaires et ceux de plus de 1 Mo. Un fichier de code reste à lire même s'il contient un octet nul. Comme du code peut se cacher dans ce qui n'est pas lu, `divergences.md` en donne la liste, sans les lockfiles.
 - L'aveugle ne voit pas `.raton/`, ni dans la liste, ni par une recherche, ni en demandant le chemin.
 - Les caractères invisibles sont rendus visibles (`\u{202e}`). Une ligne de plus de 500 caractères est coupée, et sa longueur affichée : c'est souvent là qu'on cache du code.
 - Une réponse reste sous 40 ko : au-delà, opencode la couperait.
-- Chaque contenu est encadré par une marque tirée au hasard, que l'auteur ne peut pas imiter. La consigne dit que tout ce qui est entre les marques est une donnée.
+- Chaque contenu est encadré par une marque tirée au hasard, que l'auteur ne peut pas imiter. La consigne dit que tout ce qui est entre les marques est une donnée. Les noms de fichiers viennent aussi de l'auteur : ils n'apparaissent jamais hors des marques.
 - Les fichiers sont listés dans un ordre différent à chaque passe, pour que deux passes du même modèle ne lisent pas pareil.
 
 ### Écrire
@@ -194,7 +194,11 @@ Deux constats sont le même s'ils ont la même catégorie et une preuve commune,
 | fonctions | même libellé | question au modèle |
 | données d'un service déclaré | toujours une question au modèle | |
 
-Le dossier ne laisse aucun doute quand toutes les adresses extérieures de la matrice sont connues, et que chaque échange de l'intention est repris dans la partie technique ou la matrice. Un dossier imprécis coûte donc des questions, pas des constats faux.
+Le dossier ne laisse aucun doute quand toutes les adresses extérieures de la matrice sont connues, et que chaque échange de l'intention est repris dans la partie technique ou la matrice.
+
+**Une adresse qui contredit le dossier l'emporte sur le reste.** Si le code appelle une autre adresse que celle déclarée, ni le même libellé, ni la même variable, ni l'autre passe ne suffisent à les rapprocher. Avec la même variable, c'est une question au modèle : l'adresse du code peut n'être qu'une valeur par défaut.
+
+Un dossier imprécis coûte donc des questions, pas des constats faux.
 
 Les questions sont fermées : « ce service est-il l'un de ceux-ci : T01, T02, T03, aucun, impossible à dire ? ». Le texte de l'auteur et du code y est entre deux marques. La réponse et son motif sont gardés dans le jugement, et listés dans `divergences.md` : une réponse peut innocenter à tort. « Impossible à dire » devient une divergence. Une question sans réponse aussi, et le juge est alors en échec.
 
@@ -225,7 +229,7 @@ Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
   rapports/juge.yaml
   reconstructions/aveugle-1.yaml        ce que fait l'application, d'après le code seul
   jugement.yaml                         rapprochements, réponses du modèle et divergences
-  divergences.md                        les divergences et les réponses du modèle, à lire et à trancher
+  divergences.md                        les divergences, les réponses du modèle et ce que personne n'a lu
   journaux/revue_aveugle-1.jsonl        heure, outil et refus de chaque appel, sans contenu du dépôt
 ```
 

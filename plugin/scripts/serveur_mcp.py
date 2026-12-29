@@ -130,13 +130,14 @@ def servir(poste, entree, sortie) -> None:
 
 def _ouvrir_carnet(dossier: Path, passe: dict):
     from carnet import Carnet
-    from lecture import Vue
+    from lecture import Vue, fichier_du_dossier
 
     depot, pieces = Path(passe["depot"]), {}
     if passe["role"] == "informe":
         for nom in ("intention", "technique", "flux"):
             try:
-                pieces[nom] = charger(depot / ".raton" / f"{nom}.yaml")
+                if (chemin := fichier_du_dossier(depot, nom)) is not None:
+                    pieces[nom] = charger(chemin)
             except (ErreurFormat, OSError):  # le contrôle du dossier le dit déjà
                 pass
     return Carnet(lambda lus: Vue(depot, sans_dossier=passe["role"] == "aveugle", passe=passe["passe"], marque=passe["marque"], lus=lus),

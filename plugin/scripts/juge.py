@@ -120,9 +120,10 @@ def _connue(ext: dict) -> bool:
 
 
 def _couvre(declaree: dict, vue: dict) -> bool:
-    """L'adresse déclarée est-elle celle du code ? Un joker déclaré couvre un niveau."""
-    if "variable" in vue and vue.get("variable") == declaree.get("variable"):
-        return True
+    """L'adresse déclarée est-elle celle du code ? Un joker déclaré couvre un niveau. La même
+    variable suffit tant qu'une des deux adresses est inconnue."""
+    if not (_connue(vue) and _connue(declaree)):
+        return "variable" in vue and vue["variable"] == declaree.get("variable")
     if "hote" in vue and "hote" in declaree:
         joker = declaree["hote"].startswith("*.") and vue["hote"].partition(".")[2] == declaree["hote"][2:]
         return joker or vue["hote"] == declaree["hote"]
@@ -130,6 +131,10 @@ def _couvre(declaree: dict, vue: dict) -> bool:
         v, d = ipaddress.ip_network(vue["cidr"], strict=False), ipaddress.ip_network(declaree["cidr"], strict=False)
         return v.version == d.version and v.subnet_of(d)
     return False
+
+
+def _situer(ext: dict) -> list[str]:
+    return [*([f"adresse : {flux.adresse(ext)}"] if _connue(ext) else []), *([f"variable : {ext['variable']}"] if "variable" in ext else [])]
 
 
 class Comparaison:
@@ -225,7 +230,7 @@ class Comparaison:
         trouves = {id(e): d for e in elements if (d := declare(e)) is not None}
         restants = [e for e in elements if id(e) not in trouves]
         for e in list(restants):
-            semblable = next((a for a in elements if id(a) in trouves and self._semblables(a, e)), None)
+            semblable = next((a for a in elements if id(a) in trouves and self._semblables(a, e) and not self._ailleurs(e, trouves[id(a)])), None)
             if semblable is not None:
                 trouves[id(e)] = trouves[id(semblable)]
                 restants.remove(e)
@@ -264,7 +269,9 @@ class Comparaison:
             for echange in self._echanges_oublies:
                 if normaliser(echange["partenaire"]) in noms:
                     return echange["id"], "script", ""
-            sur = any(_connue(a) for e in groupe for a in e.adresses) and all(_connue(ext) for ext, _ in self._dehors) and not self._echanges_oublies
+            adresses, variables = [a for e in groupe for a in e.adresses], {ext.get("variable") for ext, _ in self._dehors} - {None}
+            sur = (any(map(_connue, adresses)) and not any(a.get("variable") in variables for a in adresses)
+                   and all(_connue(ext) for ext, _ in self._dehors) and not self._echanges_oublies)
             if sur:
                 return AUCUN, "script", ""
         premier = groupe[0]
@@ -281,7 +288,7 @@ class Comparaison:
     def _decrire(e: _Element) -> str:
         details = [e.libelle]
         details += [f"{k} : {e.doc[k]}" for k in ("usage", "role", "type", "technologie", "declencheur") if e.doc.get(k) and e.doc[k] != e.libelle]
-        details += [f"adresse : {flux.court(a)}" for a in e.adresses if _connue(a) or "variable" in a]
+        details += [detail for a in e.adresses for detail in _situer(a)]
         if e.donnees:
             details.append(f"reçoit : {e.donnees}")
         return court(" ; ".join(dict.fromkeys(details)), 800)
@@ -294,8 +301,12 @@ class Comparaison:
         memes = [d["id"] for d in declares if d[champ] == e.doc[champ]]
         if not len(vus) == len(memes) == 1:
             return None
-        ailleurs = any(_connue(a) for a in e.adresses) and any(_connue(ext) for ext, ident in self._dehors if ident == memes[0])
-        return None if ailleurs else memes[0]
+        return None if self._ailleurs(e, memes[0]) else memes[0]
+
+    def _ailleurs(self, e: _Element, ident: str) -> bool:
+        """Leurs adresses sont connues et `_par_adresse` ne les a pas rapprochées : ni le nom, ni la
+        variable, ni une autre passe ne suffisent plus."""
+        return any(map(_connue, e.adresses)) and any(_connue(ext) for ext, i in self._dehors if i == ident)
 
     def _composant_declare(self, e):
         declares = self._technique["composants"]
@@ -307,12 +318,12 @@ class Comparaison:
     def _stockage_declare(self, e):
         declares = self._technique["stockages"]
         nom = next((s["id"] for s in declares if "nom" in e.doc and s.get("nom") == e.doc["nom"]), None)
-        return self._par_adresse(e) or nom or self._seul(e, declares, "type")
+        return self._par_adresse(e) or (nom if nom and not self._ailleurs(e, nom) else None) or self._seul(e, declares, "type")
 
     def _service_declare(self, e):
         nom = normaliser(e.libelle)
-        par_nom = next((t["id"] for t in self._technique["services_tiers"] if normaliser(t["libelle"]) == nom), None)
-        return self._par_adresse(e) or par_nom or next((ident for ext, ident in self._dehors if normaliser(ext.get("systeme", "")) == nom), None)
+        noms = [*((t["id"], t["libelle"]) for t in self._technique["services_tiers"]), *((ident, ext.get("systeme", "")) for ext, ident in self._dehors)]
+        return self._par_adresse(e) or next((i for i, libelle in noms if normaliser(libelle) == nom and not self._ailleurs(e, i)), None)
 
     def _fonction_declaree(self, e):
         return next((f["id"] for f in self._intention["fonctions"] if normaliser(f["libelle"]) == normaliser(e.libelle)), None)
@@ -324,10 +335,10 @@ class Comparaison:
         return {f["id"]: f["libelle"] for f in self._intention["fonctions"]}
 
     def _choix_externes(self, _):
-        adresses = {ident: flux.court(ext) for ext, ident in self._dehors}
+        adresses = {ident: " ; ".join(_situer(ext)) for ext, ident in self._dehors}
 
         def avec_adresse(ident, texte):
-            return texte + (f" ; adresse : {adresses[ident]}" if ident in adresses else "")
+            return texte + (f" ; {adresses[ident]}" if ident in adresses else "")
 
         return {
             **{t["id"]: avec_adresse(t["id"], f"{t['libelle']} ; {t['usage']}") for t in self._technique["services_tiers"]},

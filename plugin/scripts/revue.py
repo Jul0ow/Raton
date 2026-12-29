@@ -33,6 +33,7 @@ import opencode
 import passe
 import questionnaire
 from carnet import ROLES, pluriel
+from lecture import fichier_du_dossier, hors_de_vue
 from raton_formats import ErreurFormat, charger, maintenant
 
 CONSIGNE_ESSAI = "Tu vérifies qu'un outil fonctionne. Tu n'as qu'un outil, raton_repondre."
@@ -105,7 +106,7 @@ def _juger(issues: list[passe.Issue], comparer: bool, depot: Path, choix: openco
         if verdict.rapport is not None and (erreurs := constats.valider_document(verdict.rapport)[1]):
             raise ErreurFormat("rapport du juge invalide : " + " ; ".join(erreurs[:3]))
         rapports = [i.rapport for i in issues if i.bilan.statut == "fait"] + ([verdict.rapport] if verdict.rapport else [])
-        divergences = questionnaire.rendre_divergences(verdict.jugement, rapports)
+        divergences = questionnaire.rendre_divergences(verdict.jugement, rapports, hors_de_vue(depot))
         entree = _entree("juge", "juge", choix.juge, 1, verdict.statut, verdict.motif, verdict.rapport, "rapports/juge.yaml", depot)
     except ErreurFormat as e:
         return _entree("juge", "juge", choix.juge, 1, "echec", str(e), None, "", depot)
@@ -138,7 +139,7 @@ def relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path
     passes = [(role, i, modele) for role, modeles in (("informe", choix.informe), ("aveugle", choix.aveugle))
               if ROLES[role][0] in exigences["controles"] for i, modele in enumerate(modeles, 1)]
     issues = {}
-    if not (depot / ".raton" / "intention.yaml").is_file():
+    if fichier_du_dossier(depot, "intention") is None:
         issues = {p: _echouee(*p, DOSSIER_ABSENT) for p in passes if p[0] == "informe"}
     entrees = {p: _ecrire(i, depot, sortie) for p, i in issues.items()}
     with tempfile.TemporaryDirectory(prefix="raton-") as travail, ThreadPoolExecutor(paralleles) as lanceur:

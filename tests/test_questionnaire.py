@@ -191,6 +191,15 @@ class TestDivergences(unittest.TestCase):
     def test_aucune(self):
         self.assertIn("Aucune divergence", questionnaire.rendre_divergences(juge.jugement("notes-de-frais", COMMIT, [], []), []))
 
+    def test_ce_que_personne_n_a_lu(self):
+        doc = juge.jugement("notes-de-frais", COMMIT, [], [])
+        self.assertNotIn("aucun relecteur", questionnaire.rendre_divergences(doc, []))
+        texte = questionnaire.rendre_divergences(doc, [], [(f"f{i:02}.bin", "fichier binaire") for i in range(60)])
+        self.assertIn("Ce qu'aucun relecteur n'a pu lire", texte)
+        self.assertIn("- f00.bin : fichier binaire", texte)
+        self.assertNotIn("f50.bin", texte)
+        self.assertIn("et 10 autres", texte)
+
     def test_reponses_du_modele(self):
         """Une réponse du modèle décide d'un écart : une personne doit pouvoir la relire."""
         doc = juge.jugement("notes-de-frais", COMMIT, [], [], [{"cle": "donnees-T01", "sujet": "Les données ?", "reponse": "conforme", "motif": "prévu"}])

@@ -111,9 +111,18 @@ def normaliser(texte):
 
 def extrait_present(extrait, texte):
     """L'extrait, aux espaces près, figure-t-il dans le texte ? *** y vaut n'importe
-    quelle suite non vide de caractères."""
-    morceaux = [re.escape(m) for m in normaliser(extrait).split(MASQUE)]
-    return re.search(".+?".join(morceaux), normaliser(texte), re.S) is not None
+    quelle suite non vide de caractères. Chaque morceau est pris au plus tôt : c'est aussi sûr
+    qu'une expression régulière, qui essaierait toutes les combinaisons."""
+    premier, *autres = normaliser(extrait).split(MASQUE)
+    texte = normaliser(texte)
+    debut = texte.find(premier)
+    fin = debut + len(premier)
+    for morceau in autres:
+        if debut < 0:
+            return False
+        debut = texte.find(morceau, fin + 1)
+        fin = debut + len(morceau)
+    return debut >= 0
 
 
 def _fichier_du_depot(depot: Path, relatif: str):

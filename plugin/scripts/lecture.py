@@ -34,6 +34,13 @@ LOCKFILES = {
     "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "pylock.toml", "Pipfile.lock",
 }
 MOTIF_LOCKFILE = "lockfile, lu par la chaîne d'approvisionnement"
+LANGAGES = {
+    "py": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript", "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
+    "java": "java", "kt": "kotlin", "go": "go", "rs": "rust", "rb": "ruby", "php": "php", "cs": "csharp", "c": "c", "cpp": "cpp", "cc": "cpp",
+    "scala": "scala", "swift": "swift", "sh": "shell", "ps1": "powershell", "pl": "perl", "r": "r", "lua": "lua", "ex": "elixir", "sql": "sql",
+}
+CODE = {*LANGAGES, "htm", "html", "vue", "svelte"}  # lu même avec un octet nul, que JavaScript et le shell acceptent
+IMAGES = {"png", "jpg", "jpeg", "gif", "webp", "ico", "woff", "woff2", "ttf"}
 _INVISIBLE = re.compile(r"\\u\{([0-9a-f]{1,6})\}")
 _NUMERO = re.compile(r"^\s*\d+\| ?", re.M)
 
@@ -60,6 +67,25 @@ def visible(texte: str) -> str:
 def _invisible(texte: str) -> str:
     """Inverse de `visible`, pour un extrait ou un chemin recopié par le modèle."""
     return _INVISIBLE.sub(lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) <= 0x10FFFF else m.group(), texte)
+
+
+def _extension(chemin: str) -> str:
+    return posixpath.splitext(chemin)[1][1:].lower()
+
+
+def fichier_du_dossier(depot: Path, nom: str) -> Path | None:
+    """Un fichier de `.raton/`, s'il y est vraiment : un lien symbolique mène où l'auteur veut."""
+    chemin = Path(depot) / DOSSIER / f"{nom}.yaml"
+    return None if chemin.parent.is_symlink() or chemin.is_symlink() or not chemin.is_file() else chemin
+
+
+def hors_de_vue(depot: Path) -> list[tuple[str, str]]:
+    """Ce qu'aucun relecteur ne peut lire, avec son motif : du code peut s'y cacher. Les lockfiles
+    n'y sont pas, un outil les lit ; les images et les polices viennent à la fin."""
+    vue = Vue(depot, sans_dossier=False, passe=0, marque="")
+    vue.lus = {f: [[1, vue.lignes[f]]] for f in vue.a_lire}
+    res = [(visible(e)[:300], m) for e, m in (*vue.ecartes, *vue.coupees()) if m != MOTIF_LOCKFILE]
+    return sorted(res, key=lambda x: (_extension(x[0]) in IMAGES, x[0]))
 
 
 def _entier(valeur, defaut: int) -> int:
@@ -116,7 +142,7 @@ class Vue:
             if taille > TAILLE_MAX:
                 return self._ecarter(relatif, "fichier de plus de 1 Mo")
             with open(chemin, "rb") as f:
-                if b"\0" in f.read(8192):
+                if b"\0" in f.read(8192) and _extension(relatif) not in CODE:
                     return self._ecarter(relatif, "fichier binaire")
             self.lignes[relatif] = len(constats._lignes(Path(chemin)))
         except OSError:
@@ -167,15 +193,15 @@ class Vue:
         relatif, lignes = self._fichier(fichier)
         nom, total = visible(relatif), len(lignes)
         if not total:
-            return f"{nom} est vide."
+            return "Ce fichier est vide."
         debut = _entier(debut, 1)
         if not 1 <= debut <= total:
-            raise Refus("ligne hors du fichier", f" : {nom} a {total} ligne{'s' if total > 1 else ''}")
+            raise Refus("ligne hors du fichier", f" : il a {total} ligne{'s' if total > 1 else ''}")
         largeur = len(str(total))
         montrees = self.remplir(f"{i:>{largeur}}| {self._montrer(lignes[i - 1])}" for i in range(debut, min(debut + LIGNES_MAX, total + 1)))
         fin = debut + len(montrees) - 1
         self._noter_lecture(relatif, debut, fin)
-        suite = f"Suite : raton_lire {nom} à partir de la ligne {fin + 1}." if fin < total else f"C'est la fin du fichier ({total} lignes)."
+        suite = f"Suite : raton_lire, même fichier, à partir de la ligne {fin + 1}." if fin < total else f"C'est la fin du fichier ({total} lignes)."
         return self.encadrer(f"{nom}, lignes {debut} à {fin}", "\n".join(montrees), suite)
 
     def chercher(self, texte: str) -> str:
@@ -237,25 +263,27 @@ class Vue:
         debut, fin = _entier(debut, 0), _entier(fin, 0)
         dans_le_fichier = 1 <= debut <= fin <= len(lignes) and fin - debut < constats.PLAGE_MAX
         if not (dans_le_fichier and constats.extrait_present(extrait, "\n".join(lignes[debut - 1 : fin]))):
-            debut, fin = self._recaler(visible(relatif), lignes, extrait)
+            debut, fin = self._recaler(lignes, extrait)
         return {"type": "code", "fichier": relatif, "lignes": [debut, fin], "extrait": extrait}
 
     @staticmethod
-    def _recaler(nom, lignes, extrait) -> tuple[int, int]:
+    def _recaler(lignes, extrait) -> tuple[int, int]:
         """Lignes de l'extrait, aux espaces près, s'il n'est qu'à un endroit. Une valeur masquée y
-        vaut 200 caractères au plus : sans borne, la recherche serait lente sur un gros fichier."""
-        mots = [".{1,200}?".join(re.escape(m) for m in mot.split(constats.MASQUE)) for mot in extrait.split()]
+        vaut 200 caractères au plus, et le morceau qui suit est pris au plus tôt, sans retour en
+        arrière : la recherche reste rapide sur un gros fichier."""
+        premier, *autres = (re.escape(m).replace("\\ ", r"\s+") for m in constats.normaliser(extrait).split(constats.MASQUE))
+        motif = premier + "".join(f"(?>.{{1,200}}?{m})" for m in autres)
         debuts, position = [], 0
         for ligne in lignes:
             debuts.append(position)
             position += len(ligne) + 1
         endroits = []
-        for m in re.finditer(r"\s+".join(mots), "\n".join(lignes), re.S):
+        for m in re.finditer(motif, "\n".join(lignes), re.S):
             endroits.append((bisect.bisect_right(debuts, m.start()), bisect.bisect_right(debuts, max(m.end() - 1, m.start()))))
             if len(endroits) > 10:
                 break
         if not endroits or endroits[0][1] - endroits[0][0] >= constats.PLAGE_MAX:
-            raise Refus("extrait introuvable", f" dans {nom} : recopie exactement le code que tu as lu")
+            raise Refus("extrait introuvable", " dans ce fichier : recopie exactement le code que tu as lu")
         if len(endroits) > 1:
-            raise Refus("extrait à plusieurs endroits", f" de {nom}, aux lignes {', '.join(str(d) for d, _ in endroits[:10])} : donne la bonne")
+            raise Refus("extrait à plusieurs endroits", f" du fichier, aux lignes {', '.join(str(d) for d, _ in endroits[:10])} : donne la bonne")
         return endroits[0]

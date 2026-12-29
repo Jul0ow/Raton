@@ -253,6 +253,13 @@ class TestRevueComplete(Base):
         self.assertFalse({"revue_informee", "revue_aveugle", "juge"} & set(manquants))
 
 
+class TestHorsDeVue(Base):
+    def test_binaire_annonce_dans_les_divergences(self):
+        (self.depot / "outil.bin").write_bytes(b"\0\1")
+        self.relire()
+        self.assertIn("outil.bin : fichier binaire", (self.sortie / "divergences.md").read_text(encoding="utf-8"))
+
+
 class TestLigneDeCommande(Base):
     def lancer(self, passes, *options):
         with FauxOpencode(self.rep, passes) as faux, contextlib.redirect_stdout(io.StringIO()) as sortie, contextlib.redirect_stderr(io.StringIO()) as erreurs:

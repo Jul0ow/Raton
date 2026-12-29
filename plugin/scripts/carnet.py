@@ -21,7 +21,7 @@ from jsonschema import Draft202012Validator
 
 import constats
 import flux
-from lecture import Refus, Vue, visible
+from lecture import LANGAGES, Refus, Vue, visible
 from masquage import masquer
 from raton_formats import conforme, definition, maintenant
 from serveur_mcp import ecrire_etat, lire_etat
@@ -36,11 +36,6 @@ NUMERO_MAX = 99
 PREFIXES = {"constat": "K", "composant": "C", "stockage": "S", "service": "T", "flux": "R", "fonction": "F"}
 MONTRES = 20  # fichiers nommés dans une réponse
 LISTES = {"non_lus": 50, "ecartes": 30, "coupees": 10}  # entrées détaillées dans le périmètre
-LANGAGES = {
-    "py": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript", "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
-    "java": "java", "kt": "kotlin", "go": "go", "rs": "rust", "rb": "ruby", "php": "php", "cs": "csharp", "c": "c", "cpp": "cpp", "cc": "cpp",
-    "scala": "scala", "swift": "swift", "sh": "shell", "ps1": "powershell", "pl": "perl", "r": "r", "lua": "lua", "ex": "elixir", "sql": "sql",
-}
 
 
 # --- Outils offerts au modèle --------------------------------------------------

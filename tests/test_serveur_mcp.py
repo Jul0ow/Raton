@@ -26,6 +26,23 @@ class PosteQuiPlante:
         return ""
 
 
+class TestDossierDeLAuteur(unittest.TestCase):
+    def test_lien_symbolique_non_suivi(self):
+        """Un lien de `.raton/` mène où l'auteur veut sur le poste, jusqu'à /dev/zero."""
+        with tempfile.TemporaryDirectory() as rep:
+            depot, passe = Path(rep) / "depot", Path(rep) / "passe"
+            (depot / ".raton").mkdir(parents=True), passe.mkdir()
+            (Path(rep) / "ailleurs.yaml").write_text("donnees: [{ id: D77, libelle: hors du dépôt }]\n", encoding="utf-8")
+            (depot / ".raton" / "intention.yaml").write_text("donnees: [{ id: D01, libelle: dans le dépôt }]\n", encoding="utf-8")
+            (depot / ".raton" / "technique.yaml").symlink_to(Path(rep) / "ailleurs.yaml")
+            (passe / "passe.json").write_text(json.dumps({"role": "informe", "passe": 1, "depot": str(depot), "marque": "m"}), encoding="utf-8")
+            poste = serveur_mcp.ouvrir_poste(passe)
+            for element, motif in (("D01", "noté"), ("D77", "élément du dossier inconnu")):
+                texte, _ = poste.executer("signaler", {"categorie": "dossier_incomplet", "severite": "basse", "confiance": "faible", "titre": "Titre",
+                                                       "description": "Description.", "preuves": [], "elements": [element]})
+                self.assertIn(motif, texte)
+
+
 class TestServir(unittest.TestCase):
     def setUp(self):
         rep = tempfile.TemporaryDirectory()

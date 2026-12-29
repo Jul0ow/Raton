@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -272,6 +273,23 @@ class TestVerification(unittest.TestCase):
     def test_une_preuve_fausse_suffit(self):
         statut, _ = self.statut(code("app/main.py", 18, 18, "send_default_pii=True"), code("app/main.py", 18, 18, "inventé de toutes pièces"))
         self.assertEqual(statut, "refute")
+
+
+class TestExtraitMasque(unittest.TestCase):
+    def test_chaque_masque_vaut_au_moins_un_caractere(self):
+        for extrait, texte, attendu in (
+            ("cle = '***'", "cle = 'abc'", True), ("cle = '***'", "cle = ''", False), ("a***a***b", "axaxb", True), ("a***a***b", "aab", False),
+            ("***fin", "la fin", True), ("***fin", "fin", False), ("debut***", "debut.", True), ("debut***", "debut", False),
+            ("a***c", "a b\n\tc", True), ("a.c***", "abcd", False),
+        ):
+            with self.subTest(extrait=extrait, texte=texte):
+                self.assertEqual(constats.extrait_present(extrait, texte), attendu)
+
+    def test_plusieurs_masques_sans_lenteur(self):
+        """L'auteur choisit le texte, et un modèle recopie mal : la recherche ne doit pas s'emballer."""
+        debut = time.monotonic()
+        self.assertFalse(constats.extrait_present("a***" * 3 + "Z", "a " * 200))
+        self.assertLess(time.monotonic() - debut, 0.5)
 
 
 class TestCommitDuDepot(unittest.TestCase):

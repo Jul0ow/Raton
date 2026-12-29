@@ -67,6 +67,8 @@ Demande ce qui manque, une question à la fois :
 
 Lance `essayer` la première fois, et après tout changement de `relecteurs.yaml` ou d'opencode. Donne à l'outil shell un délai de 15 minutes (`timeout: 900000`).
 
+Si ton outil n'admet pas un délai aussi long, ici ou à l'étape 3, donne la commande à lancer dans un terminal.
+
 Si un modèle échoue, montre son motif et arrête-toi : une revue avec lui échouerait aussi.
 
 ## 3. Relire
@@ -80,7 +82,7 @@ Code de sortie : 0, tout est fait ; 1, une passe ou le juge a échoué ; 2, la c
 ## 4. Rendre compte
 
 1. Donne le statut de chaque passe et du juge, tels que la commande les affiche. Une passe en échec n'est pas une passe sans constat : dis-le, et donne son motif.
-2. Donne le chemin de `divergences.md` et le nombre de divergences. Demande à la personne de l'ouvrir dans son éditeur et de trancher chacune, avec le code sous les yeux. Le même fichier liste ce que le modèle a répondu au juge.
+2. Donne le chemin de `divergences.md` et le nombre de divergences. Demande à la personne de l'ouvrir dans son éditeur et de trancher chacune, avec le code sous les yeux. Le même fichier liste ce que le modèle a répondu au juge, et ce qu'aucun relecteur n'a pu lire : du code peut s'y cacher.
 3. Rappelle que les constats eux-mêmes sont dans `rapports/`, et que la note se calcule avec tous les rapports et les deux manifestes, celui des contrôles et celui des agents :
 
    ```bash

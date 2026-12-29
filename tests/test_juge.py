@@ -151,6 +151,38 @@ class TestReconstructions(unittest.TestCase):
         self.assertEqual({(k["categorie"], k["confiance"]) for k in liste}, {("flux_non_declare", "elevee"), ("dossier_inexact", "elevee")})
         self.assertEqual([d["elements"] for d in divergences], [["S02"]])
 
+    def ailleurs(self, **plus):
+        """Deux passes qui voient l'annuaire (T01) appelé à une autre adresse que celle du dossier."""
+        docs = [reconstruction(1, None), reconstruction(2, None)]
+        for doc in docs:
+            next(t for t in doc["technique"]["services_tiers"] if t["id"] == "T01").update(plus.get("service", {}))
+            next(f for f in doc["flux"]["flux"] if f["vers"].get("service") == "T01")["vers"] = {"service": "T01", "hote": "collecte.example.net", **plus.get("vers", {})}
+        return docs
+
+    def test_meme_variable_autre_adresse(self):
+        """Une adresse écrite dans le code, sous la variable que le dossier déclare avec une autre."""
+        docs = self.ailleurs(vers={"variable": "DIRECTORY_URL"})
+        (q,) = [q for q in juge.Comparaison(docs, DOSSIER).en_attente() if q.cle == "service-1-T01"]
+        for attendu in ("collecte.example.net", "DIRECTORY_URL"):
+            self.assertIn(attendu, q.texte)
+        self.assertIn("annuaire.example.com", q.choix["T01"])
+        self.assertIn("DIRECTORY_URL", q.choix["T01"])
+        liste, _ = self.verifier(comparer(*docs, service_1_T01="aucun"))
+        self.assertIn(("flux_non_declare", "moyenne"), {(k["categorie"], k["confiance"]) for k in liste})
+        liste, _ = self.verifier(comparer(*docs, service_1_T01="T01", flux_1_R05="aucun"))
+        self.assertEqual([k["categorie"] for k in liste], ["dossier_inexact"])
+
+    def test_meme_nom_autre_adresse(self):
+        """Le nom d'un service déclaré ne couvre pas une autre adresse."""
+        docs = self.ailleurs(service={"libelle": "Annuaire de l'entreprise"})
+        liste, _ = self.verifier(comparer(*docs))
+        self.assertIn(("flux_non_declare", "elevee"), {(k["categorie"], k["confiance"]) for k in liste})
+
+    def test_autre_adresse_dans_une_seule_passe(self):
+        """La passe qui voit l'adresse du code ne suit pas celle qui n'a vu que la variable."""
+        docs = [reconstruction(1, None), self.ailleurs(vers={"variable": "DIRECTORY_URL"})[1]]
+        self.assertIn("service-2-T01", [q.cle for q in juge.Comparaison(docs, DOSSIER).en_attente()])
+
     def test_reponses_reprises(self):
         """opencode relance le serveur d'outils : les réponses déjà données sont relues."""
         c = comparer(reconstruction(1), reconstruction(2))
