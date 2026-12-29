@@ -65,7 +65,7 @@
 - fiche validée : une interconnexion sans décision ; `validation.date` antérieure à `attestation.date` ; valideur identique à `attestation.par` ou au porteur ;
 - brouillon (avertissements) : pas d'attestation, décisions manquantes, `decisions` ou `exigences` écrites avant la validation (« à confirmer par l'équipe DevOps »).
 
-- [ ] **Étape 1 : écrire les tests qui échouent.** Convertir les cinq fiches du corpus en fusionnant leur intention (`E0x` → `I0x`, mêmes identifiants ailleurs, `attestation` = signataire et date de l'intention). Reprendre les tests existants sur la nouvelle forme, puis ajouter :
+- [x] **Étape 1 : écrire les tests qui échouent.** Convertir les cinq fiches du corpus en fusionnant leur intention (`E0x` → `I0x`, mêmes identifiants ailleurs, `attestation` = signataire et date de l'intention). Reprendre les tests existants sur la nouvelle forme, puis ajouter :
 
 ```python
 PALIERS = {"annuaire-fournisseurs": 2, "notes-de-frais": 3, "planning-conges": 3, "reservation-salles": 2, "reservation-vehicules": 2}
@@ -82,9 +82,9 @@ def test_donnees_personnelles_ssi_une_donnee_l_est(self):
 def test_ancien_format(self):    # v0 → « … n'est plus lu : relancer le skill qualification … »
 ```
 
-- [ ] **Étape 2 : les voir échouer.** `python3 -m unittest tests.test_qualification`. Attendu : échecs sur le format `v1` inconnu.
-- [ ] **Étape 3 : écrire le schéma et `qualification.py`.** `recoupements` et `charger_intention` disparaissent. Le rendu réunit les deux anciens, dans l'ordre : usage, profils, données, fonctions, systèmes joints, exclusions, besoins de sécurité, palier, contrôles, signatures ; il commence par « Brouillon, non attesté par le métier » ou « Non validé par l'équipe DevOps » selon l'état.
-- [ ] **Étape 4 : suite complète, puis commit** « La fiche de qualification absorbe l'intention ».
+- [x] **Étape 2 : les voir échouer.** `python3 -m unittest tests.test_qualification`. Attendu : échecs sur le format `v1` inconnu.
+- [x] **Étape 3 : écrire le schéma et `qualification.py`.** `recoupements` et `charger_intention` disparaissent. Le rendu réunit les deux anciens, dans l'ordre : usage, profils, données, fonctions, systèmes joints, exclusions, besoins de sécurité, palier, contrôles, signatures ; il commence par « Brouillon, non attesté par le métier » ou « Non validé par l'équipe DevOps » selon l'état.
+- [x] **Étape 4 : suite complète, puis commit** « La fiche de qualification absorbe l'intention ».
 
 ### Task 2: La décision sur l'AIPD
 
@@ -103,8 +103,8 @@ def test_ancien_format(self):    # v0 → « … n'est plus lu : relancer le ski
 | identifiant de `aipd.donnees` absent de la fiche | « AIPD : {ids} citées par la décision, absentes de la fiche » |
 | décision qui couvre tout | rien |
 
-- [ ] **Étape 1 : un test par ligne du tableau**, plus `test_donnee_disparue`, `test_donnees_personnelles_sans_decision_sans_rappel` (niveau `oui`) et `test_rappel_ne_bloque_pas_la_validation`. Les voir échouer.
-- [ ] **Étape 2 : écrire. Étape 3 : suite complète, commit** « Note la décision sur l'AIPD dans la fiche ».
+- [x] **Étape 1 : un test par ligne du tableau**, plus `test_donnee_disparue`, `test_donnees_personnelles_sans_decision_sans_rappel` (niveau `oui`) et `test_rappel_ne_bloque_pas_la_validation`. Les voir échouer.
+- [x] **Étape 2 : écrire. Étape 3 : suite complète, commit** « Note la décision sur l'AIPD dans la fiche ».
 
 ### Task 3: La matrice de flux sans « échange »
 
@@ -115,8 +115,8 @@ def test_ancien_format(self):    # v0 → « … n'est plus lu : relancer le ski
 - Le champ `echanges` et les écarts `flux_sans_echange`, `echange_sans_flux` et `interconnexion_hors_echange` disparaissent. `flux_sans_interconnexion` et `interconnexion_sans_flux` couvrent les deux premiers.
 - Le SHA du dernier commit de `reservation-salles` change : le reporter dans `SHA_ATTENDUS`. Les commits cités par le corrigé ne bougent pas.
 
-- [ ] **Étape 1 : tests**, dont `test_champ_echanges_refuse`, `test_flux_sentry_sans_interconnexion` et `test_ancien_format`. Les voir échouer.
-- [ ] **Étape 2 : écrire. Étape 3 : suite complète, commit** « La matrice de flux renvoie à la seule fiche ».
+- [x] **Étape 1 : tests**, dont `test_champ_echanges_refuse`, `test_flux_sentry_sans_interconnexion` et `test_ancien_format`. Les voir échouer.
+- [x] **Étape 2 : écrire. Étape 3 : suite complète, commit** « La matrice de flux renvoie à la seule fiche ».
 
 ### Task 4: La partie technique dit ce que le code fait, et l'intention disparaît
 
@@ -132,7 +132,7 @@ def test_ancien_format(self):    # v0 → « … n'est plus lu : relancer le ski
 - écarts : `service_sans_interconnexion`, `interconnexion_sans_service`, `acces_depasse` (l'accès du code est supérieur à l'accès retenu et connu), et les actuels `fonction_non_realisee`, `donnee_non_prevue`, `role_sans_profil`, `profil_sans_role`
 - `constats.py verifier RAPPORT --depot DEPOT [--fiche FICHE]` ; `preuve_dossier.fichier` suit `^(qualification|\.raton/(technique|flux))\.yaml$`. Sans `--fiche`, une preuve sur la fiche est « non vérifiable ».
 
-- [ ] **Étape 1 : tests**, dont :
+- [x] **Étape 1 : tests**, dont :
 
 ```python
 def test_acces_du_code_superieur_a_la_decision(self):      # décision lecture, code écriture → acces_depasse
@@ -143,8 +143,8 @@ def test_fiche_dans_le_depot_de_l_application(self):       # .raton/qualificatio
 def test_preuve_sur_la_fiche(self):                        # X01 vérifiée avec --fiche, X09 réfutée, non vérifiable sans
 ```
 
-- [ ] **Étape 2 : les voir échouer. Étape 3 : écrire.** `controles.py` garde `None` pour une technique invalide, et dit « ancien format » quand c'est le cas.
-- [ ] **Étape 4 : suite complète, commit** « La partie technique décrit les accès, l'intention disparaît ». Vérifier : `grep -rn "intention.yaml\|raton/intention" plugin ci templates corpus tests` ne trouve que le message sur les anciens formats et son test.
+- [x] **Étape 2 : les voir échouer. Étape 3 : écrire.** `controles.py` garde `None` pour une technique invalide, et dit « ancien format » quand c'est le cas.
+- [x] **Étape 4 : suite complète, commit** « La partie technique décrit les accès, l'intention disparaît ». Vérifier : `grep -rn "intention.yaml\|raton/intention" plugin ci templates corpus tests` ne trouve que le message sur les anciens formats et son test.
 
 ### Task 5: Le tableau de l'équipe DevOps
 
@@ -158,7 +158,7 @@ def test_preuve_sur_la_fiche(self):                        # X01 vérifiée avec
 - Sous le tableau, les écarts de `dossier.py` et de `flux.py` utiles à la décision : `acces_depasse`, `donnee_non_prevue`, `interconnexion_sans_service`, `exposition_sous_evaluee`, puis les rappels de l'AIPD.
 - Le rendu se termine par la limite : « Ce tableau compare deux déclarations ; il ne montre pas ce que ni l'une ni l'autre ne dit. »
 
-- [ ] **Étape 1 : tests**, dont :
+- [x] **Étape 1 : tests**, dont :
 
 ```python
 def test_sentry_declare_apparait(self):            # partie technique de docs/formats/dat.md (T04) → « absent de la fiche »
@@ -170,7 +170,7 @@ def test_textes_inertes(self)
 def test_fichier_manquant(self):                   # code 2, message qui nomme le skill à lancer
 ```
 
-- [ ] **Étape 2 : les voir échouer. Étape 3 : écrire. Étape 4 : suite complète, commit** « Confronte la fiche au code décrit ».
+- [x] **Étape 2 : les voir échouer. Étape 3 : écrire. Étape 4 : suite complète, commit** « Confronte la fiche au code décrit ».
 
 ### Task 6: Les skills
 
@@ -181,17 +181,17 @@ def test_fichier_manquant(self):                   # code 2, message qui nomme l
 - **`dat`** : la partie technique seulement ; demande une fiche attestée. **`matrice-flux`** : de même.
 - **Les trois** : ne pas redemander ce que la fiche dit déjà, dont l'AIPD.
 
-- [ ] **Étape 1 : tests**, dont `test_squelette_de_la_fiche` (le squelette de `entretien.md` contient toutes les sections du métier et aucune de l'équipe DevOps) et `test_un_seul_entretien` (aucun skill ne parle d'une phase intention). Les voir échouer.
-- [ ] **Étape 2 : écrire. Étape 3 : suite complète** (chaque commande citée s'exécute), **commit** « Un seul entretien, une seule validation ».
+- [x] **Étape 1 : tests**, dont `test_squelette_de_la_fiche` (le squelette de `entretien.md` contient toutes les sections du métier et aucune de l'équipe DevOps) et `test_un_seul_entretien` (aucun skill ne parle d'une phase intention). Les voir échouer.
+- [x] **Étape 2 : écrire. Étape 3 : suite complète** (chaque commande citée s'exécute), **commit** « Un seul entretien, une seule validation ».
 
 ### Task 7: Documentation et relecture
 
 **Fichiers :** `docs/formats/{qualification,dat,flux,constats,note}.md`, `docs/architecture.md` (parcours et schémas), `docs/controles.md`, `plugin/references/constats.md`, `docs/essai-zimbra-archivage.md` (étape 1), `docs/feuille-de-route.md`, `README.md`.
 
-- [ ] **Étape 1 : mettre à jour**, avec les limites de la spécification. Le guide dit comment reprendre un essai commencé avec les anciens fichiers.
-- [ ] **Étape 2 : vérifier les liens**, puis `grep -rni "échange\|intention" docs plugin README.md` et relire chaque mention : « intention » ne désigne plus que ce que veut le métier, jamais un fichier.
-- [ ] **Étape 3 : dérouler le parcours complet** sur une copie jetable de `reservation-vehicules` : brouillon, attestation, description du code, tableau, décisions, validation, note.
-- [ ] **Étape 4 : relire toute la branche** contre la spécification et le « Review Focus ». Corriger, suite complète, GitHub Actions vert, commit.
+- [x] **Étape 1 : mettre à jour**, avec les limites de la spécification. Le guide dit comment reprendre un essai commencé avec les anciens fichiers.
+- [x] **Étape 2 : vérifier les liens**, puis `grep -rni "échange\|intention" docs plugin README.md` et relire chaque mention : « intention » ne désigne plus que ce que veut le métier, jamais un fichier.
+- [x] **Étape 3 : dérouler le parcours complet** sur une copie jetable de `reservation-vehicules` : brouillon, attestation, description du code, tableau, décisions, validation, note.
+- [x] **Étape 4 : relire toute la branche** contre la spécification et le « Review Focus ». Corriger, suite complète, GitHub Actions vert, commit.
 
 ## Ce que ce plan ne prouve pas
 

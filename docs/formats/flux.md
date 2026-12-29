@@ -1,6 +1,6 @@
 # Format de la matrice de flux
 
-Statut : **validé** le 2026-11-13 (format v0). Les décisions sont rappelées à la fin, dans [Décisions](#décisions).
+Statut : **validé** le 2026-11-13. Format `raton/flux/v1` depuis le 2026-12-29 : un flux ne renvoie plus qu'aux interconnexions de la fiche de qualification. Les décisions sont rappelées à la fin, dans [Décisions](#décisions).
 
 La matrice de flux déclare toutes les connexions réseau de l'application : celles qu'elle reçoit, celles qu'elle ouvre, et celles qu'échangent ses composants. Elle sert deux fois :
 

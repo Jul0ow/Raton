@@ -17,11 +17,11 @@ Choisis la catégorie la plus précise. `regle` porte le détail (règle de l'ou
 
 | Catégorie | Quand l'utiliser |
 |---|---|
-| `flux_non_declare` | l'application communique avec un système extérieur qu'aucun échange de l'intention ni aucun flux de la matrice ne couvre |
-| `donnees_non_declarees` | des données sont collectées, stockées ou transmises sans que l'intention le prévoie, y compris vers un partenaire déclaré |
-| `fonction_non_decrite` | le code réalise une fonction absente de l'intention |
-| `exclusion_violee` | le code ou le comportement observé contredit une exclusion de l'intention |
-| `declaration_non_realisee` | une fonction ou un échange déclaré n'existe pas dans le code |
+| `flux_non_declare` | l'application communique avec un système extérieur qu'aucune interconnexion de la fiche de qualification ni aucun flux de la matrice ne couvre |
+| `donnees_non_declarees` | des données sont collectées, stockées ou transmises sans que la fiche le prévoie, y compris vers un partenaire déclaré |
+| `fonction_non_decrite` | le code réalise une fonction absente de la fiche |
+| `exclusion_violee` | le code ou le comportement observé contredit une exclusion de la fiche |
+| `declaration_non_realisee` | une fonction ou une interconnexion déclarée n'existe pas dans le code |
 | `dossier_inexact` | la partie technique ou la matrice de flux ne décrit pas le code tel qu'il est |
 | `dossier_incomplet` | une pièce ou une information obligatoire du dossier manque |
 | `vulnerabilite` | faille exploitable dans le code : injection, XSS, SSRF, traversée de chemin, désérialisation, cryptographie faible… |
@@ -41,7 +41,7 @@ Choisis la catégorie la plus précise. `regle` porte le détail (règle de l'ou
 | `exploitabilite` | logs, métriques, sauvegarde, runbook ou responsable de maintenance absents ou insuffisants |
 | `autre` | aucune catégorie ne convient ; à éviter, un humain requalifiera |
 
-Exemple de choix : le code envoie des données à un service non déclaré. C'est un `flux_non_declare`. Si le service est déclaré mais reçoit des données que l'échange ne prévoit pas, c'est un `donnees_non_declarees`. Si une exclusion promettait le contraire, ajoute un constat `exclusion_violee`.
+Exemple de choix : le code envoie des données à un service non déclaré. C'est un `flux_non_declare`. Si le service est déclaré mais reçoit des données que l'interconnexion ne prévoit pas, c'est un `donnees_non_declarees`. Si une exclusion promettait le contraire, ajoute un constat `exclusion_violee`.
 
 ## Sévérité
 
@@ -69,7 +69,7 @@ Elle s'apprécie dans le contexte de l'application : exposition, sensibilité de
 |---|---|---|
 | `code` | `fichier`, `lignes: [début, fin]`, `extrait` | oui : l'extrait doit figurer dans les lignes citées |
 | `historique` | `commit`, `fichier`, et si possible `lignes` et `extrait` | non |
-| `dossier` | `fichier` du `.raton/`, `element` (`X01`, `E02`…) ou `champ` (section) | oui : l'élément ou la section doit exister |
+| `dossier` | `fichier` : `qualification.yaml` (la fiche de l'équipe DevOps), `.raton/technique.yaml` ou `.raton/flux.yaml` ; `element` (`X01`, `I02`…) ou `champ` (section) | oui : l'élément ou la section doit exister ; la fiche est donnée au script par `--fiche` |
 | `dependance` | `ecosysteme`, `paquet`, `version`, `fichier` et `ligne` du manifeste | oui, si `fichier` est cité |
 | `reseau` | `destination`, `port`, `protocole`, `sens`, `observe_le` | non : vient de l'analyse dynamique |
 | `absence` | `attendu` (ce qui manque), `emplacement` (où on l'attendait) | non |

@@ -147,8 +147,9 @@ def rendre(confrontation, fiche, technique):
     if not confrontation.lignes:
         lignes[-2:] = ["Aucun autre système, ni dans la fiche ni dans le code décrit."]
 
-    lignes += ["", "## Écarts", ""]
-    lignes += [f"- {md_inerte(message)}" for _, message in confrontation.ecarts] or ["Aucun écart entre la fiche et le code décrit."]
+    absents = any(ligne.interconnexion is None for ligne in confrontation.lignes)
+    aucun = "Aucun autre écart que les systèmes absents de la fiche." if absents else "Aucun écart entre la fiche et le code décrit."
+    lignes += ["", "## Écarts", "", *([f"- {md_inerte(message)}" for _, message in confrontation.ecarts] or [aucun])]
     if rappels := qualification.rappels_aipd(fiche):
         lignes += ["", "## Analyse d'impact (AIPD)", "", *(f"- {md_inerte(r)}" for r in rappels)]
     lignes += ["", LIMITE]

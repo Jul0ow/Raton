@@ -60,14 +60,14 @@ sequenceDiagram
   actor S as RSSI
 
   Note over M: Application produite avec une IA
-  M->>R: Qualification (1) : répond aux questions
-  E->>R: Valide la qualification
+  M->>R: Qualification (1) : raconte l'application, sans le code
+  R-->>M: Fiche proposée en entier
+  M->>R: Corrige et atteste
+  M->>R: DAT (2), matrice de flux (3), dossier d'exploitation (4)
+  R-->>E: Tableau : ce que dit le métier, ce que le code fait
+  E->>R: Tranche les accès, valide la fiche
   Note over E: Fiche rangée dans<br/>le dépôt de l'équipe DevOps
   R-->>M: Palier d'exigence et contrôles obligatoires
-  M->>R: DAT, phase intention (2), sans le code
-  R-->>M: Rendu lisible de l'intention
-  M->>R: Valide et atteste
-  M->>R: DAT technique (2), matrice de flux (3), dossier d'exploitation (4)
   loop Jusqu'à un dossier complet
     M->>R: Pré-contrôle (13)
     R-->>M: Liste des manques
@@ -102,8 +102,8 @@ sequenceDiagram
 
 Trois moments humains structurent le parcours :
 
-- **le métier atteste son intention** (étape 6) : c'est la référence de toute la revue ;
-- **l'équipe DevOps tranche** les divergences entre passes et entre relecteurs (étape 13) ;
+- **le métier atteste le besoin** (étape 3), sans partir du code : c'est la référence de toute la revue ;
+- **l'équipe DevOps tranche** deux fois : les accès accordés, devant ce que le code fait (étape 6), puis les divergences entre passes et entre relecteurs (étape 13) ;
 - **le change manager autorise la mise en production** en signant l'avis sur un commit précis (étape 20).
 
 Si le change manager refuse la mise en production (No-Go), le parcours repart sur les corrections (étapes 21 à 24) :
@@ -123,7 +123,7 @@ Toute nouvelle version repasse par la revue différentielle et donne un nouvel a
 
 ### Constituer le dossier
 
-Le métier et l'auteur (souvent la même personne) préparent le dossier avant de soumettre l'application.
+Le métier et l'auteur (souvent la même personne) préparent le dossier avant de soumettre l'application. L'équipe DevOps valide la fiche à la fin de cette étape, quand le code est décrit : elle ne pourrait pas dire avant où va une connexion, ni avec quels droits.
 
 ```mermaid
 flowchart LR
@@ -137,8 +137,7 @@ flowchart LR
   EXP["4 · Dossier d'exploitation"]
   PC["13 · Pré-contrôle"]
 
-  QF[/"Fiche de qualification<br/>palier, contrôles obligatoires<br/>dépôt de l'équipe DevOps"/]
-  INT[/".raton/intention.yaml"/]
+  QF[/"Fiche de qualification<br/>besoin attesté, accès accordés,<br/>palier, contrôles obligatoires<br/>dépôt de l'équipe DevOps"/]
   TEC[/".raton/technique.yaml"/]
   EXF[/".raton/ dossier d'exploitation"/]
   FLX[/".raton/flux.yaml"/]
@@ -146,16 +145,15 @@ flowchart LR
   NP[/"Politiques réseau<br/>générées au déploiement"/]
   MQ[/"Liste des manques"/]
 
-  E -->|"valide"| Q
-  M -->|"répond"| Q
-  M -->|"entretien, sans le code"| DAT
-  CODE -->|"phase technique"| DAT
+  M -->|"raconte, corrige, atteste<br/>sans le code"| Q
+  E -->|"tranche et valide"| Q
   Q --> QF
-  DAT --> INT
+  QF -->|"fiche attestée"| DAT
+  CODE --> DAT
   DAT --> TEC
-  INT -.->|"recoupement"| QF
-  INT --> MF
   TEC --> MF
+  TEC -.->|"tableau"| Q
+  FLX -.->|"tableau"| Q
   CODE --> MF
   MF --> FLX
   FLX -.->|"renvois aux interconnexions"| QF
@@ -165,7 +163,6 @@ flowchart LR
   M --> EXP
   EXP --> EXF
   QF --> PC
-  INT --> PC
   TEC --> PC
   FLX --> PC
   EXF --> PC
@@ -177,7 +174,7 @@ flowchart LR
   classDef propose fill:#fff3bf,stroke:#e67700,color:#000
   classDef afaire fill:#f8f9fa,stroke:#868e96,color:#000,stroke-dasharray:4 3
   class M,E humain
-  class Q,QF,DAT,INT,TEC,MF,FLX,PLT,NP fait
+  class Q,QF,DAT,TEC,MF,FLX,PLT,NP fait
   class EXP,PC,EXF,MQ afaire
 ```
 
@@ -247,7 +244,7 @@ Le cœur de la revue est la comparaison entre ce que le code fait et ce que le d
 ```mermaid
 flowchart LR
   CODE[/"Code au commit relu<br/>sans .raton/"/]
-  INT[/"intention.yaml"/]
+  QF[/"Fiche de qualification<br/>le besoin attesté"/]
   DECL[/"technique.yaml et flux.yaml<br/>déclarés par l'auteur"/]
 
   AV["Relecteur aveugle<br/>plusieurs passes"]
@@ -261,13 +258,13 @@ flowchart LR
 
   CODE --> AV
   CODE --> INF
-  INT --> INF
+  QF --> INF
   DECL --> INF
   AV --> RECON
   INF --> RI
   RECON --> J
   DECL --> J
-  INT --> J
+  QF --> J
   RI --> J
   J --> RJ
   RJ -->|"divergences"| E
@@ -277,16 +274,16 @@ flowchart LR
 ```
 
 - Le **relecteur aveugle** ne lit que le code et décrit ce que fait l'application, dans le format de la partie technique et de la matrice de flux.
-- Le **relecteur informé** confronte le code à l'intention : fonctions non décrites, exclusions violées, failles.
+- Le **relecteur informé** confronte le code au besoin que décrit la fiche : fonctions non décrites, exclusions violées, failles.
 - Le **juge** compare la reconstruction aveugle à ce que l'auteur a déclaré, et les passes entre elles. Un flux que l'aveugle a trouvé et que le dossier ne déclare pas devient un constat. Une divergence entre passes va à l'équipe DevOps.
 
 ## 4. Récapitulatif des skills
 
 | # | Skill | Qui intervient | Lit | Produit | État |
 |---|---|---|---|---|---|
-| 1 | Qualification | métier (répond), équipe DevOps (valide) | réponses ; référentiel des applications s'il existe, sinon l'équipe DevOps ; intention pour le recoupement | fiche de qualification, rangée par l'équipe DevOps : interconnexions, palier, contrôles obligatoires | en place |
-| 2 | DAT | métier (intention), auteur avec une IA (technique) | entretien ; code pour la partie technique | `intention.yaml`, `technique.yaml` | en place |
-| 3 | Matrice de flux | auteur ; équipe DevOps (adresses internes, génération) | intention, technique, fiche de qualification, code | `flux.yaml`, d'où l'équipe DevOps génère les politiques réseau | en place |
+| 1 | Qualification | métier (raconte, corrige, atteste), équipe DevOps (tranche, valide) | récit du métier ; pour valider, le tableau tiré de `technique.yaml` et `flux.yaml`, et le référentiel des applications s'il existe | fiche de qualification, rangée par l'équipe DevOps : besoin, accès accordés, palier, contrôles obligatoires | en place |
+| 2 | DAT | auteur avec une IA | code, fiche de qualification attestée | `technique.yaml` | en place |
+| 3 | Matrice de flux | auteur ; équipe DevOps (adresses internes, génération) | `technique.yaml`, fiche de qualification attestée, code | `flux.yaml`, d'où l'équipe DevOps génère les politiques réseau | en place |
 | 4 | Dossier d'exploitation | auteur, équipe DevOps | — | dossier d'exploitation | à faire |
 | 5 | Palier Kubernetes | outils (Helm, Trivy, hadolint, règles de Raton), par le pipeline de l'équipe DevOps | Dockerfile, chart, `technique.yaml`, `plateforme.yaml`, valeurs de l'équipe DevOps | rapports, manifeste d'exécution | construit |
 | 6 | Chaîne d'approvisionnement | outils | manifestes, lockfiles, images | SBOM, rapport | à faire |
@@ -302,9 +299,9 @@ Composants transverses :
 
 | Composant | État |
 |---|---|
-| Formats intention et technique | en place |
+| Format de la partie technique | en place |
 | Format des constats (rapport, constat, corrigé) | en place |
-| Format de la qualification et règle de calcul du palier | en place |
+| Format de la qualification, règle de calcul du palier et tableau de l'équipe DevOps (`confrontation.py`) | en place |
 | Formats de la matrice de flux et du fichier de plateforme | en place |
 | Formats du dossier d'exploitation et de l'avis | à faire |
 | Scripts `dossier.py`, `constats.py` et `qualification.py` | en place |
@@ -325,12 +322,12 @@ Rôles retenus le 2026-11-10, comme hypothèse de travail en attendant une déci
 
 | Rôle | Qui | Ce qu'il fait |
 |---|---|---|
-| Porteur métier | la personne ou l'équipe métier qui a produit l'application, souvent l'auteur du code | répond à la qualification, rédige et atteste l'intention, constitue le dossier, corrige les constats |
-| Équipe de revue et exploitation | **l'équipe DevOps** | valide la qualification (reçue par demande de fusion ou par ticket), en précisant les droits et la sensibilité des interconnexions, et range la fiche dans son dépôt ; lance le pipeline, tranche les divergences entre relecteurs, présente l'avis au change manager ; puis déploie l'application, applique les politiques réseau qu'elle génère depuis la matrice de flux et le fichier de plateforme qu'elle tient, et ne crée que les comptes de service prévus par les interconnexions de la fiche |
+| Porteur métier | la personne ou l'équipe métier qui a produit l'application, souvent l'auteur du code | raconte l'application, corrige et atteste la fiche de qualification, constitue le dossier, corrige les constats |
+| Équipe de revue et exploitation | **l'équipe DevOps** | tranche la zone, les droits et la sensibilité des interconnexions devant ce que le code fait, valide la fiche de qualification (reçue par demande de fusion ou par ticket) sans modifier la partie du métier, et la range dans son dépôt ; lance le pipeline, tranche les divergences entre relecteurs, présente l'avis au change manager ; puis déploie l'application, applique les politiques réseau qu'elle génère depuis la matrice de flux et le fichier de plateforme qu'elle tient, et ne crée que les comptes de service prévus par les interconnexions de la fiche |
 | Signataire | **le change manager**, pour l'instant | signe l'avis (Go, Go avec réserves, No-Go) sur un commit précis : c'est l'autorisation de mise en production |
 | Sécurité | **le RSSI** | a accès à tout le dossier de chaque application : fiche de qualification, DAT, matrice de flux, rapports, avis et note ; ne signe pas |
 | Mainteneurs de Raton | l'équipe qui développe la bibliothèque | construisent les cas du corpus, écrivent leurs corrigés, mesurent Raton |
 
 La qualification est validée par l'équipe DevOps et pas seulement par le métier : l'auteur a intérêt à sous-évaluer la sensibilité de son application pour alléger les contrôles. Pour la même raison, la fiche validée vit dans un dépôt de l'équipe DevOps et non dans celui de l'application, et le palier se calcule par une règle publique au lieu de se négocier (voir le [format de la qualification](formats/qualification.md)).
 
-Le dossier d'une application est réparti entre deux dépôts : le `.raton/` (DAT, matrice de flux) vit dans le dépôt de l'application, la fiche de qualification et, à terme, les rapports, les avis et les notes dans le dépôt de l'équipe DevOps. L'accès du RSSI suppose donc un droit de lecture sur les deux. Il lui permet de suivre une application avant même la signature, par exemple dès la validation de la qualification.
+Le dossier d'une application est réparti entre deux dépôts : le `.raton/` (DAT, matrice de flux) vit dans le dépôt de l'application, la fiche de qualification et, à terme, les rapports, les avis et les notes dans le dépôt de l'équipe DevOps. L'accès du RSSI suppose donc un droit de lecture sur les deux. Il lui permet de suivre une application avant même la signature, par exemple dès l'attestation de la fiche.

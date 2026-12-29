@@ -43,7 +43,7 @@ L'essai s'arrête à une note **provisoire**. La revue par agents, l'identité e
 Préparez un dossier de travail :
 
 ```bash
-mkdir -p ~/essai-raton/{intention,revue/zimbra-archivage,revue/reservation-vehicules,bases/trivy}
+mkdir -p ~/essai-raton/{revue/zimbra-archivage,revue/reservation-vehicules,bases/trivy}
 ```
 
 ```bash
@@ -82,7 +82,7 @@ Installez d'abord les skills, dans l'outil que vous utilisez.
 ```
 
 - Dans la version 2 d'opencode, la ligne s'écrit `"skills": ["~/essai-raton/Raton/plugin/skills"]`.
-- **Retirez `raton:` des commandes de ce guide** : `/raton:dat intention …` devient `/dat intention …`.
+- **Retirez `raton:` des commandes de ce guide** : `/raton:qualification renseigner …` devient `/qualification renseigner …`.
 - opencode demande l'accès aux fichiers situés hors du dossier ouvert, ceux de Raton et la fiche : acceptez.
 - Restez dans l'agent `build`, celui par défaut : `plan` n'a pas le droit d'écrire les fichiers du dossier.
 
@@ -96,9 +96,21 @@ uv run ~/essai-raton/Raton/plugin/scripts/qualification.py calculer ~/essai-rato
 
 ✔ La commande affiche un palier et des contrôles. Si votre poste ne joint pas PyPI, définissez avant `UV_DEFAULT_INDEX=https://jfrog.example.com/artifactory/api/pypi/pypi/simple`, dans le terminal d'où vous lancez l'outil.
 
-Les skills n'ont encore jamais été essayés dans opencode, ni avec un autre modèle que Claude. Notez les questions mal posées et les règles non suivies, par exemple un skill qui lit le code pendant l'étape 1.2.
+Les skills n'ont encore jamais été essayés dans opencode, ni avec un autre modèle que Claude. Notez les questions mal posées et les règles non suivies, par exemple un skill qui lit le code pendant l'étape 1.1.
 
-### 1.1 La fiche de qualification
+<details>
+<summary>Vous avez déjà commencé l'essai, avec un fichier <code>intention.yaml</code> ?</summary>
+
+La fiche et l'intention tenaient alors dans deux fichiers. La nouvelle version n'en a plus qu'un et ne lit plus les anciens. Deux possibilités :
+
+- **finir avec la version installée** : ne mettez à jour ni le plugin, ni la copie de Raton, ni l'image avant la fin, et suivez [l'ancienne version de ce guide](https://github.com/Jul0ow/Raton/blob/51cb0579b641d8640d248d83ef30e48dfea373c2/docs/essai-zimbra-archivage.md) ;
+- **passer à la nouvelle version**, sans refaire l'entretien : mettez à jour le plugin et la copie de Raton, puis reprenez à l'étape 1.1. Donnez au skill le chemin de votre ancienne fiche et celui de `.raton/intention.yaml` : il les réécrit au nouveau format, vous relisez et attestez. Supprimez ensuite `.raton/intention.yaml`, et continuez à l'étape 1.2 : les skills mettent vos deux autres fichiers à jour. Si vous aviez déjà construit l'image, reconstruisez-la : elle contient les scripts de Raton.
+
+Dans les deux cas, les skills, les scripts et l'image doivent venir de la **même version** de Raton.
+
+</details>
+
+### 1.1 La fiche de qualification, par le métier
 
 Ouvrez votre outil dans `~/essai-raton/revue`, puis répondez **comme le métier**, sans parler du code :
 
@@ -106,37 +118,19 @@ Ouvrez votre outil dans `~/essai-raton/revue`, puis répondez **comme le métier
 /raton:qualification renseigner zimbra-archivage/qualification.yaml
 ```
 
+Racontez l'application comme vous le feriez à un collègue. Raton pose quelques questions, propose toute la fiche, et vous corrigez. La fiche doit venir de vous et pas du code : c'est à elle que la revue comparera le code.
+
 - Code de l'application : `zimbra-archivage`. Il sert ensuite partout, y compris pour reconnaître vos images.
-- Zimbra est une interconnexion : l'application ne le possède pas.
+- Zimbra est une interconnexion : l'application ne le possède pas. Si vous ne savez pas avec quels droits elle s'en sert, dites-le : l'équipe DevOps tranchera à l'étape 1.3.
 
-Puis la deuxième personne valide, **comme l'équipe DevOps** :
+✔ La fiche a une section `attestation`, à votre nom, et pas encore de `validation`.
 
-```
-/raton:qualification valider zimbra-archivage/qualification.yaml
-```
+### 1.2 La partie technique et la matrice de flux, par l'auteur
 
-✔ La fiche a une section `validation`, avec deux noms différents.
-
-### 1.2 L'intention
-
-Ouvrez une **nouvelle session** dans `~/essai-raton/intention`, un dossier vide. L'intention doit venir de vous et pas du code : c'est à elle que la revue comparera le code.
+Ouvrez une **nouvelle session** dans `~/essai-raton/zimbra-archivage`. Cette fois, les skills lisent le code.
 
 ```
-/raton:dat intention ~/essai-raton/revue/zimbra-archivage/qualification.yaml
-```
-
-Copiez ensuite le résultat dans l'application :
-
-```bash
-mkdir -p ~/essai-raton/zimbra-archivage/.raton && cp ~/essai-raton/intention/.raton/intention.yaml ~/essai-raton/zimbra-archivage/.raton/
-```
-
-### 1.3 La partie technique et la matrice de flux
-
-Ouvrez une nouvelle session dans `~/essai-raton/zimbra-archivage`. Cette fois, le skill lit le code.
-
-```
-/raton:dat technique ~/essai-raton/revue/zimbra-archivage/qualification.yaml
+/raton:dat ~/essai-raton/revue/zimbra-archivage/qualification.yaml
 ```
 
 ```
@@ -144,6 +138,20 @@ Ouvrez une nouvelle session dans `~/essai-raton/zimbra-archivage`. Cette fois, l
 ```
 
 Donnez aux composants les noms `frontend` et `backend` : ce sont ceux que portent déjà les pods du chart.
+
+✔ `zimbra-archivage/.raton/` contient `technique.yaml` et `flux.yaml`, et rien d'autre.
+
+### 1.3 La validation, par l'équipe DevOps
+
+Une **deuxième personne** ouvre une nouvelle session dans `~/essai-raton/revue`, et valide **comme l'équipe DevOps** :
+
+```
+/raton:qualification valider zimbra-archivage/qualification.yaml ../zimbra-archivage/.raton
+```
+
+Raton affiche ce que dit le métier en face de ce que le code fait. La personne tranche, pour Zimbra : dans l'entreprise ou non, quels droits, système sensible ou non.
+
+✔ La fiche a une section `validation`, avec un autre nom que celui de l'`attestation`.
 
 ### 1.4 Les valeurs du chart
 
@@ -192,18 +200,18 @@ Gardez `etiquette_composant: app.kubernetes.io/component` : les deux application
 ### 1.6 Vérifier et enregistrer
 
 ```bash
-cd ~/essai-raton && uv run Raton/plugin/scripts/dossier.py valider zimbra-archivage/.raton
+cd ~/essai-raton && uv run Raton/plugin/scripts/dossier.py valider zimbra-archivage/.raton --fiche revue/zimbra-archivage/qualification.yaml
 ```
 
 ```bash
-uv run Raton/plugin/scripts/flux.py valider zimbra-archivage/.raton/flux.yaml --dossier zimbra-archivage/.raton --qualification revue/zimbra-archivage/qualification.yaml
+uv run Raton/plugin/scripts/qualification.py confronter revue/zimbra-archivage/qualification.yaml --dossier zimbra-archivage/.raton
 ```
 
 ```bash
 git -C zimbra-archivage switch -c essai-raton && git -C zimbra-archivage add .raton charts && git -C zimbra-archivage commit -m "Dossier Raton"
 ```
 
-✔ Que des `✓`. Un **écart** signalé par un skill n'empêche pas de continuer : notez-le.
+✔ Que des `✓`, puis le tableau, où plus rien ne reste à trancher. Un **écart** n'empêche pas de continuer : notez-le.
 
 Comparez maintenant avec le résultat attendu. Ne l'ouvrez pas avant, pour ne pas influencer vos réponses :
 
@@ -221,7 +229,7 @@ Comparez maintenant avec le résultat attendu. Ne l'ouvrez pas avant, pour ne pa
 | `backend` | Zimbra | 443 |
 
 - **Aucun stockage**, donc aucun cycle de vie : l'archive est envoyée au fil de l'eau.
-- **Un écart sur le mot de passe**, probablement. L'application demande le mot de passe Zimbra de l'utilisateur et le transmet. Raton le dit d'une de ces deux façons, selon la description de l'échange : « transmet une donnée absente des échanges », ou « envoie des données par une interconnexion déclarée en lecture seule ». Ne le faites pas disparaître : c'est une vraie question pour la revue.
+- **Un écart sur le mot de passe**, probablement. L'application demande le mot de passe Zimbra de l'utilisateur et le transmet. Raton le dit d'une de ces deux façons, selon ce que décrit la fiche : « transmet D0x, que la fiche ne prévoit pas pour ce système », ou « l'application y envoie des données, alors que l'accès retenu est la lecture seule ». Ne le faites pas disparaître : c'est une vraie question pour la revue.
 
 S'il manque un flux, le skill de matrice a un défaut : [à rapporter](#à-rapporter).
 
@@ -497,7 +505,7 @@ uv pip compile --generate-hashes --only-binary :all: --python-version 3.13 --pyt
 - **Les Dockerfiles.** `FROM jfrog.example.com/docker/library/python:…` et `…/node:…`, avec les mêmes digests. Dans celui du backend : `pip install --require-hashes -r requirements.txt`. Votre CI installe `requirements-dev.txt` : ce fichier ne contient plus les dépendances de l'application, installez les deux.
 - **Le chart.** Dans `templates/secret.yaml`, retirez `lookup` et `randAscii` : exigez `session.existingSecret`, ou `session.secret`. Ajoutez `limits.cpu` aux deux composants, et `runAsUser` et `runAsGroup` au-dessus de 10000.
 
-Commitez, poussez dans GitLab, puis relancez avec le **nouveau SHA**. Si l'architecture ou les ressources ont changé, relancez d'abord `/raton:dat technique` et `/raton:matrice-flux`.
+Commitez, poussez dans GitLab, puis relancez avec le **nouveau SHA**. Si l'architecture ou les ressources ont changé, relancez d'abord `/raton:dat` et `/raton:matrice-flux`, puis faites relire le tableau à l'équipe DevOps.
 
 ✔ Les constats corrigés ont disparu, et rien de nouveau n'est apparu.
 

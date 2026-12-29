@@ -54,7 +54,7 @@ NOMS_PALIERS = {1: "socle", 2: "renforcé", 3: "élevé"}
 
 # (contrôle, palier à partir duquel il est obligatoire, libellé), dans l'ordre du pipeline
 CONTROLES = (
-    ("dat", 1, "Cohérence du DAT, intention et technique"),
+    ("dat", 1, "Cohérence du DAT avec la fiche de qualification"),
     ("matrice_flux", 1, "Matrice de flux"),
     ("exploitation", 1, "Dossier d'exploitation"),
     ("palier_kubernetes", 1, "Palier de déployabilité Kubernetes"),

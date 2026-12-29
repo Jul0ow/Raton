@@ -9,12 +9,12 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 | Chemin | Rôle |
 |---|---|
 | `plugin/` | le plugin Claude Code `raton` : skills, schémas, scripts ; opencode lit directement ses skills |
-| `plugin/skills/qualification/` | skill de qualification : entretien avec le métier, validation par l'équipe DevOps |
-| `plugin/skills/dat/` | skill de co-rédaction du DAT |
+| `plugin/skills/qualification/` | skill de qualification : Raton propose la fiche d'après le récit du métier, qui la corrige et l'atteste ; l'équipe DevOps tranche les accès et valide |
+| `plugin/skills/dat/` | skill de rédaction de la partie technique du DAT, à partir du code et de la fiche attestée |
 | `plugin/skills/matrice-flux/` | skill de rédaction de la matrice de flux |
-| `plugin/schemas/` | schémas communs : qualification, intention, technique, matrice de flux, plateforme, rapport de contrôle, constat, corrigé du corpus, manifeste d'exécution des contrôles, note de l'application |
-| `plugin/scripts/qualification.py` | validation de la fiche de qualification, calcul du palier et des contrôles obligatoires, rendu lisible |
-| `plugin/scripts/dossier.py` | validation, rendu lisible (intention ; partie technique avec ressources à prévoir et cycle de vie des données) et écarts du dossier `.raton/` |
+| `plugin/schemas/` | schémas communs : qualification, technique, matrice de flux, plateforme, rapport de contrôle, constat, corrigé du corpus, manifeste d'exécution des contrôles, note de l'application |
+| `plugin/scripts/qualification.py` | validation de la fiche de qualification, calcul du palier et des contrôles obligatoires, rendu lisible, tableau qui met la fiche en face du code décrit (avec `confrontation.py`) |
+| `plugin/scripts/dossier.py` | validation et rendu lisible de la partie technique (accès aux autres systèmes, ressources à prévoir, cycle de vie des données), écarts entre le dossier `.raton/` et la fiche |
 | `plugin/scripts/flux.py` | validation et rendu de la matrice de flux, écarts avec le dossier et la fiche, génération des politiques réseau |
 | `plugin/scripts/note.py` | note de l'application à la fin de la revue, calculée depuis la fiche et les rapports : lettre de A à E, points à gagner |
 | `plugin/scripts/controles.py` | contrôles déterministes : lancement des outils, conversion de leurs sorties en rapports, manifeste d'exécution |
@@ -60,11 +60,14 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 ## Lancer les skills
 
 
-- `/raton:qualification` (ou `/raton:qualification renseigner`, `/raton:qualification valider <fiche>`), hors du dépôt de l'application : la fiche appartient à l'équipe DevOps ;
-- `/raton:dat <fiche de qualification>` (ou `/raton:dat intention <fiche>`, `/raton:dat technique <fiche>`), depuis le dépôt de l'application à décrire ;
-- `/raton:matrice-flux <fiche de qualification>`, depuis le dépôt de l'application, une fois l'intention validée et la partie technique écrite.
+Dans l'ordre du parcours :
 
-Les skills DAT et matrice de flux ne démarrent pas sans la fiche de qualification validée : le métier en a reçu une copie de l'équipe DevOps.
+1. `/raton:qualification renseigner <fiche>`, par le métier, hors du dépôt de l'application : la fiche appartient à l'équipe DevOps ;
+2. `/raton:dat <fiche>`, par l'auteur, depuis le dépôt de l'application ;
+3. `/raton:matrice-flux <fiche>`, de même, une fois la partie technique écrite ;
+4. `/raton:qualification valider <fiche> <répertoire .raton>`, par l'équipe DevOps, hors du dépôt de l'application.
+
+Les skills DAT et matrice de flux ne démarrent pas sans une fiche attestée par le métier.
 
 La note de l'application n'est pas un skill non plus : l'équipe DevOps la calcule à la fin de la revue, avec `plugin/scripts/note.py` (voir le [format de la note](docs/formats/note.md)).
 

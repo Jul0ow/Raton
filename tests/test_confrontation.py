@@ -185,6 +185,14 @@ class TestEcarts(unittest.TestCase):
     def test_aucun(self):
         self.assertIn("Aucun écart entre la fiche et le code décrit.", rendu(fiche(), technique(), matrice()))
 
+    def test_pas_d_ecart_en_plus_du_tableau(self):
+        """Un système absent de la fiche est déjà un écart : ne pas conclure qu'il n'y en a aucun."""
+        t = technique_exacte()
+        del service(t, "T04")["donnees_transmises"]
+        texte = rendu(fiche(), t, matrice(SENTRY))
+        self.assertNotIn("Aucun écart", texte)
+        self.assertIn("Aucun autre écart que les systèmes absents de la fiche.", texte)
+
     def test_ecart_reste_apres_une_decision(self):
         doc, t = fiche(), technique()
         next(d for d in doc["decisions"]["interconnexions"] if d["id"] == "I01").update(acces="lecture")

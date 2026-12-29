@@ -129,6 +129,10 @@ class TestCorpusEtDoc(unittest.TestCase):
         blocs = re.findall(r"```yaml\n(.*?)```", DOC.read_text(encoding="utf-8"), re.S)
         exemples = [raton_formats.dates_en_texte(yaml.safe_load(b)) for b in blocs]
         self.assertEqual([e for e in exemples if e.get("format") == q.FORMAT], [fiche()])
+        [aipd] = [e for e in exemples if "format" not in e]
+        f = fiche()
+        f["decisions"].update(aipd["decisions"])
+        self.assertEqual(q.valider_document(f), ([], []))
 
     def test_fiche_hors_du_depot_de_l_auteur(self):
         self.assertFalse(list((NOTES / "depot").rglob("qualification.yaml")))
