@@ -90,6 +90,13 @@ def avec_exigences_calculees(f):
     return f
 
 
+def aipd(decision_="non_requise", donnees=None, **kw):
+    """Décision du DPO, notée par l'équipe DevOps."""
+    return {"decision": decision_, "par": {"nom": "Anne Morel", "entite": "DPO"}, "date": "2026-11-09",
+            "motif": "pas de donnée sensible, salariés informés",
+            "donnees": donnees or {"D01": "oui", "D02": "oui", "D03": "oui"}, **kw}
+
+
 def brouillon(f):
     """La fiche telle que le métier la propose : attestée, sans rien de l'équipe DevOps."""
     f = copy.deepcopy(f)
@@ -497,6 +504,80 @@ class TestDecisions(unittest.TestCase):
             f = fiche()
             f["decisions"]["interconnexions"][0][champ] = "a_verifier"
             self.assertTrue(self.erreurs(f), champ)
+
+
+class TestAIPD(unittest.TestCase):
+    """Raton rappelle, il ne décide pas ; une décision notée ne se redemande pas."""
+
+    def fiche(self, decision_=None, **niveaux):
+        f = fiche()
+        for d in f["donnees"]:
+            d["personnelles"] = niveaux.get(d["id"], d["personnelles"])
+        if decision_ is not None:
+            f["decisions"]["aipd"] = decision_
+        return f
+
+    def test_donnees_sensibles_sans_decision(self):
+        self.assertEqual(q.rappels_aipd(self.fiche(D01="sensibles")),
+                         ["AIPD : données sensibles, aucune décision notée ; à demander au DPO"])
+
+    def test_donnees_personnelles_sans_decision_sans_rappel(self):
+        self.assertEqual(q.rappels_aipd(self.fiche()), [])
+
+    def test_requise_sans_document(self):
+        self.assertEqual(q.rappels_aipd(self.fiche(aipd("requise"))), ["AIPD requise : document non indiqué"])
+        self.assertEqual(q.rappels_aipd(self.fiche(aipd("requise", reference="AIPD-2026-014"))), [])
+
+    def test_en_attente(self):
+        self.assertEqual(q.rappels_aipd(self.fiche(aipd("en_attente"))),
+                         ["AIPD : décision demandée le 2026-11-09 à Anne Morel (DPO)"])
+
+    def test_donnee_ajoutee_ou_devenue_sensible(self):
+        f = self.fiche(aipd(donnees={"D01": "oui", "D02": "oui"}), D02="sensibles")
+        self.assertEqual(q.rappels_aipd(f),
+                         ["AIPD : décision du 2026-11-09 à revoir, D02, D03 ajoutées ou devenues sensibles"])
+
+    def test_donnee_non_personnelle_sans_rappel(self):
+        self.assertEqual(q.rappels_aipd(self.fiche(aipd(donnees={"D01": "oui", "D02": "oui"}), D03="non")), [])
+
+    def test_donnee_moins_sensible_qu_a_la_decision(self):
+        self.assertEqual(q.rappels_aipd(self.fiche(aipd(donnees={"D01": "sensibles", "D02": "oui", "D03": "oui"}))), [])
+
+    def test_donnee_disparue(self):
+        f = self.fiche(aipd(donnees={"D01": "oui", "D02": "oui", "D03": "oui", "D07": "oui"}))
+        self.assertEqual(q.rappels_aipd(f), ["AIPD : D07 citées par la décision, absentes de la fiche"])
+
+    def test_decision_qui_couvre_tout(self):
+        f = self.fiche(aipd(donnees={"D01": "sensibles", "D02": "oui", "D03": "oui"}), D01="sensibles")
+        self.assertEqual(q.rappels_aipd(f), [])
+        self.assertEqual(q.valider_document(f), ([], []))
+
+    def test_rappel_ne_bloque_pas_la_validation(self):
+        f = self.fiche(D01="sensibles")
+        self.assertEqual(q.valider_document(f), ([], q.rappels_aipd(f)))
+        self.assertEqual(len(q.rappels_aipd(f)), 1)
+
+    def test_decision_incomplete_refusee(self):
+        for champ in ("decision", "par", "date", "motif", "donnees"):
+            decision_ = aipd()
+            del decision_[champ]
+            with self.subTest(champ):
+                self.assertTrue(q.valider_document(self.fiche(decision_))[0])
+        for donnees in ({}, {"D01": "non"}, {"notes": "oui"}):
+            with self.subTest(donnees):
+                self.assertTrue(q.valider_document(self.fiche({**aipd(), "donnees": donnees}))[0])
+
+    def test_rendu(self):
+        self.assertNotIn("AIPD", q.rendre(self.fiche()))
+        rendu = q.rendre(self.fiche(aipd("requise", motif="suivi | des salariés")))
+        for attendu in ("## Analyse d'impact (AIPD)", "- Requise, selon Anne Morel (DPO) le 2026-11-09 : suivi \\| des salariés",
+                        "- Données examinées : D01 (oui), D02 (oui), D03 (oui)", "- AIPD requise : document non indiqué"):
+            with self.subTest(attendu):
+                self.assertIn(attendu, rendu)
+        self.assertIn("- Document : AIPD-2026-014", q.rendre(self.fiche(aipd("requise", reference="AIPD-2026-014"))))
+        self.assertIn("à demander au DPO", q.rendre(self.fiche(D01="sensibles")))
+        attente = q.rendre(self.fiche(aipd("en_attente", motif="nouveau traitement")))
+        self.assertIn("- AIPD : décision demandée le 2026-11-09 à Anne Morel (DPO)\n- Motif : nouveau traitement\n", attente)
 
 
 class TestRendu(unittest.TestCase):

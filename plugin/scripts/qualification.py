@@ -252,6 +252,30 @@ def _decisions_coherentes(fiche):
     return erreurs, avert
 
 
+def rappels_aipd(fiche):
+    """Ce qui reste à faire pour l'analyse d'impact. Raton ne décide pas si elle est requise :
+    il relit la décision notée, et ne reparle que de ce qu'elle ne couvre pas."""
+    personnelles = {d["id"]: d["personnelles"] for d in fiche["donnees"] if d["personnelles"] != "non"}
+    d = fiche.get("decisions", {}).get("aipd")
+    if d is None:
+        if "sensibles" in personnelles.values():
+            return ["AIPD : données sensibles, aucune décision notée ; à demander au DPO"]
+        return []
+
+    rappels = []
+    if d["decision"] == "requise" and "reference" not in d:
+        rappels.append("AIPD requise : document non indiqué")
+    if d["decision"] == "en_attente":
+        rappels.append(f"AIPD : décision demandée le {d['date']} à {d['par']['nom']} ({d['par']['entite']})")
+    nouvelles = [i for i, niveau in personnelles.items() if d["donnees"].get(i) not in ("sensibles", niveau)]
+    if nouvelles:
+        rappels.append(f"AIPD : décision du {d['date']} à revoir, {', '.join(nouvelles)} ajoutées ou devenues sensibles")
+    disparues = sorted(set(d["donnees"]) - set(ids(fiche["donnees"])))
+    if disparues:
+        rappels.append(f"AIPD : {', '.join(disparues)} citées par la décision, absentes de la fiche")
+    return rappels
+
+
 def coherence(fiche):
     """Règles que le schéma ne peut pas porter. Renvoie (erreurs, avertissements)."""
     validee = "validation" in fiche
@@ -262,10 +286,9 @@ def coherence(fiche):
     niveau, conf = niveau_personnel(fiche), fiche["dicp"]["confidentialite"]["niveau"]
     if niveau == "oui" and conf < 2:
         avert.append("confidentialité 1 (informations publiques) alors que l'application traite des données personnelles : à confirmer")
-    if niveau == "sensibles":
-        if conf < 3:
-            avert.append("confidentialité inférieure à 3 alors que l'application traite des données sensibles : à confirmer")
-        avert.append("données sensibles : vérifier avec le DPO si une analyse d'impact (AIPD) est requise")
+    if niveau == "sensibles" and conf < 3:
+        avert.append("confidentialité inférieure à 3 alors que l'application traite des données sensibles : à confirmer")
+    avert += rappels_aipd(fiche)
 
     calc = calculer(fiche)
     ex = fiche.get("exigences")
@@ -315,6 +338,7 @@ def valider_document(fiche):
 _EXPOSITION = {"interne": "depuis le réseau de l'entreprise seulement", "externe": "depuis un réseau extérieur à l'entreprise"}
 _POPULATIONS = {"interne": "salariés", "externe": "personnes extérieures identifiées", "public": "public sans compte"}
 _PERSONNELLES = {"non": "non", "oui": "oui", "sensibles": "oui, sensibles"}
+_AIPD = {"requise": "Requise", "non_requise": "Non requise"}
 _SENS = {"recoit": "reçoit", "envoie": "envoie", "les_deux": "envoie et reçoit"}
 _VALEURS = {"a_verifier": "à trancher", "ecriture": "écriture"}
 
@@ -401,6 +425,20 @@ def _rendre_interconnexions(fiche, noms):
     return lignes
 
 
+def _rendre_aipd(fiche):
+    d, rappels = fiche.get("decisions", {}).get("aipd"), [f"- {md_inerte(x)}" for x in rappels_aipd(fiche)]
+    if d is None:
+        return ["", "## Analyse d'impact (AIPD)", "", *rappels] if rappels else []
+    if d["decision"] == "en_attente":
+        lignes = [*rappels, f"- Motif : {md_inerte(d['motif'])}"]
+    else:
+        lignes = [f"- {_AIPD[d['decision']]}, selon {_personne(d['par'])} le {d['date']} : {md_inerte(d['motif'])}", *rappels]
+    if "reference" in d:
+        lignes.append(f"- Document : {md_inerte(d['reference'])}")
+    lignes.append(f"- Données examinées : {', '.join(f'{i} ({_PERSONNELLES[n]})' for i, n in d['donnees'].items())}")
+    return ["", "## Analyse d'impact (AIPD)", "", *lignes]
+
+
 def rendre(fiche):
     app, att, val, ex = (fiche.get(c) for c in ("application", "attestation", "validation", "exigences"))
     calc = calculer(fiche)
@@ -447,6 +485,8 @@ def rendre(fiche):
     for c, _, libelle in CONTROLES:
         if c in controles:
             lignes.append(f"- {libelle}" + ("" if c in minimum else " (au-delà du minimum)"))
+
+    lignes += _rendre_aipd(fiche)
 
     lignes += ["", "## Signatures", ""]
     if att is None:

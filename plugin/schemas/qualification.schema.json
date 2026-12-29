@@ -207,6 +207,26 @@
               "motif": { "$ref": "#/$defs/texte_court", "description": "Obligatoire quand la décision s'écarte de ce qu'a dit le métier." }
             }
           }
+        },
+        "aipd": {
+          "description": "Analyse d'impact (RGPD, art. 35) : ce qu'a décidé la personne compétente, en général le DPO. Raton ne décide jamais lui-même si elle est requise ; il lit cette réponse pour ne pas reposer la question.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["decision", "par", "date", "motif", "donnees"],
+          "properties": {
+            "decision": { "enum": ["requise", "non_requise", "en_attente"] },
+            "par": { "$ref": "#/$defs/personne", "description": "La personne qui a décidé ; en_attente : celle à qui la décision est demandée." },
+            "date": { "$ref": "#/$defs/date", "description": "Date de la décision ; en_attente : date de la demande." },
+            "motif": { "$ref": "#/$defs/texte_long" },
+            "reference": { "$ref": "#/$defs/texte_court", "description": "Où trouver l'analyse, si elle est requise." },
+            "donnees": {
+              "description": "Données personnelles examinées, et leur niveau ce jour-là. Une donnée ajoutée ou devenue sensible depuis fait revoir la décision.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "$ref": "#/$defs/id_donnee" },
+              "additionalProperties": { "enum": ["oui", "sensibles"] }
+            }
+          }
         }
       }
     },
