@@ -68,7 +68,7 @@ Pour chaque profil, ce qu'il fait ; puis ce que l'application fait seule, avec c
 - `systeme`, `usage` : lequel, et ce que l'application en fait. Un système dont le nom n'est pas connu se note tel quel : « service d'IA externe (fournisseur à préciser) ».
 - `sens`, `donnees` : les informations vont-elles vers lui (`envoie`), en viennent-elles (`recoit`), ou `les_deux` ? Lesquelles ?
 - `zone` : `externe` s'il est hors de l'entreprise, ou joint par le réseau d'un partenaire ; sinon `interne`.
-- `acces` : `lecture` si l'application ne fait que consulter ; `ecriture` si elle crée, modifie ou supprime quelque chose, ou déclenche une action comme un envoi ou un paiement ; `administration` si elle gère le système lui-même : comptes, droits, réglages.
+- `acces` : `lecture` si l'application ne fait que consulter ; `ecriture` si elle crée, modifie ou supprime quelque chose, ou déclenche une action comme un envoi ou un paiement ; `administration` si elle gère le système lui-même : comptes, droits, réglages. Transmettre une donnée n'est pas écrire : une recherche ou un mot de passe s'envoie aussi pour consulter.
 
 Si le métier ne sait pas, écris `a_verifier`, sans insister : l'équipe DevOps tranchera devant le code. Ne lui demande jamais par quel moyen technique l'application joint un système, ni si ce système est sensible.
 

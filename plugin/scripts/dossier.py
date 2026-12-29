@@ -175,15 +175,17 @@ def valider_chemin(chemin: Path, fiche=None):
 _UN_ACCES = {"lecture": "la lecture", "ecriture": "l'écriture", "administration": "l'administration"}
 
 
-def _acces_retenu(fiche, refs):
-    """Accès le plus élevé retenu pour ces interconnexions ; None si l'un d'eux est inconnu."""
-    retenus = [qualification.retenue(fiche, i)["acces"] for i in fiche["interconnexions"] if i["id"] in refs]
-    return max(retenus, key=ACCES.index) if retenus and all(a in ACCES for a in retenus) else None
+def _acces_depasses(fiche, service):
+    """Interconnexions que ce service réalise avec plus de droits que l'accès retenu, et cet
+    accès. Chacune compte : un accès plus permissif accordé ailleurs ne la couvre pas."""
+    retenus = {i["id"]: qualification.retenue(fiche, i)["acces"] for i in fiche["interconnexions"] if i["id"] in service.get("interconnexions", [])}
+    return [(i, a) for i, a in retenus.items() if a in ACCES and "acces" in service and ACCES.index(service["acces"]) > ACCES.index(a)]
 
 
-def ecarts(fiche, technique):
+def ecarts(fiche, technique, sans_service=()):
     """Écarts constatés par simple jeu de références. Chaque écart est un couple
-    (code, message). Ce sont des points à examiner, pas des erreurs de format."""
+    (code, message). Ce sont des points à examiner, pas des erreurs de format.
+    sans_service : interconnexions réalisées autrement que par un service du code."""
     res = []
     libelles = {
         e["id"]: e.get("libelle") or e.get("systeme")
@@ -194,28 +196,42 @@ def ecarts(fiche, technique):
     def nom(i):
         return f"{i} ({libelles[i]})" if i in libelles else i
 
+    for c in technique["composants"]:
+        if c["expose"] == "externe" and fiche["exposition"] != "externe":
+            res.append((
+                "exposition_sous_evaluee",
+                f"{c['id']} ({c['libelle']}) : exposé à l'extérieur d'après la partie technique, "
+                "alors que la fiche de qualification déclare une exposition interne",
+            ))
+
     realisees = {f for c in technique["composants"] for f in c.get("fonctions", [])}
     for f in fiche["fonctions"]:
         if f["id"] not in realisees:
             res.append(("fonction_non_realisee", f"{nom(f['id'])} : réalisée par aucun composant"))
 
     inter = {i["id"]: i for i in fiche["interconnexions"]}
-    couvertes = set()
+    couvertes = set(sans_service)
     for t in technique["services_tiers"]:
         qui, refs = f"{t['id']} ({t['libelle']})", t.get("interconnexions", [])
         couvertes.update(refs)
         if not refs:
             res.append(("service_sans_interconnexion", f"{qui} : ne renvoie à aucune interconnexion de la fiche"))
-        prevues = {d for i in refs if i in inter for d in inter[i]["donnees"]}
         for d in t.get("donnees_transmises", []):
-            if d not in prevues:
+            prevue = [i for i in refs if i in inter and d in inter[i]["donnees"]]
+            autres = [i for i in refs if i not in prevue]
+            if not prevue:
                 res.append(("donnee_non_prevue", f"{qui} : transmet {nom(d)}, que la fiche ne prévoit pas pour ce système"))
-        retenu = _acces_retenu(fiche, refs)
-        if retenu and "acces" in t and ACCES.index(t["acces"]) > ACCES.index(retenu):
-            res.append((
-                "acces_depasse",
-                f"{qui} : le code a un accès en {qualification.valeur(t['acces'])}, l'accès retenu pour {', '.join(refs)} est {_UN_ACCES[retenu]}",
-            ))
+            elif autres:
+                res.append((
+                    "donnee_non_prevue",
+                    f"{qui} : transmet {nom(d)}, que la fiche prévoit pour {', '.join(prevue)} mais pas pour {', '.join(autres)} ; "
+                    "à l'auteur de dire ce qui va à chacun",
+                ))
+        for i, retenu in _acces_depasses(fiche, t):
+            message = f"{qui} : le code a un accès en {qualification.valeur(t['acces'])}, l'accès retenu pour {i} est {_UN_ACCES[retenu]}"
+            if autres := [r for r in refs if r != i]:
+                message += f" ; ce service sert aussi {', '.join(autres)} : à l'auteur de dire quel accès va à chacun"
+            res.append(("acces_depasse", message))
     for i in inter:
         if i not in couvertes:
             res.append(("interconnexion_sans_service", f"{nom(i)} : aucun service du code ne la réalise"))

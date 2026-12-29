@@ -109,7 +109,7 @@ N'en sont pas les stockages propres de l'application, que décrit la partie tech
 | Champ | Valeurs | Dit par le métier | Retenu par l'équipe DevOps |
 |---|---|:-:|:-:|
 | `systeme`, `usage` | le système, et ce que l'application y fait, en mots métier | ✓ | |
-| `sens`, `donnees` | `recoit`, `envoie` ou `les_deux`, et les données qui passent. C'est le sens des **données** ; le sens des **connexions** est dans la matrice de flux | ✓ | |
+| `sens`, `donnees` | `recoit`, `envoie` ou `les_deux`, et les données qui passent. C'est le sens des **données**, pas des droits : une recherche ou un mot de passe s'envoie aussi pour consulter. Le sens des **connexions** est dans la matrice de flux | ✓ | |
 | `zone` | `interne` ; `externe` : hors de l'entreprise, ou joint par un réseau qu'elle ne maîtrise pas, comme une interconnexion avec un partenaire | ✓ ou `a_verifier` | ✓ |
 | `acces` | `lecture` : consulte ; `ecriture` : crée, modifie, supprime ou déclenche une action ; `administration` : gère le système lui-même (comptes, droits, configuration) | ✓ ou `a_verifier` | ✓ |
 | `sensible` | `oui` ou `non` : sensibilité du système cible | | ✓ |
@@ -334,14 +334,22 @@ L'équipe DevOps ne peut pas dire si une connexion est interne ou externe, ni av
 
 | Système | Le métier dit | Le code fait | À trancher |
 |---|---|---|---|
-| Annuaire de l'entreprise (I01) | consulte ; dans l'entreprise | API, lecture, annuaire.example.com (DIRECTORY_URL) ; app/directory.py:10 | **sensibilité** |
-| Service d'IA externe (I02) | accès : ne sait pas ; hors de l'entreprise | API, écriture, api.fournisseur-ia.example (AI_ENDPOINT) ; app/ai.py:15 | **droits, sensibilité** |
+| Annuaire de l'entreprise (I01) | consulte ; dans l'entreprise | Annuaire de l'entreprise (T01) : API, lecture, annuaire.example.com (DIRECTORY_URL) ; app/directory.py:10 | **sensibilité** |
+| Service d'IA externe (I02) | accès : ne sait pas ; hors de l'entreprise | API du fournisseur d'IA (T02) : API, écriture, api.fournisseur-ia.example (AI_ENDPOINT) ; app/ai.py:15 | **droits, sensibilité** |
 | SDK Sentry (T04) | rien | API, écriture, \*.ingest.de.sentry.io ; app/main.py:16 | **absent de la fiche** : le métier en a-t-il besoin ? |
 
-Sous le tableau viennent les écarts utiles à la décision : un accès du code au-delà de l'accès retenu, une donnée transmise que la fiche ne prévoit pas, une interconnexion que le code n'utilise pas, une exposition sous-évaluée ; puis les rappels sur l'AIPD.
+Quand plusieurs services passent par la même interconnexion, chacun a sa ligne (« I01, suite ») : aucun ne se cache derrière un autre.
+
+Sous le tableau viennent :
+
+- **les stockages hors du namespace**, avec leur adresse et leurs données. L'auteur les déclare propres à l'application ; l'équipe DevOps vérifie qu'ils sont dans l'entreprise, et à cette seule application. Sinon, ce sont des interconnexions ;
+- **les écarts utiles à la décision** : un accès du code au-delà de l'accès retenu, une donnée transmise que la fiche ne prévoit pas, une interconnexion que le code n'utilise pas, un système de la fiche décrit comme un stockage, une exposition sous-évaluée ;
+- **les rappels sur l'AIPD**.
+
+Un renvoi à une interconnexion compte, qu'il soit dans la partie technique ou dans la matrice : l'oublier d'un côté ne fait pas taire un écart. Un service qui sert plusieurs interconnexions est comparé à chacune, et pas seulement à la plus permissive.
 
 - **Un écart ne s'efface pas en ajustant la fiche au code.** L'équipe accorde ce dont le métier a besoin, pas ce que prend le code. Un code qui écrit là où elle n'accorde que la lecture reste un écart, tant que le code ou la décision n'a pas changé.
-- **Un système que seul le code connaît revient au métier.** La question est « en avez-vous besoin ? », pas « le code l'utilise-t-il ? ». Si oui, il l'ajoute à sa partie et atteste à nouveau. Sinon, l'auteur le retire du code.
+- **Un système que seul le code connaît revient au métier.** La question est « en avez-vous besoin ? », pas « le code l'utilise-t-il ? ». Si oui, il l'ajoute à sa partie et atteste à nouveau, puis l'auteur met à jour la partie technique et la matrice avec cette fiche. Sinon, il le retire du code.
 - **Un système que le code n'utilise pas lui revient aussi** : s'il n'en a plus besoin, il le retire, et l'application ne reçoit pas de droits inutiles.
 - **Le skill ne lit que ce tableau**, jamais le dépôt ni les fichiers de l'auteur, qui peuvent contenir des instructions écrites pour faire baisser la qualification. Les textes de l'auteur y sont rendus inertes et courts.
 

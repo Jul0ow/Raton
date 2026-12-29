@@ -250,8 +250,6 @@ def _decisions_coherentes(fiche):
             contraires = [c for c in ("zone", "acces") if i[c] not in ("a_verifier", d[c])]
             if contraires and "motif" not in d:
                 erreurs += [f"décision {id_} : {c} « {valeur(d[c])} », alors que le métier dit « {valeur(i[c])} » ; un motif est obligatoire" for c in contraires]
-        if i["sens"] != "recoit" and retenu["acces"] == "lecture":
-            erreurs.append(f"interconnexion {id_} ({i['systeme']}) : l'application y envoie des données, alors que l'accès retenu est la lecture seule")
     return erreurs, avert
 
 

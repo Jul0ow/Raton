@@ -83,10 +83,13 @@ Ton interlocuteur est un membre de l'équipe DevOps. Demande-lui son nom et son 
    - `zone` : d'après l'adresse. Si elle ne suffit pas, ou si elle manque, demande au valideur où se trouve ce système : ne le devine pas d'après son nom.
    - `acces` : ce dont le métier a besoin, au plus juste, et non ce que prend le code. Un code qui va plus loin reste un écart, tant que le code n'a pas changé ou que l'équipe n'a pas accordé ce droit en connaissance de cause.
    - `sensible` : d'après le référentiel des applications s'il existe, sinon d'après l'équipe DevOps.
+   - Une ligne « suite » montre un autre service qui passe par la même interconnexion. S'il ne s'agit pas du même système, ou si son adresse manque, l'auteur doit corriger sa description avant que le valideur tranche.
    - `motif` : obligatoire quand la décision s'écarte de ce qu'a dit le métier.
 
+   Si le script liste des **stockages hors du namespace**, demande pour chacun s'il est dans l'entreprise et à cette seule application. Sinon, c'est un système absent de la fiche : voir l'étape suivante.
+
    Écris chaque réponse dans `decisions.interconnexions`. Rappelle que cette liste est celle des comptes de service et des droits que l'équipe DevOps créera : ce qui n'y figure pas n'aura pas de compte.
-5. **Un système absent de la fiche** revient au métier. La question est « en avez-vous besoin ? », pas « le code l'utilise-t-il ? ». Si oui, il l'ajoute à sa partie et atteste à nouveau, puis tu reprends à l'étape 2. Sinon, l'auteur le retire du code. Ne valide pas tant que le métier n'a pas répondu.
+5. **Un système absent de la fiche** revient au métier. La question est « en avez-vous besoin ? », pas « le code l'utilise-t-il ? ». Si oui, il l'ajoute à sa partie et atteste à nouveau ; l'auteur relance alors `dat` puis `matrice-flux` avec cette fiche, pour rattacher le système à sa nouvelle interconnexion, et tu reprends à l'étape 2. Sans cela, le tableau reposerait la même question. Sinon, l'auteur le retire du code et de sa description. Ne valide pas tant que le métier n'a pas répondu.
 
    **Un système que le code n'utilise pas** lui revient aussi. S'il n'en a plus besoin, il le retire de sa partie et atteste à nouveau : l'application ne doit pas recevoir de droits inutiles. S'il en a besoin, c'est le code qui est incomplet ; note la décision, et signale-le à l'auteur.
 6. **Le reste de la fiche.** Lance `rendre`, montre le rendu tel quel, et signale ce qui mérite une question : un avertissement du script, un motif qui ne justifie pas le niveau donné, un des signes de sous-évaluation de `references/entretien.md`. Si une réponse paraît trop basse, elle revient au métier, ou le valideur relève le palier à l'étape 8.

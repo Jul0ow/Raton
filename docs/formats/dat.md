@@ -208,7 +208,8 @@ Fiche et technique (revue informée) :
 - une fonction trouvée dans le code sans `F` correspondante est une **fonction non décrite** ;
 - ⚙ chaque service tiers renvoie à une interconnexion `I`, sinon c'est un **flux non déclaré** ; à l'inverse, chaque interconnexion est réalisée par un service ;
 - ⚙ chaque donnée transmise à un service est prévue par l'interconnexion correspondante ;
-- ⚙ l'accès du code ne dépasse pas l'accès retenu pour l'interconnexion : celui qu'a tranché l'équipe DevOps ou, à défaut, celui qu'a dit le métier, s'il est connu ;
+- ⚙ l'accès du code ne dépasse pas l'accès retenu pour chacune des interconnexions que cite le service : celui qu'a tranché l'équipe DevOps ou, à défaut, celui qu'a dit le métier, s'il est connu ;
+- ⚙ aucun composant n'est exposé à l'extérieur quand la fiche déclare une exposition interne ;
 - ⚙ chaque rôle technique correspond à un profil `P`, et un rôle sans profil (un `admin` par exemple) est un constat ; chaque profil a un rôle ;
 - chaque exclusion `X` reçoit un verdict du relecteur informé : respectée, violée ou non vérifiable ;
 - ⚙ chaque composant déclare ses ressources, chaque stockage sa capacité, chaque stockage déployé dans le namespace ses ressources, et chaque donnée conservée dans un stockage son cycle de vie ; un cycle de vie ne décrit qu'une donnée conservée ;

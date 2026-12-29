@@ -43,6 +43,8 @@ Projet en démarrage : voir la [feuille de route](docs/feuille-de-route.md) et l
 /plugin install raton@raton
 ```
 
+Pour recevoir une nouvelle version, lancez dans un terminal `claude plugin update raton@raton`, puis ouvrez une nouvelle session.
+
 **Dans opencode**, qui ne lit pas les plugins de Claude Code mais lit leurs skills : gardez une copie complète de ce dépôt, car les skills se servent de ses scripts, et indiquez-la dans `~/.config/opencode/opencode.json`.
 
 ```json

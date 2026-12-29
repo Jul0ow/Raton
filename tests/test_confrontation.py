@@ -69,6 +69,14 @@ def rendu(f, t, m):
     return confrontation.rendre(confrontation.confronter(f, t, m), f, t)
 
 
+def stockage_en_ligne(t, m, **flux):
+    """Un service en ligne que l'auteur déclare comme un stockage de l'application."""
+    t["stockages"].append({"id": "S09", "type": "base_documents", "technologie": "Firestore", "donnees": ["D01"]})
+    m["flux"].append({"id": "R20", "de": {"composant": "C01"}, "vers": {"stockage": "S09", "hote": "firestore.example.com"},
+                      "port": 443, "protocole": "https", **flux})
+    return t, m
+
+
 def tableau(f, t, m):
     """Lignes du tableau : une liste de cellules par ligne, sans l'en-tête."""
     lignes = [l for l in rendu(f, t, m).splitlines() if l.startswith("| ")]
@@ -82,7 +90,7 @@ class TestTableau(unittest.TestCase):
             "Annuaire de l'entreprise (I01)", "Service d'IA externe (fournisseur à préciser) (I02)", "Logiciel de comptabilité (I03)",
         ])
         self.assertTrue(all(len(l) == 4 for l in lignes))
-        self.assertEqual(lignes[0][2], "API, lecture, annuaire.example.com (DIRECTORY\\_URL) ; app/directory.py:10")
+        self.assertEqual(lignes[0][2], "Annuaire de l'entreprise (T01) : API, lecture, annuaire.example.com (DIRECTORY\\_URL) ; app/directory.py:10")
 
     def test_ce_que_dit_le_metier(self):
         doc = fiche(decidee=False)
@@ -127,9 +135,9 @@ class TestTableau(unittest.TestCase):
         partenaire = {"id": "R09", "de": {"systeme": "Cabinet d'audit", "cidr": "203.0.113.0/28"}, "vers": {"composant": "C01"}, "port": 8000, "protocole": "http"}
         *_, derniere = tableau(fiche(), technique(), matrice(partenaire))
         self.assertEqual(derniere, ["Cabinet d'audit", "rien", "appelle l'application, depuis 203.0.113.0/28", "**absent de la fiche** : le métier en a-t-il besoin ?"])
-        *_, compta = tableau(fiche(), technique(), matrice(dict(partenaire, interconnexions=["I03"])))
+        *_, compta, suite = tableau(fiche(), technique(), matrice(dict(partenaire, interconnexions=["I03"])))
         self.assertEqual(compta[0], "Logiciel de comptabilité (I03)")
-        self.assertIn("appelle l'application, depuis 203.0.113.0/28", compta[2])
+        self.assertEqual(suite, ["I03, suite", "", "appelle l'application, depuis 203.0.113.0/28", ""])
 
     def test_interconnexion_que_le_code_ne_realise_pas(self):
         t, m = technique(), matrice()
@@ -145,11 +153,18 @@ class TestTableau(unittest.TestCase):
             preuves=[{"fichier": "app/sync.py", "ligne": n} for n in range(1, 7)],
         ))
         m["flux"].append(dict(SENTRY, id="R09", vers={"service": "T05", "variable": "ANNUAIRE_DB"}, interconnexions=["I01"]))
-        lignes = tableau(fiche(), t, m)
-        self.assertEqual(len(lignes), 3)
-        # l'accès le plus élevé, ses preuves d'abord, cinq au plus
-        self.assertEqual(lignes[0][2], "API et base de données, écriture, annuaire.example.com (DIRECTORY\\_URL), adresse dans ANNUAIRE\\_DB ; "
-                                       "app/sync.py:1, app/sync.py:2, app/sync.py:3, app/sync.py:4, app/sync.py:5 et 2 autres")
+        base, api = tableau(fiche(), t, m)[:2]
+        # une ligne par service, l'accès le plus élevé d'abord ; cinq preuves au plus
+        self.assertEqual(base[0], "Annuaire de l'entreprise (I01)")
+        self.assertEqual(base[2], "Base de l'annuaire (T05) : base de données, écriture, adresse dans ANNUAIRE\\_DB ; "
+                                  "app/sync.py:1, app/sync.py:2, app/sync.py:3, app/sync.py:4, app/sync.py:5 et 1 autre")
+        self.assertEqual(api, ["I01, suite", "", "Annuaire de l'entreprise (T01) : API, lecture, annuaire.example.com (DIRECTORY\\_URL) ; app/directory.py:10", ""])
+
+    def test_second_service_nomme_et_sans_adresse(self):
+        """Un service glissé sous une interconnexion déjà réalisée doit se voir."""
+        t = technique()
+        t["services_tiers"].append(dict(service(t, "T01"), id="T05", libelle="Sentry", preuves=[{"fichier": "app/x.py", "ligne": 3}]))
+        self.assertIn(["I01, suite", "", "Sentry (T05) : API, lecture, adresse non décrite ; app/x.py:3", ""], tableau(fiche(), t, matrice()))
 
     def test_un_service_pour_plusieurs_systemes(self):
         """Une passerelle : chaque système ne montre que l'adresse par laquelle il est joint."""
@@ -170,7 +185,7 @@ class TestTableau(unittest.TestCase):
     def test_service_sans_flux(self):
         m = matrice()
         m["flux"] = [f for f in m["flux"] if f["vers"].get("service") != "T01"]
-        self.assertEqual(tableau(fiche(), technique(), m)[0][2], "API, lecture, adresse non décrite ; app/directory.py:10")
+        self.assertEqual(tableau(fiche(), technique(), m)[0][2], "Annuaire de l'entreprise (T01) : API, lecture, adresse non décrite ; app/directory.py:10")
 
     def test_flux_sans_service_declare(self):
         """Le flux cite l'interconnexion, le service ne la cite pas : le tableau le montre quand même en face d'elle."""
@@ -179,6 +194,57 @@ class TestTableau(unittest.TestCase):
         lignes = tableau(fiche(), t, matrice())
         self.assertEqual(len(lignes), 3)
         self.assertIn("app/directory.py:10", lignes[0][2])
+
+    def test_stockage_rattache_a_une_interconnexion(self):
+        """La base d'une autre application, déclarée comme un stockage : son accès n'est pas connu."""
+        t, m = stockage_en_ligne(technique(), matrice(), interconnexions=["I03"])
+        t["services_tiers"] = [s for s in t["services_tiers"] if s["id"] != "T03"]
+        m["flux"] = [f for f in m["flux"] if f["vers"].get("service") != "T03"]
+        texte = rendu(fiche(), t, m)
+        self.assertEqual(tableau(fiche(), t, m)[2][2], "Firestore (S09), décrit comme un stockage de l'application, firestore.example.com")
+        self.assertIn("- S09 (Firestore) : décrit comme un stockage de l'application, alors que la matrice le rattache à I03 ; "
+                      "l'auteur doit le décrire comme un service, avec son accès", texte)
+        self.assertNotIn("aucun service du code ne la réalise", texte)
+        self.assertNotIn("- Firestore (S09)", texte)
+
+
+class TestStockages(unittest.TestCase):
+    """L'auteur déclare ses stockages : ceux qui sont hors du namespace se vérifient."""
+
+    def section(self, t, m):
+        texte = rendu(fiche(), t, m)
+        return texte.split("## Stockages de l'application, hors de son namespace")[1].split("\n## ")[0] if "## Stockages" in texte else None
+
+    def test_stockage_en_ligne_montre(self):
+        section = self.section(*stockage_en_ligne(technique(), matrice()))
+        self.assertIn("- Firestore (S09), base documents : firestore.example.com ; contient ", section)
+        self.assertIn("(D01)", section)
+        self.assertIn("Sinon, ce sont des interconnexions : elles reviennent au métier.", section)
+
+    def test_stockage_sans_flux(self):
+        t, m = stockage_en_ligne(technique(), matrice())
+        m["flux"].pop()
+        self.assertIn("- Firestore (S09), base documents : adresse non décrite ; contient ", self.section(t, m))
+
+    def test_nom_de_pod_avec_une_adresse(self):
+        """Un nom dit « déployé dans le namespace » ; l'adresse du flux dit le contraire."""
+        t, m = stockage_en_ligne(technique(), matrice())
+        t["stockages"][-1]["nom"] = "firestore"
+        self.assertIn("firestore.example.com", self.section(t, m))
+
+    def test_stockage_du_namespace_non_montre(self):
+        t, m = technique(), matrice()
+        t["stockages"] = [dict(t["stockages"][0], nom="postgres")]
+        m["flux"] = [f for f in m["flux"] if "stockage" not in f["vers"]] + [
+            {"id": "R21", "de": {"composant": "C01"}, "vers": {"stockage": "S01"}, "port": 5432, "protocole": "postgresql"}]
+        self.assertIsNone(self.section(t, m))
+
+    def test_textes_inertes(self):
+        t, m = stockage_en_ligne(technique(), matrice())
+        t["stockages"][-1]["technologie"] = "x ![i](http://a.example) <b>**dans l'entreprise**</b>"
+        section = self.section(t, m)
+        for interdit in ("![i](", "<b>", "**dans"):
+            self.assertNotIn(interdit, section)
 
 
 class TestEcarts(unittest.TestCase):
@@ -198,6 +264,45 @@ class TestEcarts(unittest.TestCase):
         next(d for d in doc["decisions"]["interconnexions"] if d["id"] == "I01").update(acces="lecture")
         service(t, "T01")["acces"] = "ecriture"
         self.assertIn("- T01 (Annuaire de l'entreprise) : le code a un accès en écriture, l'accès retenu pour I01 est la lecture", rendu(doc, t, matrice()))
+
+    def test_acces_depasse_sans_renvoi_de_l_auteur(self):
+        """Seule la matrice cite l'interconnexion : le dépassement se voit quand même."""
+        t = technique()
+        service(t, "T01").update(interconnexions=[], acces="administration")
+        texte = rendu(fiche(), t, matrice())
+        self.assertIn("- T01 (Annuaire de l'entreprise) : le code a un accès en administration, l'accès retenu pour I01 est la lecture", texte)
+        self.assertNotIn("aucun service du code ne la réalise", texte)
+
+    def test_renvoi_ajoute_par_la_matrice(self):
+        """Le flux de T02 cite aussi I01, plus restrictive que ce que T02 déclare."""
+        m = matrice()
+        next(f for f in m["flux"] if f["vers"].get("service") == "T02")["interconnexions"] = ["I01", "I02"]
+        texte = rendu(fiche(), technique(), m)
+        self.assertRegex(texte, r"- T02 \(.*\) : le code a un accès en écriture, l'accès retenu pour I01 est la lecture")
+
+    def test_partenaire_qui_appelle_l_application(self):
+        """Une interconnexion entrante n'a pas de service : le code ne l'appelle pas."""
+        t, m = technique(), matrice()
+        t["services_tiers"] = [s for s in t["services_tiers"] if s["id"] != "T01"]
+        m["flux"] = [f for f in m["flux"] if f["vers"].get("service") != "T01"]
+        entrant = {"id": "R09", "de": {"systeme": "Annuaire", "cidr": "10.0.0.0/28"}, "vers": {"composant": "C01"}, "port": 8000, "protocole": "http", "interconnexions": ["I01"]}
+        m["flux"].append(entrant)
+        self.assertIn("Aucun écart entre la fiche et le code décrit.", rendu(fiche(), t, m))
+        # dans l'autre sens, l'accès du code reste inconnu : l'écart demeure
+        entrant.update(de={"composant": "C01"}, vers={"systeme": "Annuaire", "hote": "annuaire.example.com"})
+        self.assertIn("I01 (Annuaire de l'entreprise) : aucun service du code ne la réalise", rendu(fiche(), t, m))
+
+    def test_composant_expose_a_l_exterieur(self):
+        t = technique()
+        t["composants"][0]["expose"] = "externe"
+        self.assertIn("alors que la fiche de qualification déclare une exposition interne", rendu(fiche(), t, matrice()))
+
+    def test_technique_non_modifiee(self):
+        t = technique()
+        service(t, "T01")["interconnexions"] = []
+        avant = copy.deepcopy(t)
+        rendu(fiche(), t, matrice())
+        self.assertEqual(t, avant)
 
     def test_codes_retenus(self):
         t, m = technique_exacte(), matrice(SENTRY)

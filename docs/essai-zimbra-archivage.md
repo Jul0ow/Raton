@@ -104,7 +104,7 @@ Les skills n'ont encore jamais été essayés dans opencode, ni avec un autre mo
 La fiche et l'intention tenaient alors dans deux fichiers. La nouvelle version n'en a plus qu'un et ne lit plus les anciens. Deux possibilités :
 
 - **finir avec la version installée** : ne mettez à jour ni le plugin, ni la copie de Raton, ni l'image avant la fin, et suivez [l'ancienne version de ce guide](https://github.com/Jul0ow/Raton/blob/51cb0579b641d8640d248d83ef30e48dfea373c2/docs/essai-zimbra-archivage.md) ;
-- **passer à la nouvelle version**, sans refaire l'entretien : mettez à jour le plugin et la copie de Raton, puis reprenez à l'étape 1.1. Donnez au skill le chemin de votre ancienne fiche et celui de `.raton/intention.yaml` : il les réécrit au nouveau format, vous relisez et attestez. Supprimez ensuite `.raton/intention.yaml`, et continuez à l'étape 1.2 : les skills mettent vos deux autres fichiers à jour. Si vous aviez déjà construit l'image, reconstruisez-la : elle contient les scripts de Raton.
+- **passer à la nouvelle version**, sans refaire l'entretien : mettez à jour le plugin (`claude plugin update raton@raton`, puis une nouvelle session) et la copie de Raton, puis reprenez à l'étape 1.1. Donnez au skill le chemin de votre ancienne fiche et celui de `.raton/intention.yaml` : il les réécrit au nouveau format, vous relisez et attestez. Supprimez ensuite `.raton/intention.yaml`, et continuez à l'étape 1.2 : les skills mettent vos deux autres fichiers à jour. Si vous aviez déjà construit l'image, reconstruisez-la : elle contient les scripts de Raton.
 
 Dans les deux cas, les skills, les scripts et l'image doivent venir de la **même version** de Raton.
 
@@ -229,7 +229,7 @@ Comparez maintenant avec le résultat attendu. Ne l'ouvrez pas avant, pour ne pa
 | `backend` | Zimbra | 443 |
 
 - **Aucun stockage**, donc aucun cycle de vie : l'archive est envoyée au fil de l'eau.
-- **Un écart sur le mot de passe**, probablement. L'application demande le mot de passe Zimbra de l'utilisateur et le transmet. Raton le dit d'une de ces deux façons, selon ce que décrit la fiche : « transmet D0x, que la fiche ne prévoit pas pour ce système », ou « l'application y envoie des données, alors que l'accès retenu est la lecture seule ». Ne le faites pas disparaître : c'est une vraie question pour la revue.
+- **Le mot de passe Zimbra.** L'application le demande à l'utilisateur et le transmet. Si la fiche le cite parmi les données sans dire qu'il va vers Zimbra, Raton signale « transmet D0x, que la fiche ne prévoit pas pour ce système ». Si elle ne le cite pas, seul le skill `dat` peut le remarquer en lisant le code : notez s'il le fait. Dans les deux cas, c'est une vraie question pour la revue.
 
 S'il manque un flux, le skill de matrice a un défaut : [à rapporter](#à-rapporter).
 

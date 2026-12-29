@@ -223,13 +223,43 @@ class TestEcarts(unittest.TestCase):
         self.assertEqual(self.ecarts(doc=doc), [])
 
     def test_service_sur_deux_interconnexions(self):
-        """L'accès du code est comparé au plus élevé des accès retenus."""
+        """L'accès du code est comparé à chacun des accès retenus : le plus permissif ne couvre pas les autres."""
         doc = technique()
         doc["services_tiers"][2]["interconnexions"] = ["I01", "I03"]
-        self.assertEqual(self.ecarts(doc=doc), [])
+        qui, partage = "T03 (API du logiciel de comptabilité)", "ce service sert aussi {} : à l'auteur de dire quel accès va à chacun"
+        lecture = f"{qui} : le code a un accès en écriture, l'accès retenu pour I01 est la lecture ; {partage.format('I03')}"
+        self.assertEqual([m for c, m in self.ecarts(doc=doc) if c == "acces_depasse"], [lecture])
         doc["services_tiers"][2]["acces"] = "administration"
         self.assertEqual([m for c, m in self.ecarts(doc=doc) if c == "acces_depasse"], [
-            "T03 (API du logiciel de comptabilité) : le code a un accès en administration, l'accès retenu pour I01, I03 est l'écriture"])
+            lecture.replace("en écriture", "en administration"),
+            f"{qui} : le code a un accès en administration, l'accès retenu pour I03 est l'écriture ; {partage.format('I01')}"])
+
+    def test_service_sur_deux_interconnexions_dont_une_inconnue(self):
+        """Un accès pas encore tranché ne fait pas taire l'écart sur l'autre système."""
+        f, doc = fiche(), technique()
+        f["decisions"]["interconnexions"] = [d for d in f["decisions"]["interconnexions"] if d["id"] != "I03"]
+        f["interconnexions"][2]["acces"] = "a_verifier"
+        doc["services_tiers"][2]["interconnexions"] = ["I01", "I03"]
+        self.assertEqual([c for c, _ in self.ecarts(f, doc) if c == "acces_depasse"], ["acces_depasse"])
+
+    def test_donnee_prevue_pour_un_seul_des_systemes(self):
+        f, doc = fiche(), technique()
+        t = doc["services_tiers"][2]
+        t["interconnexions"] = ["I01", "I03"]
+        d = next(d for d in f["interconnexions"][2]["donnees"] if d not in f["interconnexions"][0]["donnees"])
+        t["donnees_transmises"] = [d]
+        libelle = next(x["libelle"] for x in f["donnees"] if x["id"] == d)
+        self.assertEqual([m for c, m in self.ecarts(f, doc) if c == "donnee_non_prevue"], [
+            f"T03 (API du logiciel de comptabilité) : transmet {d} ({libelle}), que la fiche prévoit pour I03 mais pas pour I01 ; à l'auteur de dire ce qui va à chacun"])
+
+    def test_composant_expose_a_l_exterieur(self):
+        doc = technique()
+        doc["composants"][0]["expose"] = "externe"
+        c = doc["composants"][0]
+        attendu = ("exposition_sous_evaluee", f"{c['id']} ({c['libelle']}) : exposé à l'extérieur d'après la partie technique, "
+                                              "alors que la fiche de qualification déclare une exposition interne")
+        self.assertEqual(self.ecarts(doc=doc), [attendu])
+        self.assertEqual(self.ecarts(dict(fiche(), exposition="externe"), doc), [])
 
     def test_service_et_interconnexion_sans_correspondance(self):
         doc = technique()

@@ -394,13 +394,12 @@ class TestValidation(unittest.TestCase):
         f["interconnexions"][0]["nature"] = "api"
         self.assertTrue(self.erreurs(f))
 
-    def test_envoi_en_lecture_seule(self):
+    def test_transmettre_une_donnee_n_est_pas_ecrire(self):
+        """Une recherche ou un mot de passe s'envoie aussi pour consulter : le sens des données ne dit rien des droits."""
         f = fiche()
-        f["decisions"]["interconnexions"][2].update(acces="lecture", motif="l'export se fera par fichier")
-        erreurs = self.erreurs(f)
-        self.assertTrue(any("I03" in e and "lecture seule" in e for e in erreurs), erreurs)
-        f["interconnexions"][2]["sens"] = "recoit"
-        self.assertFalse(any("lecture seule" in e for e in self.erreurs(f)))
+        f["interconnexions"][0]["sens"] = "les_deux"
+        self.assertEqual(f["decisions"]["interconnexions"][0]["acces"], "lecture")
+        self.assertEqual(q.valider_document(f), ([], []))
 
     def test_ancien_format(self):
         for ancien in ("qualification", "intention"):

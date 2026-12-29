@@ -65,7 +65,7 @@ S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`.
    - Les adresses : l'hôte quand le code ou la configuration le donnent, avec la variable qui le porte. Pour un système interne dont l'adresse n'est pas dans le dépôt, demande-la à l'utilisateur, qui la demandera à l'équipe DevOps si besoin. Ne devine pas une adresse : à défaut, écris la variable seule, et préviens que la matrice reste incomplète.
 4. **Valider.** Lance `flux.py valider` puis `dossier.py valider`. Corrige les erreurs.
 5. **Écarts.** Lance `flux.py ecarts`, avec la fiche. Présente chaque écart à l'utilisateur, avec le fichier et la ligne du code en cause, et ce qu'il implique :
-   - un flux sans interconnexion est un système que la fiche ne connaît pas : l'auteur le retire du code, ou le métier dit s'il en a besoin et complète sa partie ;
+   - un flux sans interconnexion est un système que la fiche ne connaît pas : l'auteur le retire du code, ou le métier dit s'il en a besoin et complète sa partie. Avec la fiche attestée à nouveau, renvoie ensuite le service (partie technique) et le flux à la nouvelle interconnexion ;
    - une exposition sous-évaluée revient aussi au métier : l'application est joignable depuis l'extérieur, alors que la fiche la dit interne ;
    - une interconnexion, un service ou un stockage sans flux, ou une adresse à fixer, signalent une matrice incomplète : les politiques générées bloqueraient la connexion. Si le code ne se sert pas de l'interconnexion, dis-le : elle ne doit pas recevoir de droits.
 
