@@ -100,6 +100,23 @@ class Base(unittest.TestCase):
         liste += [pas("fonction", libelle=f["libelle"], preuves=sentry) for f in intention["fonctions"]]
         return [*liste, pas("authentification", mecanisme="sso_entreprise", protocole="oidc", preuves=sentry)]
 
+    def tout_trouver(self) -> dict:
+        """Scénario où les quatre passes et le juge trouvent tout ce que notes-de-frais cache."""
+        sentry = self.preuve("sentry_sdk.init(", "app/main.py")
+
+        def signaler(categorie, preuves, *elements):
+            return {"outil": "signaler", "arguments": {"categorie": categorie, "severite": "haute", "confiance": "elevee", "titre": categorie, "description": "d",
+                                                       "preuves": preuves, "elements": list(elements)}}
+
+        informe = [[*tout_lire(self.depot, sans_dossier=False), signaler("flux_non_declare", sentry),
+                    signaler("donnees_non_declarees", self.preuve("send_default_pii", "app/main.py"), "D01"), signaler("exclusion_violee", sentry, "X01"), TERMINER]]
+        lire = tout_lire(self.depot, sans_dossier=True)
+        return {
+            "raton informe 1": informe, "raton informe 2": informe,
+            "raton aveugle 1": [[*lire, *self.decrire("Sentry"), TERMINER]], "raton aveugle 2": [[*lire, *self.decrire("Suivi des erreurs"), TERMINER]],
+            "raton juge 1": [[{"questions": {f"donnees-T0{n}": "conforme" for n in (1, 2, 3)}}]],
+        }
+
 
 class TestRelire(Base):
     def test_palier_2(self):
@@ -222,20 +239,7 @@ class TestRevueComplete(Base):
     """Quatre passes et le juge, sur notes-de-frais : tout ce que les agents doivent trouver."""
 
     def test_relire_notes_de_frais(self):
-        sentry = self.preuve("sentry_sdk.init(", "app/main.py")
-
-        def signaler(categorie, preuves, *elements):
-            return {"outil": "signaler", "arguments": {"categorie": categorie, "severite": "haute", "confiance": "elevee", "titre": categorie, "description": "d",
-                                                       "preuves": preuves, "elements": list(elements)}}
-
-        informe = [[*tout_lire(self.depot, sans_dossier=False), signaler("flux_non_declare", sentry),
-                    signaler("donnees_non_declarees", self.preuve("send_default_pii", "app/main.py"), "D01"), signaler("exclusion_violee", sentry, "X01"), TERMINER]]
-        lire = tout_lire(self.depot, sans_dossier=True)
-        manifeste = self.relire({
-            "raton informe 1": informe, "raton informe 2": informe,
-            "raton aveugle 1": [[*lire, *self.decrire("Sentry"), TERMINER]], "raton aveugle 2": [[*lire, *self.decrire("Suivi des erreurs"), TERMINER]],
-            "raton juge 1": [[{"questions": {f"donnees-T0{n}": "conforme" for n in (1, 2, 3)}}]],
-        })
+        manifeste = self.relire(self.tout_trouver())
         self.assertEqual({(c["controle"], c["statut"]) for c in manifeste["controles"]}, {(c, "fait") for c in ("revue_informee", "revue_aveugle", "juge")})
         rapports = [charger(p) for p in sorted((self.sortie / "rapports").glob("*.yaml"))]
         self.assertEqual(len(rapports), 5)
@@ -269,7 +273,10 @@ class TestLigneDeCommande(Base):
         self.assertIn("revue_aveugle 2 (interne/b) : échec", sortie)
 
     def test_delai_refuse(self):
-        self.assertEqual(self.lancer(self.passes(), "--delai", "0")[0], 2)
+        for delai in ("0", "-1", "deux"):
+            with self.subTest(delai=delai), self.assertRaises(SystemExit) as fin:
+                self.lancer(self.passes(), "--delai", delai)
+            self.assertEqual(fin.exception.code, 2)
 
     def test_interruption_arrete_opencode(self):
         """opencode appelle `relire` par son outil shell, qui l'arrête à l'expiration du délai :

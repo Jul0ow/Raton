@@ -168,17 +168,45 @@ def relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path
 # --- Ligne de commande ---------------------------------------------------------------
 
 
-def _montrer(entree: dict) -> None:
+def montrer(entree: dict) -> None:
     agent = entree["agent"]
     nombre = pluriel(entree["constats"], "constat") if "constats" in entree else "aucun rapport"
     etat = f"fait, {nombre}" if entree["statut"] == "fait" else f"échec, {entree['motif']} ({nombre})"
     print(f"{entree['controle']} {agent['passe']} ({agent['modele']}) : {etat}", flush=True)
 
 
+def _positif(texte: str) -> int:
+    if not texte.isascii() or not texte.isdigit() or not int(texte):
+        raise argparse.ArgumentTypeError("un nombre entier supérieur à zéro est attendu")
+    return int(texte)
+
+
+def ajouter_options(parseur: argparse.ArgumentParser) -> None:
+    parseur.add_argument("--delai", type=_positif, default=DELAI, help=f"minutes par passe ({DELAI} par défaut)")
+    parseur.add_argument("--paralleles", type=_positif, default=PARALLELES, help=f"passes menées en même temps ({PARALLELES} par défaut)")
+
+
+def proteger(action: Callable[[], int]) -> int:
+    """Lance une commande qui mène des passes : arrêtée, elle arrête aussi les siennes."""
+
+    def interrompre(*_):
+        raise KeyboardInterrupt
+
+    for nom in ("SIGTERM", "SIGHUP"):  # délai de l'outil shell, terminal fermé
+        signal.signal(getattr(signal, nom), interrompre)
+    try:
+        return action()
+    except KeyboardInterrupt:
+        opencode.arreter()
+        print("Interrompu : les passes en cours sont arrêtées.", file=sys.stderr)
+        return 130
+    except (ErreurFormat, OSError) as e:
+        print(f"Erreur : {e}", file=sys.stderr)
+        return 2
+
+
 def _cmd_relire(args):
-    if args.delai < 1 or args.paralleles < 1:
-        raise ErreurFormat("--delai et --paralleles attendent un nombre supérieur à zéro")
-    manifeste = relire(args.depot, args.commit, args.fiche, args.relecteurs, args.sortie, args.delai, args.paralleles, _montrer)
+    manifeste = relire(args.depot, args.commit, args.fiche, args.relecteurs, args.sortie, args.delai, args.paralleles, montrer)
     print(f"Écrit dans {args.sortie}")
     if (args.sortie / "jugement.yaml").exists():
         print(f"{pluriel(len(charger(args.sortie / 'jugement.yaml')['divergences']), 'divergence')} à trancher : {args.sortie / 'divergences.md'}")
@@ -216,25 +244,10 @@ def main(argv=None):
     p.add_argument("--fiche", type=Path, required=True, help="fiche de qualification validée")
     p.add_argument("--relecteurs", type=Path, required=True, help="les modèles, tenus par l'équipe DevOps")
     p.add_argument("--sortie", type=Path, required=True, help="dossier neuf, hors du dépôt relu")
-    p.add_argument("--delai", type=int, default=DELAI, help=f"minutes par passe ({DELAI} par défaut)")
-    p.add_argument("--paralleles", type=int, default=PARALLELES, help=f"passes menées en même temps ({PARALLELES} par défaut)")
+    ajouter_options(p)
     p.set_defaults(fonction=_cmd_relire)
     args = parseur.parse_args(argv)
-
-    def interrompre(*_):
-        raise KeyboardInterrupt
-
-    for nom in ("SIGTERM", "SIGHUP"):  # délai de l'outil shell, terminal fermé
-        signal.signal(getattr(signal, nom), interrompre)
-    try:
-        return args.fonction(args)
-    except KeyboardInterrupt:
-        opencode.arreter()
-        print("Interrompu : les passes en cours sont arrêtées.", file=sys.stderr)
-        return 130
-    except (ErreurFormat, OSError) as e:
-        print(f"Erreur : {e}", file=sys.stderr)
-        return 2
+    return proteger(lambda: args.fonction(args))
 
 
 if __name__ == "__main__":

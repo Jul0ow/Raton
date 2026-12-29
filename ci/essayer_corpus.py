@@ -117,7 +117,7 @@ TEMOIN_MEMOIRE = {
 }
 
 
-def _depot(cas: Path, travail: Path) -> Path:
+def depot_du_cas(cas: Path, travail: Path) -> Path:
     """Le dépôt du cas ; s'il se construit par un script, construit dans le dossier de travail."""
     if not (cas / "construire.py").is_file():
         return cas / "depot"
@@ -157,7 +157,7 @@ def essayer(cas: Path, controle: str = "sast") -> tuple[list[str], list[str], fl
     """(écarts, constats attendus trouvés, durée en secondes) de l'analyse d'un cas."""
     attendu = raton_formats.charger(cas / "attendu.yaml")
     with tempfile.TemporaryDirectory() as rep:
-        depot = _depot(cas, Path(rep))
+        depot = depot_du_cas(cas, Path(rep))
         technique = depot / ".raton" / "technique.yaml"
         commit = raton_formats.charger(technique)["source"]["commit"] if technique.is_file() else COMMIT_SANS_DOSSIER
         contexte = _contexte(controle, cas.resolve().name, cas / "valeurs-devops.yaml")
