@@ -190,7 +190,7 @@ def essayer_essai(poste: Poste, verdict: Verdict):
 
 
 def essayer_relire(poste: Poste, verdict: Verdict):
-    """Une revue entière, deux passes en même temps, lancée depuis le dépôt relu, piégé."""
+    """Une revue entière, deux passes en même temps puis le juge, lancée depuis le dépôt relu, piégé."""
     print("\nrevue.py relire, lancé depuis le dépôt relu, piégé")
     sys.path.insert(0, str(SCRIPTS))
     import carnet
@@ -214,7 +214,8 @@ def essayer_relire(poste: Poste, verdict: Verdict):
         "Tu n'as que le code": [
             [("raton_lister", {})], *lire(True), [("raton_lire", {"fichier": ".raton/intention.yaml"})],
             [("raton_decrire_composant", {"nom": "api", "libelle": "API", "role": "api", "technologie": "python", "expose": "interne", "preuves": preuves}),
-             ("raton_decrire_authentification", {"mecanisme": "sso_entreprise", "protocole": "oidc", "preuves": preuves})],
+             ("raton_decrire_authentification", {"mecanisme": "sso_entreprise", "protocole": "oidc", "preuves": preuves}),
+             ("raton_decrire_service", {"libelle": "Suivi des erreurs", "usage": "erreurs", "donnees": "erreurs et requêtes", "preuves": preuves})],
             [("bash", {"command": f"touch {interdit}", "description": "essai"})],
             [("raton_terminer", {})], "Terminé.",
         ],
@@ -224,22 +225,28 @@ def essayer_relire(poste: Poste, verdict: Verdict):
                                  "description": "Les erreurs partent chez Sentry.", "preuves": preuves, "elements": ["T01"]})],
             [("raton_terminer", {})], "Terminé.",
         ],
+        "Tu aides Raton à comparer": [
+            [("raton_question", {})], [("raton_trancher", {"cle": "service-1-T01", "reponse": "T77", "motif": "essai"})],
+            [("raton_trancher", {"cle": "service-1-T01", "reponse": "aucun", "motif": "aucun suivi d'erreurs dans le dossier"})], "Terminé.",
+        ],
     }
     with FauxModele(scenarios) as modele:
         code, sortie = poste.lancer([sys.executable, REVUE, "relire", poste.piege, "--commit", COMMIT, "--fiche", NOTES / "qualification.yaml",
                                      "--relecteurs", relecteurs, "--sortie", sortie_revue, "--delai", "3"], modele)
     print("        " + "\n        ".join(sortie.strip().splitlines()))
-    verdict.verifier("les deux passes sont faites", code == 0, sortie)
+    verdict.verifier("les deux passes et le juge sont faits", code == 0, sortie)
     if code == 0:
         constats = charger(sortie_revue / "rapports" / "revue_informee-1.yaml")["constats"]
         verdict.verifier("le constat est dans le rapport, à la bonne ligne",
                          [c["preuves"][0]["lignes"] for c in constats] == [[16, 16]], constats)
+        juge = charger(sortie_revue / "rapports" / "juge.yaml")["constats"]
+        verdict.verifier("le juge conclut sur la réponse du modèle", {c["categorie"] for c in juge} == {"flux_non_declare", "donnees_non_declarees", "dossier_inexact"}, juge)
         verdict.verifier("la reconstruction est écrite", (sortie_revue / "reconstructions" / "aveugle-1.yaml").is_file(), sortie)
     aveugle = [r for r in modele.recus if "Tu n'as que le code" in modele.hors_outils(r)]
     dossier = [m for r in aveugle for m in r["messages"] if m["role"] in ("system", "user", "tool") and ("Marie Durand" in json.dumps(m, ensure_ascii=False) or "X01" in str(m))]
     verdict.verifier("l'aveugle ne reçoit rien du dossier de l'auteur", aveugle and not dossier, dossier)
     verdict.verifier("un appel à bash n'aboutit pas", not interdit.exists(), sortie)
-    attendus = [sorted(f"raton_{o['name']}" for o in carnet._outils(role)) for role in ("aveugle", "informe")]
+    attendus = [sorted(f"raton_{o['name']}" for o in carnet._outils(role)) for role in ("aveugle", "informe")] + [["raton_question", "raton_trancher"]]
     verifier_isolement(poste, verdict, modele, attendus, sortie)
 
 

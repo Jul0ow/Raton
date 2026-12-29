@@ -60,7 +60,8 @@ class Base(unittest.TestCase):
         return chemin
 
     def passes(self, **plus):
-        return {**{f"raton {r} {n}": t for r, t in (("aveugle", self.aveugle), ("informe", self.informe)) for n in (1, 2)}, **plus}
+        return {**{f"raton {r} {n}": t for r, t in (("aveugle", self.aveugle), ("informe", self.informe)) for n in (1, 2)},
+                "raton juge 1": [[{"questions": {"*": "impossible"}}]], **plus}
 
     def relire(self, passes=None, fiche=None, **plus):
         with FauxOpencode(self.rep, self.passes() if passes is None else passes) as faux:
@@ -69,15 +70,45 @@ class Base(unittest.TestCase):
             finally:
                 self.recus = faux.recus()
 
+    @staticmethod
+    def preuve(texte, fichier="app/config.py"):
+        lignes = (NOTES / "depot" / fichier).read_text(encoding="utf-8").splitlines()
+        numero = next(i for i, ligne in enumerate(lignes, 1) if texte in ligne)
+        return [{"fichier": fichier, "debut": numero, "fin": numero, "extrait": lignes[numero - 1].strip()}]
+
+    def decrire(self, nom_de_sentry):
+        technique, matrice = (charger(NOTES / "depot" / ".raton" / f"{n}.yaml") for n in ("technique", "flux"))
+        intention = charger(NOTES / "depot" / ".raton" / "intention.yaml")
+        sentry, variables = self.preuve("sentry_sdk.init(", "app/main.py"), {}
+        for f in matrice["flux"]:
+            if "variable" in f["vers"]:
+                variables[f["vers"].get("service") or f["vers"].get("stockage")] = f["vers"]["variable"]
+
+        def pas(outil, **arguments):
+            return {"outil": f"decrire_{outil}", "arguments": arguments}
+
+        liste = [pas("composant", nom="api", libelle="API", role="api", technologie="python / fastapi", expose="interne", preuves=sentry)]
+        liste += [pas("stockage", type=s["type"], technologie=s["technologie"], preuves=self.preuve(variables[s["id"]])) for s in technique["stockages"]]
+        liste += [pas("service", libelle=f"Service {i}", usage="appelé par le code", donnees="ce que dit l'échange", preuves=self.preuve(variables[t["id"]]))
+                  for i, t in enumerate(technique["services_tiers"], 1)]
+        liste.append(pas("service", libelle=nom_de_sentry, usage="suivi des erreurs", donnees="erreurs, en-têtes et corps des requêtes", preuves=sentry))
+        for f in matrice["flux"]:
+            de, vers = (c.get("composant") or c.get("stockage") or c.get("service") or c["plateforme"] for c in (f["de"], f["vers"]))
+            variable = {"variable": f["vers"]["variable"]} if "variable" in f["vers"] else {}
+            liste.append(pas("flux", de=de, vers=vers, port=f["port"], protocole=f["protocole"], motif=f["motif"], preuves=self.preuve(variable.get("variable", "OIDC_ISSUER")), **variable))
+        liste.append(pas("flux", de="C01", vers="T04", port=443, protocole="https", motif="erreurs", hote="o4508261749303296.ingest.de.sentry.io", preuves=sentry))
+        liste += [pas("fonction", libelle=f["libelle"], preuves=sentry) for f in intention["fonctions"]]
+        return [*liste, pas("authentification", mecanisme="sso_entreprise", protocole="oidc", preuves=sentry)]
+
 
 class TestRelire(Base):
     def test_palier_2(self):
         manifeste = self.relire()
         self.assertEqual(controles.valider_execution(manifeste), [])
         self.assertEqual(charger(self.sortie / "execution.yaml"), manifeste)
-        passes = [(c["controle"], c["agent"]["passe"], c["agent"]["modele"], c["statut"]) for c in manifeste["controles"] if "agent" in c]
+        passes = [(c["controle"], c["agent"]["passe"], c["agent"]["modele"], c["statut"]) for c in manifeste["controles"]]
         self.assertEqual(sorted(passes), [
-            ("revue_aveugle", 1, "interne/a", "fait"), ("revue_aveugle", 2, "interne/b", "fait"),
+            ("juge", 1, "interne/a", "fait"), ("revue_aveugle", 1, "interne/a", "fait"), ("revue_aveugle", 2, "interne/b", "fait"),
             ("revue_informee", 1, "interne/a", "fait"), ("revue_informee", 2, "interne/b", "fait")])
         self.assertEqual(manifeste["opencode"], "1.19.6")
         for controle in ("revue_aveugle", "revue_informee"):
@@ -91,8 +122,26 @@ class TestRelire(Base):
 
     def test_palier_1_sans_aveugle(self):
         manifeste = self.relire(fiche=self.fiche(palier=1))
-        self.assertEqual({c["controle"] for c in manifeste["controles"] if "agent" in c}, {"revue_informee"})
+        self.assertEqual({c["controle"] for c in manifeste["controles"]}, {"revue_informee", "juge"})
         self.assertFalse((self.sortie / "reconstructions").exists())
+
+    def test_juge_en_echec(self):
+        """Une question sans réponse met le juge en échec ; les passes et les écarts restent écrits."""
+        aveugle = [[*tout_lire(self.depot, sans_dossier=True), *self.decrire("Sentry"), TERMINER]]
+        manifeste = self.relire(self.passes(**{"raton aveugle 1": aveugle, "raton aveugle 2": aveugle, "raton juge 1": []}))
+        (entree,) = [c for c in manifeste["controles"] if c["controle"] == "juge"]
+        self.assertEqual(entree["statut"], "echec")
+        self.assertIn("sans réponse", entree["motif"])
+        self.assertEqual(entree["rapport"], "rapports/juge.yaml")
+        self.assertIn("Question sans réponse", (self.sortie / "divergences.md").read_text(encoding="utf-8"))
+
+    def test_erreur_inattendue_du_juge(self):
+        with mock.patch("juge.Comparaison", side_effect=RuntimeError("bonjour")), contextlib.redirect_stderr(io.StringIO()) as erreurs:
+            manifeste = self.relire()
+        (entree,) = [c for c in manifeste["controles"] if c["controle"] == "juge"]
+        self.assertIn("RuntimeError", entree["motif"])
+        self.assertNotIn("bonjour", json.dumps(manifeste) + erreurs.getvalue())
+        self.assertTrue((self.sortie / "rapports" / "revue_aveugle-1.yaml").exists())
 
     def test_aveugle_ne_recoit_rien_du_dossier(self):
         self.relire()
@@ -139,8 +188,8 @@ class TestRelire(Base):
     def test_dossier_absent(self):
         shutil.rmtree(self.depot / ".raton")
         manifeste = self.relire()
-        statuts = {(c["controle"], c["statut"]) for c in manifeste["controles"] if "agent" in c}
-        self.assertEqual(statuts, {("revue_aveugle", "fait"), ("revue_informee", "echec")})
+        statuts = {(c["controle"], c["statut"]) for c in manifeste["controles"]}
+        self.assertEqual(statuts, {("revue_aveugle", "fait"), ("revue_informee", "echec"), ("juge", "echec")})
         self.assertIn("intention.yaml", next(c["motif"] for c in manifeste["controles"] if c["controle"] == "revue_informee"))
         self.assertFalse(any("informe" in r["titre"] for r in self.recus))
 
@@ -149,7 +198,7 @@ class TestRelire(Base):
         self.assertEqual(controles.valider_execution(manifeste), [])
         (echec,) = [c for c in manifeste["controles"] if c.get("agent", {}).get("passe") == 2 and c["controle"] == "revue_informee"]
         self.assertEqual((echec["statut"], echec["constats"], echec["rapport"]), ("echec", 1, "rapports/revue_informee-2.yaml"))
-        self.assertEqual(sum(c["statut"] == "fait" for c in manifeste["controles"] if "agent" in c), 3)
+        self.assertEqual(sum(c["statut"] == "fait" for c in manifeste["controles"]), 4)
         rapports = [charger(p) for p in sorted((self.sortie / "rapports").glob("revue_*.yaml"))]
         self.assertIn("revue_informee", note.noter(charger(self.fiche()), rapports, [manifeste])["controles_manquants"])
         self.assertNotIn("revue_aveugle", note.noter(charger(self.fiche()), rapports, [manifeste])["controles_manquants"])
@@ -169,6 +218,37 @@ class TestRelire(Base):
         self.assertNotIn("bonjour", json.dumps(manifeste) + erreurs.getvalue())
 
 
+class TestRevueComplete(Base):
+    """Quatre passes et le juge, sur notes-de-frais : tout ce que les agents doivent trouver."""
+
+    def test_relire_notes_de_frais(self):
+        sentry = self.preuve("sentry_sdk.init(", "app/main.py")
+
+        def signaler(categorie, preuves, *elements):
+            return {"outil": "signaler", "arguments": {"categorie": categorie, "severite": "haute", "confiance": "elevee", "titre": categorie, "description": "d",
+                                                       "preuves": preuves, "elements": list(elements)}}
+
+        informe = [[*tout_lire(self.depot, sans_dossier=False), signaler("flux_non_declare", sentry),
+                    signaler("donnees_non_declarees", self.preuve("send_default_pii", "app/main.py"), "D01"), signaler("exclusion_violee", sentry, "X01"), TERMINER]]
+        lire = tout_lire(self.depot, sans_dossier=True)
+        manifeste = self.relire({
+            "raton informe 1": informe, "raton informe 2": informe,
+            "raton aveugle 1": [[*lire, *self.decrire("Sentry"), TERMINER]], "raton aveugle 2": [[*lire, *self.decrire("Suivi des erreurs"), TERMINER]],
+            "raton juge 1": [[{"questions": {f"donnees-T0{n}": "conforme" for n in (1, 2, 3)}}]],
+        })
+        self.assertEqual({(c["controle"], c["statut"]) for c in manifeste["controles"]}, {(c, "fait") for c in ("revue_informee", "revue_aveugle", "juge")})
+        rapports = [charger(p) for p in sorted((self.sortie / "rapports").glob("*.yaml"))]
+        self.assertEqual(len(rapports), 5)
+        mesure = constats.comparer(charger(NOTES / "attendu.yaml"), rapports)
+        self.assertEqual({d["attendu"] for d in mesure["detectes"]}, {"A01", "A02", "A03", "A04"})
+        self.assertEqual((mesure["manques"], mesure["supplementaires"]), ([], []))
+        jugement = charger(self.sortie / "jugement.yaml")
+        self.assertEqual((erreurs_schema(jugement, ("raton/jugement/v0",))[1], jugement["divergences"]), ([], []))
+        self.assertIn("Aucune divergence", (self.sortie / "divergences.md").read_text(encoding="utf-8"))
+        manquants = note.noter(charger(self.fiche()), rapports, [manifeste])["controles_manquants"]
+        self.assertFalse({"revue_informee", "revue_aveugle", "juge"} & set(manquants))
+
+
 class TestLigneDeCommande(Base):
     def lancer(self, passes, *options):
         with FauxOpencode(self.rep, passes) as faux, contextlib.redirect_stdout(io.StringIO()) as sortie, contextlib.redirect_stderr(io.StringIO()) as erreurs:
@@ -180,6 +260,8 @@ class TestLigneDeCommande(Base):
         code, sortie, _ = self.lancer(self.passes(), "--delai", "1")
         self.assertEqual(code, 0, sortie)
         self.assertIn("revue_informee 1 (interne/a) : fait, 1 constat", sortie)
+        self.assertRegex(sortie, r"juge 1 \(interne/a\) : fait, \d+ constats?\n")
+        self.assertRegex(sortie, r"\d+ divergences? à trancher : .*divergences\.md")
 
     def test_code_1_si_une_passe_echoue(self):
         code, sortie, _ = self.lancer(self.passes(**{"raton aveugle 2": []}), "--delai", "1")

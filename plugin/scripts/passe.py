@@ -31,7 +31,7 @@ class Issue:
     numero: int
     modele: str
     bilan: opencode.Bilan
-    rapport: dict
+    rapport: dict | None  # None : la passe n'a pas eu lieu, ou son rapport est inutilisable
     reconstruction: dict | None
     journal: list[dict]
 
@@ -44,6 +44,8 @@ def _section(guide: str, titre: str) -> str:
 
 @functools.cache
 def consigne(role: str) -> str:
+    if role == "juge":  # il ne note aucun constat : ni catégories, ni règles de lecture du code
+        return (REFERENCES / "juge.md").read_text(encoding="utf-8")
     guide = GUIDE.read_text(encoding="utf-8")
     refusees = PAR_LES_OUTILS + (PAR_LE_DOSSIER if role == "aveugle" else ())
     categories = "\n".join(ligne for ligne in _section(guide, "Catégories").splitlines()
@@ -73,7 +75,7 @@ def preparer(dossier: Path, **passe) -> Path:
     return dossier
 
 
-def _journal(dossier: Path) -> list[dict]:
+def lire_journal(dossier: Path) -> list[dict]:
     chemin = dossier / "journal.jsonl"
     return [json.loads(ligne) for ligne in chemin.read_text(encoding="utf-8").splitlines()] if chemin.exists() else []
 
@@ -84,4 +86,4 @@ def relire(role: str, numero: int, modele: str, commande: str, depot: Path, comm
     dossier = preparer(Path(travail) / f"{role}-{numero}", role=role, passe=numero, depot=str(Path(depot).resolve()), marque=marque)
     bilan = opencode.mener(commande, modele, consigne(role), ouverture(role, marque, fiche), dossier, f"raton {role} {numero}", delai)
     poste: Carnet = ouvrir_poste(dossier)
-    return Issue(role, numero, modele, bilan, poste.rapport(commit, modele, numero, maintenant()), poste.reconstruction(commit, application, numero), _journal(dossier))
+    return Issue(role, numero, modele, bilan, poste.rapport(commit, modele, numero, maintenant()), poste.reconstruction(commit, application, numero), lire_journal(dossier))

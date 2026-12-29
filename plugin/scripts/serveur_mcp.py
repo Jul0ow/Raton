@@ -149,6 +149,10 @@ def ouvrir_poste(dossier: Path):
         return Essai(dossier / "etat.json")
     if passe["role"] in ("aveugle", "informe"):
         return _ouvrir_carnet(dossier, passe)
+    if passe["role"] == "juge":
+        from questionnaire import ouvrir
+
+        return ouvrir(dossier, passe["marque"])
     raise ValueError(f"rôle inconnu : {passe['role']}")
 
 

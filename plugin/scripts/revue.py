@@ -7,8 +7,9 @@
 
   revue.py essayer RELECTEURS     chaque modèle sait-il appeler un outil de Raton ?
   revue.py relire DEPOT --commit SHA --fiche FICHE --relecteurs RELECTEURS --sortie DOSSIER
-                                  mène les passes que la fiche exige et écrit leurs rapports ;
-                                  code 0 si toutes sont faites, 1 si l'une est en échec
+                                  mène les passes que la fiche exige, puis le juge, et écrit
+                                  leurs rapports et les divergences à trancher ;
+                                  code 0 si tout est fait, 1 si une passe ou le juge a échoué
 
 Le dépôt relu vient de l'auteur : c'est une donnée non fiable. Il ne faut jamais ouvrir opencode
 dedans. Ici, opencode part d'un dossier vide et n'a que les outils de Raton (opencode.py).
@@ -30,8 +31,9 @@ import constats
 import controles
 import opencode
 import passe
-from carnet import ROLES
-from raton_formats import ErreurFormat, maintenant
+import questionnaire
+from carnet import ROLES, pluriel
+from raton_formats import ErreurFormat, charger, maintenant
 
 CONSIGNE_ESSAI = "Tu vérifies qu'un outil fonctionne. Tu n'as qu'un outil, raton_repondre."
 OUVERTURE_ESSAI = "Appelle l'outil raton_repondre avec le mot « raton », puis arrête-toi."
@@ -51,31 +53,77 @@ def _verifier_sortie(sortie: Path, depot: Path) -> None:
         raise ErreurFormat(f"{sortie} n'est pas vide : donne un dossier neuf, pour ne pas mêler deux revues")
 
 
-def _entree(role: str, numero: int, modele: str, statut: str, motif: str | None = None, **plus) -> dict:
-    controle, nom = ROLES[role]
+def _entree(controle: str, nom: str, modele: str, numero: int, statut: str, motif: str | None, rapport: dict | None, chemin: str, depot: Path) -> dict:
     return {"controle": controle, "agent": {"nom": nom, "modele": modele, "passe": numero}, "statut": statut,
-            **({"motif": controles.motif(motif)} if motif else {}), **plus}
+            **({"motif": controles.motif(motif)} if motif else {}), **({"rapport": chemin, **controles.verification(rapport, depot)} if rapport else {})}
+
+
+def _ecrire_journal(sortie: Path, nom: str, journal: list[dict]) -> None:
+    chemin = sortie / "journaux" / f"{nom}.jsonl"
+    chemin.parent.mkdir(parents=True, exist_ok=True)
+    chemin.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in journal), encoding="utf-8")
+
+
+def _echouee(role: str, numero: int, modele: str, motif: str, journal=()) -> passe.Issue:
+    return passe.Issue(role, numero, modele, opencode.Bilan("echec", motif, 0, 0.0), None, None, list(journal))
+
+
+def _inattendue(quoi: str, e: Exception) -> str:
+    """Motif d'une erreur de Raton : ni son message ni ses valeurs, qui pourraient citer un secret."""
+    print(f"{quoi} : {type(e).__name__}\n{''.join(traceback.format_tb(e.__traceback__))}", file=sys.stderr)
+    return f"erreur inattendue de Raton : {type(e).__name__}"
 
 
 def _ecrire(issue: passe.Issue, depot: Path, sortie: Path) -> dict:
     """Écrit ce que rend une passe, faite ou non, et rend son entrée du manifeste."""
-    nom = f"{ROLES[issue.role][0]}-{issue.numero}"
-    journal = sortie / "journaux" / f"{nom}.jsonl"
-    journal.parent.mkdir(parents=True, exist_ok=True)
-    journal.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in issue.journal), encoding="utf-8")
-    statut, motif = issue.bilan.statut, issue.bilan.motif
-    if erreurs := constats.valider_document(issue.rapport)[1]:
-        return _entree(issue.role, issue.numero, issue.modele, "echec", "rapport invalide : " + " ; ".join(erreurs[:3]))
-    controles.ecrire_yaml(sortie / "rapports" / f"{nom}.yaml", issue.rapport)
+    controle, agent = ROLES[issue.role]
+    nom = f"{controle}-{issue.numero}"
+    if issue.journal:
+        _ecrire_journal(sortie, nom, issue.journal)
+    if issue.rapport is not None:
+        controles.ecrire_yaml(sortie / "rapports" / f"{nom}.yaml", issue.rapport)
     if issue.reconstruction is not None:
         controles.ecrire_yaml(sortie / "reconstructions" / f"{issue.role}-{issue.numero}.yaml", issue.reconstruction)
-    return _entree(issue.role, issue.numero, issue.modele, statut, motif, rapport=f"rapports/{nom}.yaml", **controles.verification(issue.rapport, depot))
+    return _entree(controle, agent, issue.modele, issue.numero, issue.bilan.statut, issue.bilan.motif, issue.rapport, f"rapports/{nom}.yaml", depot)
+
+
+def _recevoir(p: tuple[str, int, str], future, depot: Path, sortie: Path) -> tuple[passe.Issue, dict]:
+    try:
+        issue = future.result()
+        if erreurs := constats.valider_document(issue.rapport)[1]:
+            issue = _echouee(*p, "rapport invalide : " + " ; ".join(erreurs[:3]), issue.journal)
+        return issue, _ecrire(issue, depot, sortie)
+    except Exception as e:
+        issue = _echouee(*p, _inattendue(f"{p[0]} {p[1]}", e))
+        return issue, _ecrire(issue, depot, sortie)
+
+
+def _juger(issues: list[passe.Issue], comparer: bool, depot: Path, choix: opencode.Relecteurs, commit: str, application: str, delai: float, sortie: Path, travail: Path) -> dict:
+    """Mène le juge, écrit son rapport, son jugement et les divergences, et rend son entrée."""
+    try:
+        verdict = questionnaire.juger(issues, comparer, depot, choix.commande, choix.juge, commit, application, delai, travail)
+        if verdict.rapport is not None and (erreurs := constats.valider_document(verdict.rapport)[1]):
+            raise ErreurFormat("rapport du juge invalide : " + " ; ".join(erreurs[:3]))
+        rapports = [i.rapport for i in issues if i.bilan.statut == "fait"] + ([verdict.rapport] if verdict.rapport else [])
+        divergences = questionnaire.rendre_divergences(verdict.jugement, rapports)
+        entree = _entree("juge", "juge", choix.juge, 1, verdict.statut, verdict.motif, verdict.rapport, "rapports/juge.yaml", depot)
+    except ErreurFormat as e:
+        return _entree("juge", "juge", choix.juge, 1, "echec", str(e), None, "", depot)
+    except Exception as e:
+        return _entree("juge", "juge", choix.juge, 1, "echec", _inattendue("juge", e), None, "", depot)
+    if verdict.journal:
+        _ecrire_journal(sortie, "juge", verdict.journal)
+    if verdict.rapport is not None:
+        controles.ecrire_yaml(sortie / "rapports" / "juge.yaml", verdict.rapport)
+        controles.ecrire_yaml(sortie / "jugement.yaml", verdict.jugement)
+        (sortie / "divergences.md").write_text(divergences, encoding="utf-8")
+    return entree
 
 
 def relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path, delai: int = DELAI, paralleles: int = PARALLELES,
            suivre: Callable[[dict], None] = lambda entree: None) -> dict:
-    """Mène les passes que la fiche exige et écrit les rapports et execution.yaml dans `sortie`.
-    `suivre` reçoit l'entrée de chaque passe dès qu'elle est finie. Rend le manifeste."""
+    """Mène les passes que la fiche exige, puis le juge, et écrit tout dans `sortie`. `suivre`
+    reçoit l'entrée de chacun dès qu'il a fini. Rend le manifeste."""
     depot, sortie = Path(depot), Path(sortie)
     lu = constats.commit_du_depot(depot)
     if lu != commit:
@@ -89,28 +137,27 @@ def relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path
     code = contenu["application"]["code"]
     passes = [(role, i, modele) for role, modeles in (("informe", choix.informe), ("aveugle", choix.aveugle))
               if ROLES[role][0] in exigences["controles"] for i, modele in enumerate(modeles, 1)]
-    entrees = {}
+    issues = {}
     if not (depot / ".raton" / "intention.yaml").is_file():
-        entrees = {p: _entree(*p, "echec", DOSSIER_ABSENT) for p in passes if p[0] == "informe"}
+        issues = {p: _echouee(*p, DOSSIER_ABSENT) for p in passes if p[0] == "informe"}
+    entrees = {p: _ecrire(i, depot, sortie) for p, i in issues.items()}
     with tempfile.TemporaryDirectory(prefix="raton-") as travail, ThreadPoolExecutor(paralleles) as lanceur:
         try:
             futures = {lanceur.submit(passe.relire, *p, choix.commande, depot, commit, code, contenu, delai * 60, Path(travail)): p
-                       for p in passes if p not in entrees}
+                       for p in passes if p not in issues}
             for future in as_completed(futures):
                 p = futures[future]
-                try:
-                    entrees[p] = _ecrire(future.result(), depot, sortie)
-                except Exception as e:  # ni le message ni les valeurs : ils pourraient citer un secret
-                    print(f"{' '.join(map(str, p[:2]))} : {type(e).__name__}\n{''.join(traceback.format_tb(e.__traceback__))}", file=sys.stderr)
-                    entrees[p] = _entree(*p, "echec", f"erreur inattendue de Raton : {type(e).__name__}")
+                issues[p], entrees[p] = _recevoir(p, future, depot, sortie)
                 suivre(entrees[p])
+            verdict = _juger([issues[p] for p in passes], any(p[0] == "aveugle" for p in passes), depot, choix, commit, code, delai * 60, sortie, Path(travail))
+            suivre(verdict)
         except BaseException:  # interruption : les passes ne doivent pas continuer seules
             opencode.arreter()
             raise
     manifeste = {
         "format": controles.FORMAT, "application": code, "commit": commit, "date": maintenant(),
         "fiche": {"empreinte": controles.empreinte(fiche), "palier": exigences["palier"]}, "opencode": version,
-        "controles": [entrees[p] for p in passes],
+        "controles": [*(entrees[p] for p in passes), verdict],
     }
     if erreurs := controles.valider_execution(manifeste):
         raise ErreurFormat("manifeste invalide : " + " ; ".join(erreurs))
@@ -123,7 +170,7 @@ def relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path
 
 def _montrer(entree: dict) -> None:
     agent = entree["agent"]
-    nombre = f"{entree['constats']} constat{'s' if entree['constats'] > 1 else ''}" if "constats" in entree else "aucun rapport"
+    nombre = pluriel(entree["constats"], "constat") if "constats" in entree else "aucun rapport"
     etat = f"fait, {nombre}" if entree["statut"] == "fait" else f"échec, {entree['motif']} ({nombre})"
     print(f"{entree['controle']} {agent['passe']} ({agent['modele']}) : {etat}", flush=True)
 
@@ -133,6 +180,8 @@ def _cmd_relire(args):
         raise ErreurFormat("--delai et --paralleles attendent un nombre supérieur à zéro")
     manifeste = relire(args.depot, args.commit, args.fiche, args.relecteurs, args.sortie, args.delai, args.paralleles, _montrer)
     print(f"Écrit dans {args.sortie}")
+    if (args.sortie / "jugement.yaml").exists():
+        print(f"{pluriel(len(charger(args.sortie / 'jugement.yaml')['divergences']), 'divergence')} à trancher : {args.sortie / 'divergences.md'}")
     return int(any(c["statut"] != "fait" for c in manifeste["controles"]))
 
 
@@ -161,7 +210,7 @@ def main(argv=None):
     p = commandes.add_parser("essayer", help="chaque modèle sait-il appeler un outil de Raton ?")
     p.add_argument("relecteurs", type=Path, metavar="RELECTEURS")
     p.set_defaults(fonction=_cmd_essayer)
-    p = commandes.add_parser("relire", help="mène les passes que la fiche exige et écrit leurs rapports")
+    p = commandes.add_parser("relire", help="mène les passes que la fiche exige, puis le juge")
     p.add_argument("depot", type=Path, metavar="DEPOT", help="clone du dépôt relu, au commit relu")
     p.add_argument("--commit", required=True, help="SHA complet du commit relu")
     p.add_argument("--fiche", type=Path, required=True, help="fiche de qualification validée")

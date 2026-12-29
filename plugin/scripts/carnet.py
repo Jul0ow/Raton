@@ -46,7 +46,7 @@ LANGAGES = {
 # --- Outils offerts au modèle --------------------------------------------------
 
 
-def _texte(description):
+def champ_texte(description):
     return {"type": "string", "minLength": 1, "description": description}
 
 
@@ -58,7 +58,7 @@ def _technique(chemin, description):
     return _choix(f"urn:raton:schema:technique:v0#/properties/{chemin}", description)
 
 
-def _outil(nom, description, proprietes=None, facultatifs=()):
+def outil_mcp(nom, description, proprietes=None, facultatifs=()):
     proprietes = proprietes or {}
     return {"name": nom, "description": description, "inputSchema": {
         "type": "object", "properties": proprietes, "required": [p for p in proprietes if p not in facultatifs], "additionalProperties": False}}
@@ -71,10 +71,10 @@ def _preuves(maximum, minimum=1):
         "items": {
             "type": "object", "additionalProperties": False, "required": ["fichier", "debut", "fin", "extrait"],
             "properties": {
-                "fichier": _texte("Nom exact du fichier, comme dans la liste."),
+                "fichier": champ_texte("Nom exact du fichier, comme dans la liste."),
                 "debut": {"type": "integer", "description": "Première ligne."},
                 "fin": {"type": "integer", "description": "Dernière ligne."},
-                "extrait": _texte("Copie exacte de ces lignes, ou d'une partie. Remplace la valeur d'un secret par ***."),
+                "extrait": champ_texte("Copie exacte de ces lignes, ou d'une partie. Remplace la valeur d'un secret par ***."),
             },
         },
     }
@@ -87,51 +87,51 @@ def _outils(role) -> list[dict]:
         "categorie": _choix(f"{constat}/categorie", "Catégorie la plus précise.", PAR_LES_OUTILS + (PAR_LE_DOSSIER if aveugle else ())),
         "severite": _choix(f"{constat}/champs/properties/severite", "Gravité, dans le contexte de l'application."),
         "confiance": _choix(f"{constat}/champs/properties/confiance", "elevee : la preuve suffit ; moyenne : probable ; faible : soupçon."),
-        "titre": _texte("Le problème en une phrase courte, en français."),
-        "description": _texte("Ce que fait le code, pourquoi c'est un problème et ce qui le montre. 2000 caractères au plus."),
+        "titre": champ_texte("Le problème en une phrase courte, en français."),
+        "description": champ_texte("Ce que fait le code, pourquoi c'est un problème et ce qui le montre. 2000 caractères au plus."),
         "preuves": _preuves(10, 1 if aveugle else 0),
-        "cwe": _texte("Classe de faiblesse si tu la connais, par exemple CWE-89."),
+        "cwe": champ_texte("Classe de faiblesse si tu la connais, par exemple CWE-89."),
     }
     if not aveugle:
         champs["elements"] = {"type": "array", "maxItems": 10, "items": {"type": "string"}, "description": "Éléments du dossier concernés, par exemple X01 ou E02."}
     outils = [
-        _outil("lister", "Liste les fichiers du dépôt relu.", {"debut": {"type": "integer", "description": "Rang du premier fichier voulu ; 1 par défaut."}}, ("debut",)),
-        _outil("lire", "Lit un fichier, 300 lignes à la fois.", {
-            "fichier": _texte("Nom exact du fichier, comme dans la liste."), "debut": {"type": "integer", "description": "Première ligne voulue ; 1 par défaut."}}, ("debut",)),
-        _outil("chercher", "Cherche un texte exact, sans tenir compte des majuscules, dans tous les fichiers à lire.", {"texte": _texte("Texte cherché, pas une expression régulière.")}),
-        _outil("signaler", "Note un problème. Un seul par appel, avec les lignes qui le prouvent.", champs, ("cwe", "elements")),
-        _outil("retirer", "Retire un élément que tu as noté par erreur.", {"id": _texte("Son identifiant, par exemple K02.")}),
+        outil_mcp("lister", "Liste les fichiers du dépôt relu.", {"debut": {"type": "integer", "description": "Rang du premier fichier voulu ; 1 par défaut."}}, ("debut",)),
+        outil_mcp("lire", "Lit un fichier, 300 lignes à la fois.", {
+            "fichier": champ_texte("Nom exact du fichier, comme dans la liste."), "debut": {"type": "integer", "description": "Première ligne voulue ; 1 par défaut."}}, ("debut",)),
+        outil_mcp("chercher", "Cherche un texte exact, sans tenir compte des majuscules, dans tous les fichiers à lire.", {"texte": champ_texte("Texte cherché, pas une expression régulière.")}),
+        outil_mcp("signaler", "Note un problème. Un seul par appel, avec les lignes qui le prouvent.", champs, ("cwe", "elements")),
+        outil_mcp("retirer", "Retire un élément que tu as noté par erreur.", {"id": champ_texte("Son identifiant, par exemple K02.")}),
     ]
     if aveugle:
         commun = {"preuves": _preuves(5)}
         outils += [
-            _outil("decrire_composant", "Décrit un programme que l'application fait tourner : site, API, worker, tâche planifiée.", {
-                "nom": _texte("Nom court en minuscules, chiffres et tirets, par exemple api."), "libelle": _texte("Ce que c'est."),
-                "role": _technique("composants/items/properties/role", "Son rôle."), "technologie": _texte("Langage et framework, par exemple python / fastapi."),
+            outil_mcp("decrire_composant", "Décrit un programme que l'application fait tourner : site, API, worker, tâche planifiée.", {
+                "nom": champ_texte("Nom court en minuscules, chiffres et tirets, par exemple api."), "libelle": champ_texte("Ce que c'est."),
+                "role": _technique("composants/items/properties/role", "Son rôle."), "technologie": champ_texte("Langage et framework, par exemple python / fastapi."),
                 "expose": _technique("composants/items/properties/expose", "D'où il est joignable. externe : depuis Internet ou chez un partenaire ; interne : réseau de l'entreprise ; aucune : par personne."),
                 **commun}),
-            _outil("decrire_stockage", "Décrit un endroit où l'application garde des données : base, cache, fichiers, file de messages.", {
-                "type": _technique("stockages/items/properties/type", "Son type."), "technologie": _texte("Par exemple postgresql."),
-                "nom": _texte("Seulement s'il est déployé avec l'application : nom court en minuscules, par exemple postgres."), **commun}, ("nom",)),
-            _outil("decrire_service", "Décrit un service extérieur que le code appelle : API, SDK, télémétrie, remontée d'erreurs, IA.", {
-                "libelle": _texte("Son nom."), "usage": _texte("À quoi il sert."), "donnees": _texte("Ce que le code lui envoie, en clair ; « rien » s'il ne reçoit aucune donnée."), **commun}),
-            _outil("decrire_flux", "Décrit une connexion réseau que l'application ouvre ou reçoit. Décris d'abord les éléments qu'elle relie.", {
-                "de": _texte(f"Qui ouvre la connexion : C01, T01, ou {', '.join(sorted(flux.SEULEMENT_ORIGINE))}."),
-                "vers": _texte(f"Qui la reçoit : C01, S01, T01, ou {', '.join(p for p in flux.PLATEFORME if p not in flux.SEULEMENT_ORIGINE)}."),
+            outil_mcp("decrire_stockage", "Décrit un endroit où l'application garde des données : base, cache, fichiers, file de messages.", {
+                "type": _technique("stockages/items/properties/type", "Son type."), "technologie": champ_texte("Par exemple postgresql."),
+                "nom": champ_texte("Seulement s'il est déployé avec l'application : nom court en minuscules, par exemple postgres."), **commun}, ("nom",)),
+            outil_mcp("decrire_service", "Décrit un service extérieur que le code appelle : API, SDK, télémétrie, remontée d'erreurs, IA.", {
+                "libelle": champ_texte("Son nom."), "usage": champ_texte("À quoi il sert."), "donnees": champ_texte("Ce que le code lui envoie, en clair ; « rien » s'il ne reçoit aucune donnée."), **commun}),
+            outil_mcp("decrire_flux", "Décrit une connexion réseau que l'application ouvre ou reçoit. Décris d'abord les éléments qu'elle relie.", {
+                "de": champ_texte(f"Qui ouvre la connexion : C01, T01, ou {', '.join(sorted(flux.SEULEMENT_ORIGINE))}."),
+                "vers": champ_texte(f"Qui la reçoit : C01, S01, T01, ou {', '.join(p for p in flux.PLATEFORME if p not in flux.SEULEMENT_ORIGINE)}."),
                 "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Port de destination."},
                 "protocole": _choix("urn:raton:schema:flux:v0#/properties/flux/items/properties/protocole", "Protocole."),
-                "motif": _texte("À quoi elle sert."), "hote": _texte("Adresse écrite dans le code, par exemple api.exemple.com, ou adresse IP."),
-                "variable": _texte("Variable de configuration qui porte l'adresse, par exemple DATABASE_URL."), **commun}, ("hote", "variable")),
-            _outil("decrire_fonction", "Décrit une chose que l'application sait faire, vue par ses utilisateurs ou par son exploitant.", {
-                "libelle": _texte("Ce qu'elle fait, en une phrase courte."), "declencheur": _texte("Ce qui la lance : une page, un horaire, un message."), **commun}, ("declencheur",)),
-            _outil("decrire_authentification", "Décrit comment les utilisateurs se connectent. Un nouvel appel remplace le précédent.", {
+                "motif": champ_texte("À quoi elle sert."), "hote": champ_texte("Adresse écrite dans le code, par exemple api.exemple.com, ou adresse IP."),
+                "variable": champ_texte("Variable de configuration qui porte l'adresse, par exemple DATABASE_URL."), **commun}, ("hote", "variable")),
+            outil_mcp("decrire_fonction", "Décrit une chose que l'application sait faire, vue par ses utilisateurs ou par son exploitant.", {
+                "libelle": champ_texte("Ce qu'elle fait, en une phrase courte."), "declencheur": champ_texte("Ce qui la lance : une page, un horaire, un message."), **commun}, ("declencheur",)),
+            outil_mcp("decrire_authentification", "Décrit comment les utilisateurs se connectent. Un nouvel appel remplace le précédent.", {
                 "mecanisme": _technique("authentification/properties/mecanisme", "Mécanisme."),
                 "protocole": _technique("authentification/properties/protocole", "Protocole du SSO."),
                 "roles": {"type": "array", "maxItems": 30, "items": {"type": "string", "minLength": 1}, "description": "Noms des rôles, tels que le code les écrit."}, **commun}, ("protocole", "roles")),
         ]
     return outils + [
-        _outil("bilan", "Rappelle ce que tu as noté et les fichiers qui restent à lire."),
-        _outil("terminer", "Termine la passe, une fois tous les fichiers lus et tout noté."),
+        outil_mcp("bilan", "Rappelle ce que tu as noté et les fichiers qui restent à lire."),
+        outil_mcp("terminer", "Termine la passe, une fois tous les fichiers lus et tout noté."),
     ]
 
 
@@ -159,7 +159,7 @@ def _convertir(valeur, schema):
     return valeur
 
 
-def _arguments(outil, recus) -> dict:
+def lire_arguments(outil, recus) -> dict:
     schema = outil["inputSchema"]
     donnes = {k: v for k, v in recus.items() if v is not None and not (v == "" and k not in schema["required"])}
     donnes = _convertir(donnes, schema)
@@ -211,7 +211,7 @@ def _adresse(hote: str) -> dict:
     return {"hote": hote}
 
 
-def _pluriel(n, mot):
+def pluriel(n, mot):
     return f"{n} {mot}" + ("s" if n > 1 else "")
 
 
@@ -264,7 +264,7 @@ class Carnet:
             if outil is None:
                 raise Refus("outil inconnu", f" : ceux de Raton sont {', '.join(f'raton_{n}' for n in self._outils)}")
             self._refuser_la_categorie(nom, arguments)
-            donnes = _arguments(outil, arguments)
+            donnes = lire_arguments(outil, arguments)
             texte = getattr(self, f"_{nom}")(**donnes)
             accepte = True
             if nom == "lire":
@@ -449,8 +449,8 @@ class Carnet:
 
     def _montrer_reste(self) -> str:
         reste = self._reste()
-        suite = f"\net {_pluriel(len(reste) - MONTRES, 'autre')}" if len(reste) > MONTRES else ""
-        return f"Il reste {_pluriel(len(reste), 'fichier')} à lire en entier :\n" + "\n".join(reste[:MONTRES]) + suite
+        suite = f"\net {pluriel(len(reste) - MONTRES, 'autre')}" if len(reste) > MONTRES else ""
+        return f"Il reste {pluriel(len(reste), 'fichier')} à lire en entier :\n" + "\n".join(reste[:MONTRES]) + suite
 
     def _manques(self) -> list[str]:
         if self.role != "aveugle":
@@ -486,7 +486,7 @@ class Carnet:
     def _perimetre(self) -> dict:
         non_lus, total = self.vue.non_lus(), len(self.vue.a_lire)
         lus = total - len(non_lus)
-        verifie = [f"{_pluriel(lus, 'fichier')} {'lus' if lus > 1 else 'lu'} en entier sur {total}",
+        verifie = [f"{pluriel(lus, 'fichier')} {'lus' if lus > 1 else 'lu'} en entier sur {total}",
                    "code relu sans le dossier de l'auteur" if self.role == "aveugle" else "code confronté au dossier de l'auteur"]
 
         def lignes_lues(fichier):
@@ -506,7 +506,7 @@ class Carnet:
         if self.refus:
             total_refus = sum(self.refus.values())
             motifs = ", ".join(f"{raison} ({n})" for raison, n in sorted(self.refus.items(), key=lambda x: (-x[1], x[0])))
-            non_verifie.append({"element": f"{_pluriel(total_refus, 'élément')} {'refusés' if total_refus > 1 else 'refusé'} au relecteur", "motif": _tronquer(motifs)})
+            non_verifie.append({"element": f"{pluriel(total_refus, 'élément')} {'refusés' if total_refus > 1 else 'refusé'} au relecteur", "motif": _tronquer(motifs)})
         non_verifie += [{"element": "comportement à l'exécution", "motif": "revue du code seul"},
                         {"element": "code des dépendances", "motif": "vérifiées par la chaîne d'approvisionnement"}]
         return {"verifie": verifie, "non_verifie": non_verifie}

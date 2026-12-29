@@ -12,6 +12,7 @@ rien. Un pas est l'un de :
   {"outil": nom, "arguments": {…}}   appel d'un outil de Raton (sans le préfixe « raton_ »)
   {"etranger": nom, "statut": "completed"|"error"}   appel d'un outil d'opencode
   {"dormir": secondes}   {"erreur": message}   {"sortir": code}   {"questions": {clé: réponse}}
+Dans « questions », la clé « * » répond à toutes les autres.
 Ce que le modèle aurait reçu est ajouté à <scénario>.recu, une ligne JSON par lancement.
 """
 
@@ -100,9 +101,10 @@ def main():
                 while "clé : " in texte:
                     cle = texte.split("clé : ", 1)[1].split("\n", 1)[0]
                     recu["reponses"].append(texte)
-                    if cle not in p["questions"]:
+                    reponse = p["questions"].get(cle, p["questions"].get("*"))
+                    if reponse is None:
                         break
-                    texte, _ = serveur.appeler("trancher", {"cle": cle, "reponse": p["questions"][cle], "motif": "essai"})
+                    texte, _ = serveur.appeler("trancher", {"cle": cle, "reponse": reponse, "motif": "essai"})
     finally:
         with open(journal, "a", encoding="utf-8") as f:
             f.write(json.dumps(recu) + "\n")
