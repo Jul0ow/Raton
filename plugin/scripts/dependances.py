@@ -46,7 +46,7 @@ from dependances_modele import (
     normaliser_spec,
 )
 
-VERSION_RATON = "0.1.0"  # égale à « version » de plugin/.claude-plugin/plugin.json, absent de l'image
+VERSION_RATON = "0.2.0"  # égale à « version » de plugin/.claude-plugin/plugin.json, absent de l'image
 REGISTRES_PAR_DEFAUT = ("pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com",
                         "jfrog.example.com")
 TAILLE_FICHIER_MAX = constats.TAILLE_FICHIER_MAX  # au-delà, la vérification des preuves ne lirait pas le fichier
