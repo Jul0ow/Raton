@@ -5,6 +5,7 @@ dossier du skill à la fin du texte. Les skills ne la citent donc qu'une fois, p
 dossier PLUGIN, et tout le reste part de là.
 """
 
+import json
 import re
 import shlex
 import subprocess
@@ -18,16 +19,27 @@ RACINE = Path(__file__).resolve().parent.parent
 PLUGIN = RACINE / "plugin"
 SKILLS = sorted((PLUGIN / "skills").glob("*/SKILL.md"))
 CAS = RACINE / "corpus" / "reservation-vehicules"
+sys.path.insert(0, str(PLUGIN / "scripts"))
+
+import qualification  # noqa: E402
+
 VARIABLE = "${CLAUDE_SKILL_DIR}"
+DEVOPS = {"decisions", "exigences", "validation"}  # sections de la fiche que le métier n'écrit pas
 VALEURS = {
     "FICHE": str(CAS / "qualification.yaml"),
     "PLATEFORME": str(RACINE / "corpus" / "plateforme.yaml"),
+    "RATON": ".raton",
 }
 
 
 def lire(skill: Path) -> tuple[dict, str]:
     _, entete, corps = skill.read_text(encoding="utf-8").split("---\n", 2)
     return yaml.safe_load(entete), corps
+
+
+def textes(skill: Path) -> dict[str, str]:
+    """SKILL.md et ses fichiers de référence."""
+    return {str(f.relative_to(skill.parent)): f.read_text(encoding="utf-8") for f in sorted(skill.parent.rglob("*.md"))}
 
 
 def commandes(corps: str) -> list[str]:
@@ -74,6 +86,38 @@ class TestSkills(unittest.TestCase):
             for cite in re.findall(r"`(references/[\w./-]+)`", corps):
                 with self.subTest(skill.parent.name, fichier=cite):
                     self.assertTrue((skill.parent / cite).is_file())
+
+    def test_un_seul_entretien(self):
+        """Le besoin se recueille une fois, dans la fiche de qualification."""
+        self.assertEqual({s.parent.name: sorted(textes(s)) for s in SKILLS}, {
+            "dat": ["SKILL.md", "references/technique.md"],
+            "matrice-flux": ["SKILL.md", "references/recherche.md"],
+            "qualification": ["SKILL.md", "references/entretien.md"],
+        })
+        for skill in SKILLS:
+            for nom, texte in textes(skill).items():
+                with self.subTest(skill.parent.name, fichier=nom):
+                    self.assertNotRegex(texte, r"(phase|partie) intention|--intention|de l'intention|\bE0\d\b|echanges:")
+
+    def test_fiche_attestee(self):
+        """dat et matrice-flux partent de ce que le métier a attesté ; la validation vient après eux."""
+        for nom in ("dat", "matrice-flux"):
+            with self.subTest(nom):
+                corps = lire(PLUGIN / "skills" / nom / "SKILL.md")[1]
+                self.assertIn("Une fiche sans section `attestation` est un brouillon", corps)
+                self.assertNotIn("sans section `validation`", corps)
+                self.assertIn("AIPD", corps)
+
+    def test_squelette_de_la_fiche(self):
+        """Celui du guide d'entretien : tout ce que dit le métier, rien de ce que décide l'équipe DevOps."""
+        [bloc] = re.findall(r"```yaml\n(.*?)```", textes(PLUGIN / "skills" / "qualification" / "SKILL.md")["references/entretien.md"], re.S)
+        sections = set(json.loads((PLUGIN / "schemas" / "qualification.schema.json").read_text(encoding="utf-8"))["properties"])
+        self.assertLess(DEVOPS, sections)
+        squelette = yaml.safe_load(re.sub(r"(niveau|volume|effectif): …", r"\1: 1", bloc).replace("…", "texte"))
+        self.assertEqual(set(squelette), sections - DEVOPS - {"attestation"})
+        self.assertIn("# attestation :", bloc)  # ajoutée après l'accord du métier, jamais d'office
+        squelette["application"].update(code="exemple", depot="https://git.example.com/x/exemple")
+        self.assertEqual(qualification.valider_document(squelette)[0], [])
 
     def test_commandes(self):
         """Chaque commande citée tourne, sans rien attendre de l'outil qui lance le skill."""
