@@ -68,7 +68,7 @@ import qualification
 import raton_formats
 import rendu_helm
 from dependances_modele import JETON_LONG, Inventaire
-from raton_formats import ErreurFormat, charger, erreurs_schema
+from raton_formats import ErreurFormat, charger, erreurs_schema, non_conforme
 
 FORMAT = "raton/execution/v0"
 MASQUE = constats.MASQUE
@@ -1546,7 +1546,7 @@ def _fiche_validee(chemin):
     fiche = charger(chemin)
     erreurs, _ = qualification.valider_document(fiche)
     if erreurs:
-        raise ErreurFormat(f"{chemin} : fiche non valide, lancer « qualification.py valider »")
+        raise non_conforme(chemin, fiche, "fiche non valide, lancer « qualification.py valider »")
     if "validation" not in fiche:
         raise ErreurFormat(f"{chemin} : fiche sans validation, c'est un brouillon")
     exigences = fiche.get("exigences")

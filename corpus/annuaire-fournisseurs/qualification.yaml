@@ -1,4 +1,6 @@
-format: raton/qualification/v0
+format: raton/qualification/v1
+
+# --- Le besoin : le métier, sans le code ---
 
 application:
   code: annuaire-fournisseurs
@@ -11,23 +13,58 @@ application:
 
 exposition: interne
 
-utilisateurs:
-  populations: [interne]
-  effectif: 1200
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1200 }
+  - { id: P02, libelle: Acheteur, population: interne, effectif: 8 }
+
+donnees:
+  - id: D01
+    libelle: Fiches des fournisseurs (nom, activité, ville, nom du contact)
+    origine: saisies par P02
+    personnelles: oui
+    conservation: 3 ans après la fin de la relation avec le fournisseur
+  - id: D02
+    libelle: Conditions négociées (remise, délai de paiement, notes)
+    origine: reprises du tableur de la direction des achats
+    personnelles: non
+    conservation: 3 ans après la fin de la relation avec le fournisseur
+  - id: D03
+    libelle: Logos des fournisseurs
+    origine: médiathèque de la Communication
+    personnelles: non
+    conservation: tant que la fiche existe
+
+donnees_personnelles: { personnes: [contacts des fournisseurs], volume: 900 }
+
+fonctions:
+  - id: F01
+    libelle: Chercher un fournisseur et consulter sa fiche
+    profils: [P01, P02]
+    donnees: { lit: [D01, D03] }
+  - id: F02
+    libelle: Consulter les conditions négociées avec un fournisseur
+    profils: [P02]
+    donnees: { lit: [D02] }
+  - id: F03
+    libelle: Créer la fiche d'un fournisseur et choisir son logo dans la médiathèque
+    profils: [P02]
+    donnees: { ecrit: [D01, D03] }
+    interconnexions: [I01]
 
 interconnexions:
   - id: I01
     systeme: Médiathèque de la Communication
     usage: télécharger les logos des fournisseurs
+    sens: recoit
+    donnees: [D03]
     zone: interne
-    nature: api
     acces: lecture
-    sensible: non
 
-donnees_personnelles:
-  niveau: oui
-  personnes: [contacts des fournisseurs]
-  volume: 900
+exclusions:
+  - { id: X01, libelle: Les conditions négociées ne sont visibles que des acheteurs }
+  - { id: X02, libelle: "L'application ne va chercher un logo que dans la médiathèque" }
+  - { id: X03, libelle: Aucune donnée ne sort de l'entreprise }
+  - { id: X04, libelle: Aucun accès depuis Internet }
 
 dicp:
   disponibilite:
@@ -42,6 +79,17 @@ dicp:
   preuve:
     niveau: 1
     motif: aucun besoin de retrouver qui a modifié une fiche
+
+attestation:
+  par: { nom: Karim Benali, entite: Direction des achats }
+  date: 2026-12-08
+  redige_sans_le_code: true
+
+# --- Les décisions : l'équipe DevOps, devant le code décrit ---
+
+decisions:
+  interconnexions:
+    - { id: I01, zone: interne, acces: lecture, sensible: non }
 
 exigences:
   palier: 2
@@ -60,6 +108,5 @@ exigences:
 
 validation:
   version: 1
-  renseigne_par: { nom: Karim Benali, entite: Direction des achats }
   valide_par: { nom: Paul Lefèvre, entite: DevOps }
   date: 2026-12-09

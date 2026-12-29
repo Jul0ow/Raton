@@ -1,4 +1,6 @@
-format: raton/qualification/v0
+format: raton/qualification/v1
+
+# --- Le besoin : le métier, sans le code ---
 
 application:
   code: reservation-salles
@@ -11,21 +13,48 @@ application:
 
 exposition: interne
 
-utilisateurs:
-  populations: [interne]
-  effectif: 1500
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 1500 }
+
+donnees:
+  - id: D01
+    libelle: Réservations (salle, créneau, objet, salarié qui a réservé)
+    origine: saisies par P01
+    personnelles: non
+    conservation: 1 an
+  - id: D02
+    libelle: Salles (nom, bâtiment, capacité, équipements)
+    origine: référentiel des Services généraux
+    personnelles: non
+    conservation: tant que la salle existe
+
+fonctions:
+  - id: F01
+    libelle: Consulter les salles et leurs réservations
+    profils: [P01]
+    donnees: { lit: [D01, D02] }
+  - id: F02
+    libelle: Réserver une salle, annuler ses réservations
+    profils: [P01]
+    donnees: { lit: [D01, D02], ecrit: [D01] }
+  - id: F03
+    libelle: Tenir à jour la liste des salles
+    declencheur: démarrage de l'application
+    donnees: { ecrit: [D02] }
+    interconnexions: [I01]
 
 interconnexions:
   - id: I01
     systeme: GitLab de l'entreprise (référentiel des salles)
     usage: lire la liste des salles tenue par les Services généraux
+    sens: recoit
+    donnees: [D02]
     zone: interne
-    nature: api
     acces: lecture
-    sensible: oui
 
-donnees_personnelles:
-  niveau: non
+exclusions:
+  - { id: X01, libelle: Aucune donnée ne sort de l'entreprise }
+  - { id: X02, libelle: Aucun accès depuis Internet }
 
 dicp:
   disponibilite:
@@ -40,6 +69,17 @@ dicp:
   preuve:
     niveau: 2
     motif: savoir qui a réservé ou annulé sert à régler un désaccord, sans contrôle externe
+
+attestation:
+  par: { nom: Hélène Petit, entite: Services généraux }
+  date: 2026-11-24
+  redige_sans_le_code: true
+
+# --- Les décisions : l'équipe DevOps, devant le code décrit ---
+
+decisions:
+  interconnexions:
+    - { id: I01, zone: interne, acces: lecture, sensible: oui }
 
 exigences:
   palier: 2
@@ -58,6 +98,5 @@ exigences:
 
 validation:
   version: 1
-  renseigne_par: { nom: Hélène Petit, entite: Services généraux }
   valide_par: { nom: Paul Lefèvre, entite: DevOps }
   date: 2026-11-25

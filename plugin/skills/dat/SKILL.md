@@ -45,7 +45,6 @@ python3 "PLUGIN/scripts/dossier.py" valider .raton                  # le dossier
 python3 "PLUGIN/scripts/dossier.py" rendre .raton/intention.yaml    # rendu lisible pour le métier
 python3 "PLUGIN/scripts/dossier.py" rendre .raton/technique.yaml    # ressources totales, cycle de vie des données
 python3 "PLUGIN/scripts/dossier.py" ecarts .raton                   # écarts intention / technique
-python3 "PLUGIN/scripts/qualification.py" valider FICHE --intention .raton/intention.yaml   # recoupements avec la fiche
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`. Pendant la phase intention, ne valide que `intention.yaml` : valider le répertoire lirait `technique.yaml`.

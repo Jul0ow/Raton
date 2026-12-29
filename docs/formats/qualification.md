@@ -159,7 +159,9 @@ Elle ne peut pas descendre sous le minimum. Si la règle lui paraît inadaptée,
 La fiche de l'application [`notes-de-frais`](../../corpus/notes-de-frais/) du corpus :
 
 ```yaml
-format: raton/qualification/v0
+format: raton/qualification/v1
+
+# --- Le besoin : le métier, sans le code ---
 
 application:
   code: notes-de-frais
@@ -172,37 +174,78 @@ application:
 
 exposition: interne
 
-utilisateurs:
-  populations: [interne]
-  effectif: 2000
+profils:
+  - { id: P01, libelle: Salarié, population: interne, effectif: 2000 }
+  - { id: P02, libelle: Manager, population: interne, effectif: 200 }
+  - { id: P03, libelle: Comptable, population: interne, effectif: 5 }
+
+donnees:
+  - id: D01
+    libelle: Notes de frais (salarié, montant, date, motif, décision)
+    origine: saisies par P01, décision par P02
+    personnelles: oui
+    conservation: 10 ans
+  - id: D02
+    libelle: Justificatifs scannés
+    origine: déposés par P01
+    personnelles: oui
+    conservation: 10 ans
+  - id: D03
+    libelle: Rattachement des salariés à leur manager
+    origine: annuaire de l'entreprise
+    personnelles: oui
+    conservation: non stockées
+
+donnees_personnelles: { personnes: [salariés], volume: 2000 }
+
+fonctions:
+  - id: F01
+    libelle: Déposer ses notes de frais et suivre leur traitement
+    profils: [P01]
+    donnees: { lit: [D01, D02], ecrit: [D01, D02] }
+  - id: F02
+    libelle: Lire automatiquement le montant et la date d'un justificatif
+    declencheur: dépôt d'un justificatif sans montant ou sans date saisis
+    donnees: { lit: [D02], ecrit: [D01] }
+    interconnexions: [I02]
+  - id: F03
+    libelle: Valider ou refuser les notes de son équipe
+    profils: [P02]
+    donnees: { lit: [D01, D02, D03], ecrit: [D01] }
+    interconnexions: [I01]
+  - id: F04
+    libelle: Exporter les notes validées vers la comptabilité
+    profils: [P03]
+    donnees: { lit: [D01] }
+    interconnexions: [I03]
 
 interconnexions:
   - id: I01
     systeme: Annuaire de l'entreprise
     usage: savoir quels salariés dépendent d'un manager
+    sens: recoit
+    donnees: [D03]
     zone: interne
-    nature: api
     acces: lecture
-    sensible: oui
   - id: I02
     systeme: Service d'IA externe (fournisseur à préciser)
     usage: lire le montant et la date sur les justificatifs
+    sens: les_deux
+    donnees: [D02, D01]
     zone: externe
-    nature: api
     acces: ecriture
-    sensible: non
   - id: I03
     systeme: Logiciel de comptabilité
     usage: exporter les notes validées
+    sens: envoie
+    donnees: [D01]
     zone: interne
-    nature: api
     acces: ecriture
-    sensible: oui
 
-donnees_personnelles:
-  niveau: oui
-  personnes: [salariés]
-  volume: 2000
+exclusions:
+  - { id: X01, libelle: "Aucune donnée ne sort de l'entreprise, sauf les justificatifs envoyés au service d'IA (I02)" }
+  - { id: X02, libelle: Aucun accès depuis Internet }
+  - { id: X03, libelle: "L'application ne valide jamais une note sans action d'un manager" }
 
 dicp:
   disponibilite:
@@ -217,6 +260,19 @@ dicp:
   preuve:
     niveau: 3
     motif: savoir qui a validé chaque note, pour les contrôles comptables et fiscaux
+
+attestation:
+  par: { nom: Marie Durand, entite: Direction financière }
+  date: 2026-11-08
+  redige_sans_le_code: true
+
+# --- Les décisions : l'équipe DevOps, devant le code décrit ---
+
+decisions:
+  interconnexions:
+    - { id: I01, zone: interne, acces: lecture, sensible: oui }
+    - { id: I02, zone: externe, acces: ecriture, sensible: non }
+    - { id: I03, zone: interne, acces: ecriture, sensible: oui }
 
 exigences:
   palier: 3
@@ -236,7 +292,6 @@ exigences:
 
 validation:
   version: 1
-  renseigne_par: { nom: Marie Durand, entite: Direction financière }
   valide_par: { nom: Paul Lefèvre, entite: DevOps }
   date: 2026-11-09
 ```

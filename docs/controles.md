@@ -392,7 +392,7 @@ application: notes-de-frais
 commit: 4e3d3e49bc553b5ff0d6f7203f4791cf783997fb
 date: 2026-12-01T10:00:00Z
 fiche:
-  empreinte: sha256:a05898072d2032e4c15c0ff639ae86db57c7ef510cce27e10373e23760be93d7
+  empreinte: sha256:469759aae60912dedfc486951e64d9ebcecf10de00fddcc2fb3531351abe2c53
   palier: 3
 image: jfrog.example.com/raton/outillage@sha256:2f9c4e1a7b3d5f8e0c6a9b2d4f7e1c3a5b8d0f2e4c6a8b1d3f5e7c9a2b4d6f8e
 historique: { complet: true, commits: 12 }

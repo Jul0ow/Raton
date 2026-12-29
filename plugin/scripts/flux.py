@@ -28,7 +28,7 @@ from pathlib import Path
 
 import yaml
 
-from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte
+from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte, non_conforme
 
 FORMAT = "raton/flux/v0"
 FORMAT_PLATEFORME = "raton/plateforme/v0"
@@ -556,7 +556,7 @@ def _conforme(chemin, format_):
     doc = charger(chemin)
     _, erreurs = erreurs_schema(doc, (format_,))
     if erreurs:
-        raise ErreurFormat(f"{chemin} : non conforme au schéma {format_}")
+        raise non_conforme(chemin, doc, f"non conforme au schéma {format_}")
     return doc
 
 
@@ -571,7 +571,7 @@ def _dossier(rep):
 
 
 def _qualification(chemin):
-    return _conforme(Path(chemin), "raton/qualification/v0") if chemin else None
+    return _conforme(Path(chemin), "raton/qualification/v1") if chemin else None
 
 
 def _flux_valide(chemin):

@@ -325,7 +325,7 @@ class TestReservationSalles(unittest.TestCase):
         self.assertEqual(dossier.ecarts(intention, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
-        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+        self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_dossier_decrit_le_commit_precedent(self):
         """Le skill dat relève git rev-parse HEAD avant de commiter le dossier."""
@@ -511,7 +511,7 @@ class TestPlanningConges(unittest.TestCase):
         self.assertEqual(dossier.ecarts(intention, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
-        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+        self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_palier_calcule(self):
         fiche = raton_formats.charger(PLANNING / "qualification.yaml")
@@ -626,7 +626,7 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
         self.assertEqual(dossier.ecarts(intention, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
-        self.assertEqual(qualification.valider_document(fiche, intention), ([], []))
+        self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_palier_calcule(self):
         fiche = raton_formats.charger(ANNUAIRE / "qualification.yaml")
@@ -739,7 +739,7 @@ class TestReservationVehicules(unittest.TestCase):
         self.assertEqual(dossier.ecarts(intention, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, intention, self.fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, intention, self.fiche), [])
-        self.assertEqual(qualification.valider_document(self.fiche, intention), ([], []))
+        self.assertEqual(qualification.valider_document(self.fiche), ([], []))
 
     def test_palier_calcule(self):
         calcul = qualification.calculer(self.fiche)

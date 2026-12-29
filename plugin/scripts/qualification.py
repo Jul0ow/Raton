@@ -5,9 +5,12 @@
 # ///
 """Fiche de qualification : validation, calcul du palier d'exigence, rendu lisible.
 
-  qualification.py valider FICHE [--intention INTENTION]   schéma, règles et recoupements avec l'intention
-  qualification.py calculer FICHE                          palier calculé et contrôles obligatoires
-  qualification.py rendre FICHE                            rendu Markdown, pour le métier et l'équipe DevOps
+  qualification.py valider FICHE     schéma et règles
+  qualification.py calculer FICHE    palier calculé et contrôles obligatoires
+  qualification.py rendre FICHE      rendu Markdown, pour le métier et l'équipe DevOps
+
+La fiche a deux parties : le besoin, écrit et attesté par le métier sans partir du code,
+puis les décisions de l'équipe DevOps, qui valide.
 
 Le palier ne se décide pas : il se calcule par la règle ci-dessous, publique et
 déterministe. L'équipe DevOps peut le relever, jamais l'abaisser. La fiche est une
@@ -21,9 +24,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, md_inerte
+from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte, non_conforme, refs_inconnues
 
-FORMAT = "raton/qualification/v0"
+FORMAT = "raton/qualification/v1"
 
 # --- Politique ---------------------------------------------------------------
 # Règle par défaut, à aligner sur la PSSI de l'entreprise : voir
@@ -100,17 +103,43 @@ def controles_obligatoires(palier):
     return [c for c, p, _ in CONTROLES if p <= palier]
 
 
-def palier_interconnexion(i):
-    acces = "administration" if i["acces"] == "a_verifier" else i["acces"]
-    return PALIER_ACCES[(acces, i["sensible"] != "non")]
+CHAMPS_DECIDES = ("zone", "acces", "sensible")
 
 
-def zone_externe(i):
-    return i["zone"] != "interne"
+def decisions(fiche):
+    """Décisions de l'équipe DevOps sur les interconnexions, par identifiant."""
+    return {d["id"]: d for d in fiche.get("decisions", {}).get("interconnexions", [])}
 
 
-def a_verifier(i):
-    return [c for c in ("zone", "nature", "acces", "sensible") if i[c] == "a_verifier"]
+def retenue(fiche, i):
+    """Zone, accès et sensibilité à prendre en compte pour une interconnexion : ce que
+    l'équipe DevOps a tranché ; à défaut, ce que le métier a dit, la sensibilité du système
+    restant à vérifier."""
+    d = decisions(fiche).get(i["id"])
+    return {c: d[c] if d else i.get(c, "a_verifier") for c in CHAMPS_DECIDES}
+
+
+def palier_interconnexion(retenu):
+    acces = "administration" if retenu["acces"] == "a_verifier" else retenu["acces"]
+    return PALIER_ACCES[(acces, retenu["sensible"] != "non")]
+
+
+def zone_externe(retenu):
+    return retenu["zone"] != "interne"
+
+
+def a_trancher(retenu):
+    return [c for c in CHAMPS_DECIDES if retenu[c] == "a_verifier"]
+
+
+def populations(fiche):
+    """Populations des profils, de la mieux connue à la moins connue, sans répétition."""
+    return sorted({p["population"] for p in fiche["profils"]}, key=PALIER_UTILISATEURS.get)
+
+
+def niveau_personnel(fiche):
+    """Niveau des données personnelles de l'application : le plus élevé de ses données."""
+    return max((d["personnelles"] for d in fiche["donnees"]), key=PALIER_DONNEES.get)
 
 
 @dataclass
@@ -129,21 +158,20 @@ def calculer(fiche):
     """Palier calculé : le plus élevé des critères, plus un en cas d'exposition externe
     (accès depuis un réseau extérieur ou interconnexion avec un tel réseau), sans
     dépasser le palier maximal."""
-    pop = fiche["utilisateurs"]["populations"]
-    niveau = fiche["donnees_personnelles"]["niveau"]
+    pop, niveau = populations(fiche), niveau_personnel(fiche)
     criteres = [
         ("Utilisateurs", ", ".join(pop), max(PALIER_UTILISATEURS[p] for p in pop)),
         ("Données personnelles", niveau, PALIER_DONNEES[niveau]),
     ]
-    inter = fiche["interconnexions"]
-    p_inter = max((palier_interconnexion(i) for i in inter), default=1)
-    determinantes = [i["id"] for i in inter if palier_interconnexion(i) == p_inter]
+    inter = {i["id"]: retenue(fiche, i) for i in fiche["interconnexions"]}
+    p_inter = max((palier_interconnexion(x) for x in inter.values()), default=1)
+    determinantes = [i for i, x in inter.items() if palier_interconnexion(x) == p_inter]
     criteres.append(("Interconnexions", ", ".join(determinantes) or "aucune", p_inter))
     for axe, libelle in AXES:
         n = fiche["dicp"][axe]["niveau"]
         criteres.append((libelle, n, PALIER_DICP[n]))
     base = max(p for *_, p in criteres)
-    causes = (["exposition"] if fiche["exposition"] == "externe" else []) + [i["id"] for i in inter if zone_externe(i)]
+    causes = (["exposition"] if fiche["exposition"] == "externe" else []) + [i for i, x in inter.items() if zone_externe(x)]
     return Calcul(min(PALIER_MAX, base + 1) if causes else base, base, criteres, causes)
 
 
@@ -157,27 +185,84 @@ def _meme_nom(a, b):
     return norm(a) == norm(b)
 
 
+def _besoin(fiche):
+    """Références internes de la partie du métier. Renvoie (erreurs, avertissements)."""
+    erreurs, avert = [], []
+    for section in ("profils", "donnees", "fonctions", "interconnexions", "exclusions"):
+        erreurs += doublons(section, fiche[section])
+    profils, donnees, inter = (set(ids(fiche[s])) for s in ("profils", "donnees", "interconnexions"))
+
+    profils_utiles, donnees_utiles, inter_utiles = set(), set(), set()
+    for f in fiche["fonctions"]:
+        nom, lues = f"fonction {f['id']}", f["donnees"].get("lit", []) + f["donnees"].get("ecrit", [])
+        erreurs += refs_inconnues(nom, f.get("profils"), profils)
+        erreurs += refs_inconnues(nom, lues, donnees)
+        erreurs += refs_inconnues(nom, f.get("interconnexions"), inter)
+        profils_utiles.update(f.get("profils", []))
+        donnees_utiles.update(lues)
+        inter_utiles.update(f.get("interconnexions", []))
+    for i in fiche["interconnexions"]:
+        erreurs += refs_inconnues(f"interconnexion {i['id']}", i["donnees"], donnees)
+        donnees_utiles.update(i["donnees"])
+
+    for p in sorted(profils - profils_utiles):
+        avert.append(f"profil {p} : aucune fonction ne lui est ouverte")
+    for d in sorted(donnees - donnees_utiles):
+        avert.append(f"donnée {d} : utilisée par aucune fonction ni aucune interconnexion")
+    for i in fiche["interconnexions"]:
+        if i["id"] not in inter_utiles:
+            avert.append(
+                f"interconnexion {i['id']} ({i['systeme']}) : aucune fonction ne s'en sert ; "
+                "si elle ne sert pas, elle ne doit pas recevoir de droits"
+            )
+    if not fiche["exclusions"]:
+        avert.append("exclusions : aucune ; dire ce que l'application ne fait pas aide la revue")
+
+    if "public" in populations(fiche) and fiche["exposition"] != "externe":
+        erreurs.append("profils : un public sans compte suppose une exposition externe")
+
+    personnelles = [d["id"] for d in fiche["donnees"] if d["personnelles"] != "non"]
+    if personnelles and "donnees_personnelles" not in fiche:
+        erreurs.append(f"donnees_personnelles : absent, alors que {', '.join(personnelles)} portent sur des personnes ; dire lesquelles, et combien")
+    if not personnelles and "donnees_personnelles" in fiche:
+        erreurs.append("donnees_personnelles : présent, alors qu'aucune donnée n'est déclarée personnelle")
+    return erreurs, avert
+
+
+def _decisions_coherentes(fiche):
+    """Décisions sur les interconnexions, comparées à ce que dit le métier. Renvoie
+    (erreurs, avertissements)."""
+    liste = fiche.get("decisions", {}).get("interconnexions", [])
+    erreurs, avert = doublons("décisions", liste), []
+    decidees, dites = decisions(fiche), {i["id"]: i for i in fiche["interconnexions"]}
+    erreurs += [f"décision {d['id']} : interconnexion absente de la fiche" for d in liste if d["id"] not in dites]
+    for id_, i in dites.items():
+        retenu = retenue(fiche, i)
+        d = decidees.get(id_)
+        if d is None and "validation" in fiche:
+            erreurs.append(f"interconnexion {id_} : aucune décision de l'équipe DevOps ; une fiche validée ne peut pas laisser ce point ouvert")
+        elif d is None:
+            avert.append(f"interconnexion {id_} : {', '.join(a_trancher(retenu))} à trancher par l'équipe DevOps ; compté au plus haut en attendant")
+        else:
+            contraires = [c for c in ("zone", "acces") if i[c] not in ("a_verifier", d[c])]
+            if contraires and "motif" not in d:
+                erreurs += [f"décision {id_} : {c} « {_valeur(d[c])} », alors que le métier dit « {_valeur(i[c])} » ; un motif est obligatoire" for c in contraires]
+        if i["sens"] != "recoit" and retenu["acces"] == "lecture":
+            erreurs.append(f"interconnexion {id_} ({i['systeme']}) : l'application y envoie des données, alors que l'accès retenu est la lecture seule")
+    return erreurs, avert
+
+
 def coherence(fiche):
     """Règles que le schéma ne peut pas porter. Renvoie (erreurs, avertissements)."""
-    erreurs, avert = [], []
     validee = "validation" in fiche
+    erreurs, avert = _besoin(fiche)
+    err_d, av_d = _decisions_coherentes(fiche)
+    erreurs, avert = erreurs + err_d, avert + av_d
 
-    if "public" in fiche["utilisateurs"]["populations"] and fiche["exposition"] != "externe":
-        erreurs.append("utilisateurs : un public sans compte suppose une exposition externe")
-
-    erreurs += doublons("interconnexions", fiche["interconnexions"])
-    for i in fiche["interconnexions"]:
-        champs = a_verifier(i)
-        if champs and validee:
-            erreurs.append(f"interconnexion {i['id']} : {', '.join(champs)} à vérifier ; une fiche validée ne peut pas laisser ce point ouvert")
-        elif champs:
-            avert.append(f"interconnexion {i['id']} : {', '.join(champs)} à vérifier par l'équipe DevOps ; compté au plus haut en attendant")
-
-    dp = fiche["donnees_personnelles"]
-    conf = fiche["dicp"]["confidentialite"]["niveau"]
-    if dp["niveau"] == "oui" and conf < 2:
+    niveau, conf = niveau_personnel(fiche), fiche["dicp"]["confidentialite"]["niveau"]
+    if niveau == "oui" and conf < 2:
         avert.append("confidentialité 1 (informations publiques) alors que l'application traite des données personnelles : à confirmer")
-    if dp["niveau"] == "sensibles":
+    if niveau == "sensibles":
         if conf < 3:
             avert.append("confidentialité inférieure à 3 alors que l'application traite des données sensibles : à confirmer")
         avert.append("données sensibles : vérifier avec le DPO si une analyse d'impact (AIPD) est requise")
@@ -185,7 +270,7 @@ def coherence(fiche):
     calc = calculer(fiche)
     ex = fiche.get("exigences")
     if ex is None:
-        avert.append("exigences absentes : « calculer » donne le palier et les contrôles obligatoires")
+        avert.append(f"exigences absentes : palier provisoire {calc.palier}, fixé par l'équipe DevOps à la validation")
     else:
         if ex["palier"] < calc.palier:
             erreurs.append(f"exigences : palier {ex['palier']} inférieur au palier calculé {calc.palier}")
@@ -198,93 +283,40 @@ def coherence(fiche):
             erreurs.append("exigences : au-delà du minimum calculé, une justification est obligatoire")
 
     if validee:
-        v = fiche["validation"]
-        noms_metier = (v["renseigne_par"]["nom"], fiche["application"]["porteur"]["nom"])
+        v, a = fiche["validation"], fiche["attestation"]
+        noms_metier = (a["par"]["nom"], fiche["application"]["porteur"]["nom"])
         if any(_meme_nom(v["valide_par"]["nom"], n) for n in noms_metier):
-            erreurs.append("validation : la fiche est validée par l'équipe DevOps, pas par le métier qui l'a renseignée")
-    else:
-        avert.append("brouillon : pas de section validation, le pipeline ne peut pas s'appuyer sur cette fiche")
+            erreurs.append("validation : la fiche est validée par l'équipe DevOps, pas par le métier qui l'a attestée")
+        if v["date"] < a["date"]:
+            erreurs.append(
+                f"validation du {v['date']}, antérieure à l'attestation du {a['date']} : le métier a changé sa partie "
+                "depuis, l'équipe DevOps doit valider à nouveau"
+            )
+        return erreurs, avert
+    if "attestation" not in fiche:
+        avert.append("brouillon : le métier ne l'a pas attesté, il ne sert de référence ni à la partie technique ni à la revue")
+    avert.append("pas encore validée par l'équipe DevOps : le pipeline ne peut pas s'appuyer sur cette fiche")
+    if "decisions" in fiche or ex is not None:
+        avert.append("décisions ou exigences écrites avant la validation : à confirmer par l'équipe DevOps")
     return erreurs, avert
 
 
-_ORDRE_DONNEES = {"non": 0, "oui": 1, "sensibles": 2}
-
-
-def recoupements(fiche, intention):
-    """Ce que l'intention atteste et que la fiche sous-évalue : chaque écart est une
-    erreur, car la qualification choisit les contrôles et borne les droits. Renvoie
-    (erreurs, avertissements)."""
-    res, avert = [], []
-    externes = [p["id"] for p in intention["profils"] if p["population"] == "externe"]
-    if externes and not set(fiche["utilisateurs"]["populations"]) & {"externe", "public"}:
-        res.append(
-            f"utilisateurs : l'intention déclare des profils externes ({', '.join(externes)}), "
-            "la fiche seulement des utilisateurs internes"
-        )
-    niveau_q = fiche["donnees_personnelles"]["niveau"]
-    niveau_i = max((d["personnelles"] for d in intention["donnees"]), key=_ORDRE_DONNEES.get, default="non")
-    if _ORDRE_DONNEES[niveau_i] > _ORDRE_DONNEES[niveau_q]:
-        ids = [d["id"] for d in intention["donnees"] if d["personnelles"] == niveau_i]
-        res.append(
-            f"données personnelles : l'intention en déclare de niveau « {niveau_i} » ({', '.join(ids)}), "
-            f"la fiche « {niveau_q} »"
-        )
-
-    inter = {i["id"]: i for i in fiche["interconnexions"]}
-    citees = set()
-    for e in intention["echanges"]:
-        nom = f"échange {e['id']} ({e['partenaire']})"
-        refs = e.get("interconnexions", [])
-        citees.update(refs)
-        if not refs:
-            res.append(f"{nom} : ne renvoie à aucune interconnexion de la fiche")
-        for r in refs:
-            if r not in inter:
-                res.append(f"{nom} : renvoie à {r}, absente de la fiche")
-        connues = [inter[r] for r in refs if r in inter]
-        if e["sens"] != "recoit" and connues and all(i["acces"] == "lecture" for i in connues):
-            res.append(f"{nom} : l'application envoie des données par {', '.join(i['id'] for i in connues)}, que la fiche déclare en lecture seule")
-    for i in fiche["interconnexions"]:
-        if i["id"] not in citees:
-            avert.append(
-                f"interconnexion {i['id']} ({i['systeme']}) : aucun échange de l'intention ne la cite ; "
-                "si elle ne sert pas, elle ne doit pas recevoir de droits"
-            )
-    return res, avert
-
-
-def valider_document(fiche, intention=None):
+def valider_document(fiche):
     """Renvoie (erreurs, avertissements)."""
     _, erreurs = erreurs_schema(fiche, (FORMAT,))
     if erreurs:  # les règles supposent une fiche conforme au schéma
         return erreurs, []
-    erreurs, avert = coherence(fiche)
-    if intention is not None:
-        err_r, av_r = recoupements(fiche, intention)
-        erreurs, avert = erreurs + err_r, avert + av_r
-    return erreurs, avert
-
-
-def charger_intention(chemin):
-    intention = charger(chemin)
-    _, erreurs = erreurs_schema(intention, ("raton/intention/v0",))
-    if erreurs:
-        raise ErreurFormat(f"{chemin} : intention non valide, lancer d'abord « dossier.py valider »")
-    return intention
+    return coherence(fiche)
 
 
 # --- Rendu lisible -----------------------------------------------------------
 
 
-_EXPOSITION = {"interne": "réseau de l'entreprise seulement", "externe": "réseau extérieur à l'entreprise"}
+_EXPOSITION = {"interne": "depuis le réseau de l'entreprise seulement", "externe": "depuis un réseau extérieur à l'entreprise"}
 _POPULATIONS = {"interne": "salariés", "externe": "personnes extérieures identifiées", "public": "public sans compte"}
-_DONNEES = {"non": "aucune, hors identité des utilisateurs", "oui": "oui", "sensibles": "oui, dont des données sensibles"}
-_VALEURS = {  # libellés des valeurs des interconnexions
-    "a_verifier": "à vérifier",
-    "ecriture": "écriture",
-    "api": "API",
-    "base_de_donnees": "base de données",
-}
+_PERSONNELLES = {"non": "non", "oui": "oui", "sensibles": "oui, sensibles"}
+_SENS = {"recoit": "reçoit", "envoie": "envoie", "les_deux": "envoie et reçoit"}
+_VALEURS = {"a_verifier": "à trancher", "ecriture": "écriture"}
 
 
 def _valeur(v):
@@ -300,68 +332,109 @@ def _palier(p):
     return f"{p} ({NOMS_PALIERS[p]})"
 
 
+def _personne(p):
+    return f"{md_inerte(p['nom'])} ({md_inerte(p['entite'])})"
+
+
+def _rendre_besoin(fiche):
+    lib = {e["id"]: e.get("libelle") or e.get("systeme") for s in ("profils", "donnees", "interconnexions") for e in fiche[s]}
+
+    def noms(refs):
+        return ", ".join(f"{md_inerte(lib.get(i, i))} ({i})" for i in refs) or "—"
+
+    lignes = ["", "## Qui utilise l'application", "", "| Profil | Population | Effectif |", "|---|---|---|"]
+    for p in fiche["profils"]:
+        lignes.append(f"| {md_inerte(p['libelle'])} ({p['id']}) | {_POPULATIONS[p['population']]} | {p.get('effectif', '—')} |")
+
+    lignes += ["", "## Données manipulées", "", "| Donnée | Origine | Personnelles | Conservation |", "|---|---|---|---|"]
+    for d in fiche["donnees"]:
+        lignes.append(f"| {md_inerte(d['libelle'])} ({d['id']}) | {md_inerte(d['origine'])} | {_PERSONNELLES[d['personnelles']]} | {md_inerte(d['conservation'])} |")
+    if "donnees_personnelles" in fiche:
+        dp = fiche["donnees_personnelles"]
+        lignes += ["", f"Personnes concernées : {', '.join(md_inerte(p) for p in dp['personnes'])}, environ {dp['volume']}."]
+
+    lignes += ["", "## Ce que l'application permet de faire", ""]
+    for f in fiche["fonctions"]:
+        qui = noms(f["profils"]) if f.get("profils") else f"automatique, {md_inerte(f['declencheur'])}"
+        lignes.append(f"- **{md_inerte(f['libelle'])}** ({f['id']}) — {qui}")
+        for titre, refs in (("lit", f["donnees"].get("lit")), ("écrit", f["donnees"].get("ecrit")), ("systèmes joints", f.get("interconnexions"))):
+            if refs:
+                lignes.append(f"  - {titre} : {noms(refs)}")
+
+    lignes += ["", "## Avec quels systèmes elle échange", ""]
+    if fiche["interconnexions"]:
+        lignes += _rendre_interconnexions(fiche, noms)
+    else:
+        lignes.append("Aucun échange avec un autre système.")
+
+    lignes += ["", "## Ce que l'application ne fait pas", ""]
+    lignes += [f"- {md_inerte(x['libelle'])} ({x['id']})" for x in fiche["exclusions"]] or ["Rien n'est précisé."]
+    return lignes
+
+
+def _rendre_interconnexions(fiche, noms):
+    lignes = [
+        "| Système | Usage | L'application | Zone | Accès | Système sensible | Palier |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    motifs, reste = [], False
+    for i in fiche["interconnexions"]:
+        retenu, d = retenue(fiche, i), decisions(fiche).get(i["id"], {})
+
+        def cellule(champ):
+            texte = _valeur(retenu[champ])
+            dit = i.get(champ, "a_verifier")
+            return texte if dit in ("a_verifier", retenu[champ]) else f"{texte} (le métier dit : {_valeur(dit)})"
+
+        zone = cellule("zone") + (" : un palier de plus" if zone_externe(retenu) else "")
+        lignes.append(
+            f"| {md_inerte(i['systeme'])} ({i['id']}) | {md_inerte(i['usage'])} | {_SENS[i['sens']]} : {noms(i['donnees'])} "
+            f"| {zone} | {cellule('acces')} | {_valeur(retenu['sensible'])} | {palier_interconnexion(retenu)} |"
+        )
+        if "motif" in d:
+            motifs.append(f"- {i['id']} : {md_inerte(d['motif'])}")
+        reste = reste or bool(a_trancher(retenu))
+    if motifs:
+        lignes += ["", "Motifs de l'équipe DevOps :", "", *motifs]
+    if reste:
+        lignes += ["", "Ce qui reste à trancher compte au plus haut : zone externe, administration, système sensible."]
+    return lignes
+
+
 def rendre(fiche):
-    app, val, ex = fiche["application"], fiche.get("validation"), fiche.get("exigences")
+    app, att, val, ex = (fiche.get(c) for c in ("application", "attestation", "validation", "exigences"))
     calc = calculer(fiche)
     paliers = {critere: p for critere, _, p in calc.criteres}
 
-    lignes = [f"# {md_inerte(app['nom'])} — qualification", ""]
-    if val is None:
-        lignes += ["> **Brouillon, non validé par l'équipe DevOps.**", ""]
+    lignes = [f"# {md_inerte(app['nom'])} — fiche de qualification", ""]
+    if att is None:
+        lignes += ["> **Brouillon, non attesté par le métier.**", ""]
+    elif val is None:
+        lignes += ["> **Attestée par le métier, pas encore validée par l'équipe DevOps.**", ""]
     lignes += [
         md_inerte(app["objet"]),
         "",
         f"- Code : {app['code']}",
-        f"- Porteur métier : {md_inerte(app['porteur']['nom'])} ({md_inerte(app['porteur']['entite'])})",
+        f"- Porteur métier : {_personne(app['porteur'])}",
+        f"- Accès : {_EXPOSITION[fiche['exposition']]}",
     ]
     if "depot" in app:
         lignes.append(f"- Dépôt : {md_inerte(app['depot'])}")
-
-    u, dp = fiche["utilisateurs"], fiche["donnees_personnelles"]
-    donnees = _DONNEES[dp["niveau"]]
-    if dp["niveau"] != "non":
-        personnes = ", ".join(md_inerte(p) for p in dp["personnes"])
-        donnees += f" ; {personnes} ; environ {dp['volume']} personnes"
-    lignes += [
-        "",
-        "## Exposition, utilisateurs et données",
-        "",
-        "| Critère | Réponse | Palier |",
-        "|---|---|---|",
-        f"| Exposition | {_EXPOSITION[fiche['exposition']]} | {'un palier de plus' if fiche['exposition'] == 'externe' else '—'} |",
-        f"| Utilisateurs | {', '.join(_POPULATIONS[p] for p in u['populations'])} ; environ {u['effectif']} | {paliers['Utilisateurs']} |",
-        f"| Données personnelles | {donnees} | {paliers['Données personnelles']} |",
-    ]
-
-    lignes += ["", "## Interconnexions", ""]
-    inter = fiche["interconnexions"]
-    if inter:
-        lignes += [
-            "| Système | Usage | Zone | Nature | Accès | Système sensible | Palier |",
-            "|---|---|---|---|---|---|---|",
-        ]
-        for i in inter:
-            zone = _valeur(i["zone"]) + (" : un palier de plus" if zone_externe(i) else "")
-            lignes.append(
-                f"| {md_inerte(i['systeme'])} ({i['id']}) | {md_inerte(i['usage'])} | {zone} | {_valeur(i['nature'])} "
-                f"| {_valeur(i['acces'])} | {_valeur(i['sensible'])} | {palier_interconnexion(i)} |"
-            )
-        if any(a_verifier(i) for i in inter):
-            lignes += ["", "Ce qui reste à vérifier compte au plus haut : zone externe, administration, système sensible."]
-    else:
-        lignes.append("Aucune interconnexion avec un autre système.")
+    lignes += _rendre_besoin(fiche)
 
     lignes += ["", "## Besoins de sécurité (DICP)", "", "| Axe | Niveau | Motif | Palier |", "|---|---|---|---|"]
     for axe, libelle in AXES:
         b = fiche["dicp"][axe]
         lignes.append(f"| {libelle} | {b['niveau']} : {ECHELLE[axe][b['niveau']]} | {md_inerte(b['motif'])} | {paliers[libelle]} |")
 
+    lignes += ["", "## Palier d'exigence", "", "| Critère | Réponse | Palier |", "|---|---|---|"]
+    lignes.append(f"| Exposition | {fiche['exposition']} | {'un palier de plus' if fiche['exposition'] == 'externe' else '—'} |")
+    lignes += [f"| {critere} | {reponse} | {p} |" for critere, reponse, p in calc.criteres]
     regle = "le plus élevé des critères"
     if calc.externe:
         regle += f", plus un pour l'exposition externe ({_causes_externes(calc)})"
-    lignes += ["", "## Palier d'exigence", "", f"- Palier calculé : {_palier(calc.palier)}, {regle}."]
+    lignes += ["", f"- Palier {'calculé' if val else 'provisoire'} : {_palier(calc.palier)}, {regle}."]
     if ex is None:
-        lignes.append("- Palier retenu : pas encore fixé.")
         controles = controles_obligatoires(calc.palier)
     else:
         lignes.append(f"- Palier retenu : {_palier(ex['palier'])}.")
@@ -375,15 +448,15 @@ def rendre(fiche):
         if c in controles:
             lignes.append(f"- {libelle}" + ("" if c in minimum else " (au-delà du minimum)"))
 
-    lignes += ["", "## Validation", ""]
-    if val is None:
-        lignes.append("Pas encore validée par l'équipe DevOps.")
+    lignes += ["", "## Signatures", ""]
+    if att is None:
+        lignes.append("- Pas encore attestée par le métier.")
     else:
-        lignes.append(
-            f"Version {val['version']}, renseignée par {md_inerte(val['renseigne_par']['nom'])} "
-            f"({md_inerte(val['renseigne_par']['entite'])}), validée par {md_inerte(val['valide_par']['nom'])} "
-            f"({md_inerte(val['valide_par']['entite'])}) le {val['date']}."
-        )
+        lignes.append(f"- Attestée par {_personne(att['par'])} le {att['date']}, sans partir du code.")
+    if val is None:
+        lignes.append("- Pas encore validée par l'équipe DevOps.")
+    else:
+        lignes.append(f"- Version {val['version']} validée par {_personne(val['valide_par'])} le {val['date']}.")
     return "\n".join(lignes) + "\n"
 
 
@@ -394,13 +467,12 @@ def _charger_conforme(chemin):
     fiche = charger(chemin)
     _, erreurs = erreurs_schema(fiche, (FORMAT,))
     if erreurs:
-        raise ErreurFormat(f"{chemin} : non conforme au schéma, lancer d'abord « qualification.py valider »")
+        raise non_conforme(chemin, fiche, "non conforme au schéma, lancer d'abord « qualification.py valider »")
     return fiche
 
 
 def _cmd_valider(args):
-    intention = charger_intention(Path(args.intention)) if args.intention else None
-    erreurs, avert = valider_document(charger(Path(args.fiche)), intention)
+    erreurs, avert = valider_document(charger(Path(args.fiche)))
     print(f"{'✗' if erreurs else '✓'} {args.fiche}")
     for e in erreurs:
         print(f"  erreur : {e}")
@@ -433,9 +505,8 @@ def _cmd_rendre(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="qualification.py", description=__doc__.split("\n\n")[0])
     sous = parser.add_subparsers(dest="commande", required=True)
-    p = sous.add_parser("valider", help="valider une fiche, éventuellement contre l'intention")
+    p = sous.add_parser("valider", help="valider une fiche")
     p.add_argument("fiche")
-    p.add_argument("--intention", help="intention.yaml de l'application, pour les recoupements")
     p.set_defaults(func=_cmd_valider)
     p = sous.add_parser("calculer", help="palier calculé et contrôles obligatoires")
     p.add_argument("fiche")

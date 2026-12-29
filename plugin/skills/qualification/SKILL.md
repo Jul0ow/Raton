@@ -37,7 +37,6 @@ Le script est déterministe et ne fait que lire :
 
 ```bash
 python3 "PLUGIN/scripts/qualification.py" valider FICHE                       # schéma et règles
-python3 "PLUGIN/scripts/qualification.py" valider FICHE --intention INTENTION # plus les recoupements avec l'intention
 python3 "PLUGIN/scripts/qualification.py" calculer FICHE                      # palier et contrôles obligatoires
 python3 "PLUGIN/scripts/qualification.py" rendre FICHE                        # rendu lisible
 ```
