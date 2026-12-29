@@ -2069,7 +2069,7 @@ class TestManifeste(unittest.TestCase):
         self.assertEqual(len(blocs), 1)
         exemple = raton_formats.dates_en_texte(yaml.safe_load(blocs[0]))
         self.assertEqual(controles.valider_execution(exemple), [])
-        self.assertEqual(exemple["fiche"]["empreinte"], controles._empreinte(FICHE))
+        self.assertEqual(exemple["fiche"]["empreinte"], controles.empreinte(FICHE))
 
     def test_exemple_de_la_doc_dit_ce_que_raton_produit(self):
         """L'entrée raton de l'exemple compte les constats et leur vérification comme les règles

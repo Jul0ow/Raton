@@ -748,7 +748,7 @@ class TestReservationVehicules(unittest.TestCase):
     def test_note(self):
         """Le palier Kubernetes seul : la note est provisoire, et déjà basse."""
         entrees = [{"controle": "palier_kubernetes", "outil": r.outil, "statut": "fait"} for r in self.resultats]
-        n = note.noter(self.fiche, self.rapports(), {"application": "reservation-vehicules", "commit": self.commit, "controles": entrees})
+        n = note.noter(self.fiche, self.rapports(), [{"application": "reservation-vehicules", "commit": self.commit, "controles": entrees}])
         self.assertTrue(n["provisoire"])
         self.assertNotIn("palier_kubernetes", n["controles_manquants"])
 
