@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:raton:schema:jugement:v0",
+  "title": "Jugement",
+  "description": "Ce que le juge a rapproché, ce qu'un modèle a répondu à ses questions, et ce qui reste à trancher par une personne. Ses constats sont dans son rapport.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "application", "commit", "rapprochements", "reponses", "divergences"],
+  "properties": {
+    "format": { "const": "raton/jugement/v0" },
+    "application": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$", "maxLength": 63 },
+    "commit": { "$ref": "urn:raton:schema:constat:v0#/$defs/sha" },
+    "rapprochements": {
+      "type": "array",
+      "description": "Chaque élément vu par l'aveugle, et l'élément du dossier auquel il correspond.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["passe", "element", "declare", "par"],
+        "properties": {
+          "passe": { "type": "integer", "minimum": 1, "description": "Passe de l'aveugle." },
+          "element": { "type": "string", "pattern": "^([CSTRF][0-9]{2}|authentification)$", "description": "Identifiant dans sa reconstruction." },
+          "declare": {
+            "type": ["string", "null"],
+            "maxLength": 40,
+            "description": "Identifiant dans le dossier, ou service de la plateforme ; null si rien n'y correspond."
+          },
+          "par": { "enum": ["script", "modele"] },
+          "motif": { "$ref": "#/$defs/texte_long" }
+        }
+      }
+    },
+    "reponses": {
+      "type": "array",
+      "description": "Questions auxquelles le modèle a répondu.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cle", "sujet", "reponse", "motif"],
+        "properties": {
+          "cle": { "$ref": "#/$defs/cle" },
+          "sujet": { "$ref": "#/$defs/texte_long" },
+          "reponse": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "motif": { "$ref": "#/$defs/texte_long" }
+        }
+      }
+    },
+    "divergences": {
+      "type": "array",
+      "description": "Ce qu'une personne doit trancher.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type", "description", "constats", "elements"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^V[0-9]{2,3}$" },
+          "type": {
+            "enum": ["passe_unique", "categorie", "severite", "aveugle_passe_unique", "declare_non_trouve", "indecis"],
+            "description": "passe_unique : constat trouvé par une partie des passes d'un relecteur. categorie, severite : même endroit, jugé autrement. aveugle_passe_unique : écart avec le dossier vu par une partie des passes de l'aveugle. declare_non_trouve : élément du dossier qu'aucune passe n'a vu dans le code. indecis : question restée sans réponse."
+          },
+          "description": { "$ref": "#/$defs/texte_long" },
+          "constats": { "type": "array", "items": { "type": "string", "maxLength": 100 }, "description": "Constats concernés, rapport compris : revue_informee#2:K03." },
+          "elements": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "description": "Éléments du dossier concernés." }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "cle": { "type": "string", "pattern": "^[a-z]+(-[A-Za-z0-9]+)+$", "maxLength": 60 },
+    "texte_long": { "type": "string", "minLength": 1, "maxLength": 2000 }
+  }
+}

@@ -176,18 +176,18 @@ def _arguments(outil, recus) -> dict:
     return donnes
 
 
-def _court(texte: str, maximum: int = 200) -> str:
+def court(texte: str, maximum: int = 200) -> str:
     """Texte du modèle, masqué, sur une ligne, à la longueur du format."""
     texte = visible(" ".join(masquer(texte).split())) or "(vide)"
     return texte if len(texte) <= maximum else texte[: maximum - 1] + "…"
 
 
-def _long(texte: str, maximum: int = 2000) -> str:
+def paragraphe(texte: str, maximum: int = 2000) -> str:
     texte = "\n".join(visible(ligne.rstrip()) for ligne in masquer(texte).strip().splitlines()) or "(vide)"
     return texte if len(texte) <= maximum else texte[: maximum - 1] + "…"
 
 
-def _cle(texte: str) -> str:
+def cle(texte: str) -> str:
     sans_accent = "".join(c for c in unicodedata.normalize("NFKD", texte.casefold()) if not unicodedata.combining(c))
     return " ".join(re.findall(r"[a-z0-9]+", sans_accent))
 
@@ -334,7 +334,7 @@ class Carnet:
         verifiees = self._verifier_preuves(preuves, categorie == "secret_expose")
         verifiees += [{"type": "dossier", "fichier": self._dossier[e], "element": e} for e in dict.fromkeys(elements)]
         numero = re.search(r"\d{1,5}", cwe or "")
-        constat = {"categorie": categorie, "severite": severite, "confiance": confiance, "titre": _court(titre), "description": _long(description),
+        constat = {"categorie": categorie, "severite": severite, "confiance": confiance, "titre": court(titre), "description": paragraphe(description),
                    **({"cwe": f"CWE-{numero.group()}"} if numero else {}), "preuves": verifiees}
         lieux = [{k: v for k, v in p.items() if k != "extrait"} for p in verifiees]
         for ancien in self.elements["constat"]:
@@ -376,34 +376,34 @@ class Carnet:
     def _decrire_composant(self, nom, libelle, role, technologie, expose, preuves):
         self._nom_libre(self._nom(nom))
         return self._ajouter("composant", self._numero("composant"), {
-            "nom": nom, "libelle": _court(libelle), "role": role, "technologie": _court(technologie), "expose": expose}, self._verifier_preuves(preuves))
+            "nom": nom, "libelle": court(libelle), "role": role, "technologie": court(technologie), "expose": expose}, self._verifier_preuves(preuves))
 
     def _nom_libre(self, nom):
         for section in ("composant", "stockage"):
             self._deja(section, lambda e: e.get("nom") == nom, "donne un autre nom si c'est autre chose")
 
     def _decrire_stockage(self, type, technologie, preuves, nom=None):
-        element = {**({"nom": self._nom(nom)} if nom else {}), "type": type, "technologie": _court(technologie)}
+        element = {**({"nom": self._nom(nom)} if nom else {}), "type": type, "technologie": court(technologie)}
         if nom:
             self._nom_libre(nom)
-        self._deja("stockage", lambda e: (e["type"], _cle(e["technologie"]), e.get("nom")) == (type, _cle(element["technologie"]), nom),
+        self._deja("stockage", lambda e: (e["type"], cle(e["technologie"]), e.get("nom")) == (type, cle(element["technologie"]), nom),
                    "précise la technologie si c'en est un autre, par exemple « postgresql, archives »")
         return self._ajouter("stockage", self._numero("stockage"), element, self._verifier_preuves(preuves))
 
     def _decrire_service(self, libelle, usage, donnees, preuves):
-        element = {"libelle": _court(libelle), "usage": _court(usage), "donnees": _court(donnees)}
-        self._deja("service", lambda e: _cle(e["libelle"]) == _cle(element["libelle"]), "précise le nom si c'en est un autre")
+        element = {"libelle": court(libelle), "usage": court(usage), "donnees": court(donnees)}
+        self._deja("service", lambda e: cle(e["libelle"]) == cle(element["libelle"]), "précise le nom si c'en est un autre")
         return self._ajouter("service", self._numero("service"), element, self._verifier_preuves(preuves))
 
     def _decrire_fonction(self, libelle, preuves, declencheur=None):
-        element = {"libelle": _court(libelle), **({"declencheur": _court(declencheur)} if declencheur else {})}
-        self._deja("fonction", lambda e: _cle(e["libelle"]) == _cle(element["libelle"]), "précise le libellé si c'en est une autre")
+        element = {"libelle": court(libelle), **({"declencheur": court(declencheur)} if declencheur else {})}
+        self._deja("fonction", lambda e: cle(e["libelle"]) == cle(element["libelle"]), "précise le libellé si c'en est une autre")
         return self._ajouter("fonction", self._numero("fonction"), element, self._verifier_preuves(preuves))
 
     def _decrire_authentification(self, mecanisme, preuves, protocole=None, roles=()):
         verifiees = self._verifier_preuves(preuves)
         self.authentification = {"mecanisme": mecanisme, **({"protocole": protocole} if protocole else {}),
-                                 **({"roles": [{"role": r} for r in dict.fromkeys(map(_court, roles))]} if roles else {})}
+                                 **({"roles": [{"role": r} for r in dict.fromkeys(map(court, roles))]} if roles else {})}
         self.sources["authentification"] = verifiees
         return "Authentification notée."
 
@@ -432,7 +432,7 @@ class Carnet:
         erreurs = flux.coherence({"flux": [{"id": "", **cotes}]})[0]
         if erreurs:
             raise Refus("flux impossible", erreurs[0].removeprefix("flux "))
-        element = {**cotes, "port": port, "protocole": protocole, "motif": _court(motif)}
+        element = {**cotes, "port": port, "protocole": protocole, "motif": court(motif)}
         self._deja("flux", lambda e: (e["de"], e["vers"], e["port"]) == (cotes["de"], cotes["vers"], port), "une connexion se décrit une seule fois")
         return self._ajouter("flux", self._numero("flux"), element, self._verifier_preuves(preuves))
 

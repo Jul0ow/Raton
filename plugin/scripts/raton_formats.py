@@ -36,6 +36,7 @@ FORMATS = {
     "raton/note/v0": "note.schema.json",
     "raton/relecteurs/v0": "relecteurs.schema.json",
     "raton/reconstruction/v0": "reconstruction.schema.json",
+    "raton/jugement/v0": "jugement.schema.json",
 }
 TAILLE_MAX = 5_000_000  # octets
 
