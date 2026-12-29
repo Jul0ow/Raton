@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:raton:schema:reconstruction:v0",
+  "title": "Reconstruction",
+  "description": "L'application telle qu'une passe du relecteur aveugle la voit dans le code, sans le dossier de l'auteur. Le juge la compare au dossier.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "commit", "passe", "technique", "flux", "fonctions", "donnees", "sources"],
+  "properties": {
+    "format": { "const": "raton/reconstruction/v0" },
+    "commit": { "$ref": "urn:raton:schema:constat:v0#/$defs/sha" },
+    "passe": { "type": "integer", "minimum": 1 },
+    "technique": { "$ref": "urn:raton:schema:technique:v0" },
+    "flux": { "$ref": "urn:raton:schema:flux:v0" },
+    "fonctions": {
+      "type": "array",
+      "description": "Ce que l'application sait faire.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "libelle"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^F[0-9]{2}$" },
+          "libelle": { "$ref": "#/$defs/texte_court" },
+          "declencheur": { "$ref": "#/$defs/texte_court", "description": "Ce qui la lance : une requête, un horaire, un message." }
+        }
+      }
+    },
+    "donnees": {
+      "type": "array",
+      "description": "Ce qui part vers chaque service extérieur, en clair.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["service", "libelle"],
+        "properties": {
+          "service": { "type": "string", "pattern": "^T[0-9]{2}$" },
+          "libelle": { "$ref": "#/$defs/texte_court" }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "description": "Où le relecteur a vu chaque élément.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["element", "preuves"],
+        "properties": {
+          "element": { "type": "string", "pattern": "^([CSTRF][0-9]{2}|authentification)$" },
+          "preuves": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": { "$ref": "urn:raton:schema:constat:v0#/$defs/preuve_code" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "texte_court": { "type": "string", "minLength": 1, "maxLength": 200 }
+  }
+}

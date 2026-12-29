@@ -72,9 +72,9 @@ class Vue:
         self.a_lire: list[str] = []
         self.ecartes: list[tuple[str, str]] = []
         self.lus: dict[str, list[list[int]]] = lus or {}  # fichier → plages montrées
-        self._lignes: dict[str, int] = {}  # fichier admis → nombre de lignes
+        self.lignes: dict[str, int] = {}  # fichier admis → nombre de lignes
         self._parcourir(sans_dossier)
-        self._noms = {visible(f): f for f in self._lignes}
+        self._noms = {visible(f): f for f in self.lignes}
         random.Random(passe).shuffle(self.a_lire)  # deux passes du même modèle ne lisent pas pareil
 
     # --- Fichiers admis ---
@@ -118,7 +118,7 @@ class Vue:
             with open(chemin, "rb") as f:
                 if b"\0" in f.read(8192):
                     return self._ecarter(relatif, "fichier binaire")
-            self._lignes[relatif] = len(constats._lignes(Path(chemin)))
+            self.lignes[relatif] = len(constats._lignes(Path(chemin)))
         except OSError:
             return self._ecarter(relatif, "illisible")
         if posixpath.basename(relatif) in LOCKFILES:
@@ -133,11 +133,11 @@ class Vue:
 
     # --- Outils de lecture ---
 
-    def _encadrer(self, titre: str, corps: str, suite: str) -> str:
+    def encadrer(self, titre: str, corps: str, suite: str) -> str:
         return f"<<<{self.marque} {titre}\n{corps}\n{self.marque}>>>\n{suite}"
 
     @staticmethod
-    def _remplir(lignes) -> list[str]:
+    def remplir(lignes) -> list[str]:
         """Autant de lignes qu'une réponse peut en porter."""
         gardees, taille = [], 0
         for ligne in lignes:
@@ -149,15 +149,15 @@ class Vue:
 
     def lister(self, debut: int = 1) -> str:
         def nombre(f):
-            return "1 ligne" if self._lignes[f] == 1 else f"{self._lignes[f]} lignes"
+            return "1 ligne" if self.lignes[f] == 1 else f"{self.lignes[f]} lignes"
 
         entrees = [f"{visible(f)} ({nombre(f)})" for f in self.a_lire]
         entrees += [f"{visible(e)[:300]} (pas à lire : {motif})" for e, motif in self.ecartes]
         debut = max(_entier(debut, 1), 1)
-        montrees = self._remplir(entrees[debut - 1 :])
+        montrees = self.remplir(entrees[debut - 1 :])
         fin = debut - 1 + len(montrees)
         suite = f"Liste incomplète : reprends à partir de {fin + 1}." if fin < len(entrees) else f"Fin de la liste : {len(self.a_lire)} fichiers à lire."
-        return self._encadrer("liste des fichiers", "\n".join(montrees), suite)
+        return self.encadrer("liste des fichiers", "\n".join(montrees), suite)
 
     def _montrer(self, ligne: str) -> str:
         texte = visible(ligne[:LARGEUR_MAX])
@@ -172,11 +172,11 @@ class Vue:
         if not 1 <= debut <= total:
             raise Refus("ligne hors du fichier", f" : {nom} a {total} ligne{'s' if total > 1 else ''}")
         largeur = len(str(total))
-        montrees = self._remplir(f"{i:>{largeur}}| {self._montrer(lignes[i - 1])}" for i in range(debut, min(debut + LIGNES_MAX, total + 1)))
+        montrees = self.remplir(f"{i:>{largeur}}| {self._montrer(lignes[i - 1])}" for i in range(debut, min(debut + LIGNES_MAX, total + 1)))
         fin = debut + len(montrees) - 1
         self._noter_lecture(relatif, debut, fin)
         suite = f"Suite : lis {nom} à partir de la ligne {fin + 1}." if fin < total else f"C'est la fin du fichier ({total} lignes)."
-        return self._encadrer(f"{nom}, lignes {debut} à {fin}", "\n".join(montrees), suite)
+        return self.encadrer(f"{nom}, lignes {debut} à {fin}", "\n".join(montrees), suite)
 
     def chercher(self, texte: str) -> str:
         cherche = _invisible(texte).casefold() if isinstance(texte, str) else ""
@@ -195,7 +195,7 @@ class Vue:
         if not total:
             return "aucune ligne ne contient ce texte dans les fichiers à lire"
         suite = f"{total} ligne(s) trouvée(s)" + (f", dont les {len(trouves)} premières ci-dessus." if total > len(trouves) else ".")
-        return self._encadrer("résultats de la recherche", "\n".join(trouves), suite)
+        return self.encadrer("résultats de la recherche", "\n".join(trouves), suite)
 
     # --- Ce qui a été lu ---
 
@@ -211,13 +211,13 @@ class Vue:
 
     def non_lus(self) -> list[str]:
         """Fichiers à lire dont une ligne au moins n'a pas été montrée."""
-        return [f for f in self.a_lire if self._lignes[f] and self.lus.get(f) != [[1, self._lignes[f]]]]
+        return [f for f in self.a_lire if self.lignes[f] and self.lus.get(f) != [[1, self.lignes[f]]]]
 
     def coupees(self) -> list[tuple[str, str]]:
         """Lignes montrées en partie seulement, dans les fichiers ouverts."""
         res = []
         for relatif in sorted(self.lus):
-            lignes = constats._lignes(self.depot / relatif) if relatif in self._lignes else []
+            lignes = constats._lignes(self.depot / relatif) if relatif in self.lignes else []
             for debut, fin in self.lus[relatif]:
                 res += [(f"{lisible(relatif)}, ligne {i}", f"ligne de {len(lignes[i - 1])} caractères, montrée en partie")
                         for i in range(debut, min(fin, len(lignes)) + 1) if len(lignes[i - 1]) > LARGEUR_MAX]

@@ -35,6 +35,7 @@ FORMATS = {
     "raton/execution/v0": "execution.schema.json",
     "raton/note/v0": "note.schema.json",
     "raton/relecteurs/v0": "relecteurs.schema.json",
+    "raton/reconstruction/v0": "reconstruction.schema.json",
 }
 TAILLE_MAX = 5_000_000  # octets
 
@@ -120,6 +121,11 @@ def _validateur(format_):
 @functools.cache
 def _validateur_definition(ref):
     return Draft202012Validator({"$ref": ref}, registry=_registre())
+
+
+def definition(ref: str) -> dict:
+    """Le contenu de la définition `ref`, pour en reprendre les valeurs admises."""
+    return _registre().resolver().lookup(ref).contents
 
 
 def conforme(ref: str, valeur) -> bool:
