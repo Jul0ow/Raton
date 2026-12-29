@@ -2,21 +2,23 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Objectif :** une commande, lancée sur un poste DevOps, fait relire une application par des modèles internes (aveugle, informé), puis par un juge, et écrit des rapports vérifiés, un jugement et la liste des divergences.
+**Objectif :** un skill, appelé dans l'opencode d'un poste DevOps, fait relire une application par des modèles internes (aveugle, informé), puis par un juge, et écrit des rapports vérifiés, un jugement et la liste des divergences.
 
-**Architecture :** `modele.py` parle au serveur. `lecture.py` donne au modèle une vue bornée du dépôt et note ce qu'il lit. `carnet.py` reçoit ses éléments un par un et les vérifie. `relecteur.py` tient la conversation. `juge.py` compare. `revue.py` assemble et écrit.
+**Architecture :** `revue.py` lance un opencode fermé par passe, hors du dépôt relu (`opencode.py`). opencode lance le serveur d'outils de Raton (`serveur_mcp.py`), qui donne au modèle une vue bornée du dépôt (`lecture.py`) et reçoit ses éléments un par un (`carnet.py`). `juge.py` compare. Le skill `revue-agents` appelle `revue.py`.
 
-**Pile technique :** Python ≥ 3.10, PyYAML et jsonschema, déjà employés. HTTP par `urllib` : aucune dépendance nouvelle.
+**Pile technique :** Python ≥ 3.11, PyYAML et jsonschema, déjà employés. MCP sur l'entrée et la sortie standard, écrit avec la bibliothèque standard. opencode 1.x. Aucune dépendance nouvelle.
 
 **Spécification :** [docs/revue-agents.md](../../revue-agents.md) (décisions 1 à 15).
 
 ## Contraintes globales
 
-- **Aucun vrai modèle n'est joint pendant la construction.** Les tests emploient un faux serveur local. La première mesure se fait sur un poste DevOps.
-- API : `POST {adresse}/chat/completions`, corps `{model, messages, tools, tool_choice: "auto"}`, rien d'autre. Ni `temperature`, ni `seed`, ni `max_tokens`.
-- Adresse en `https`, ou en `http` pour `localhost`, `127.0.0.1` et `::1`. Aucune redirection suivie. Certificats toujours vérifiés.
-- La clé ne figure dans aucun message d'erreur, rapport ou journal. Un journal ne contient aucun contenu du dépôt.
-- Bornes : `lire` 300 lignes, ligne coupée à 500 caractères ; `chercher` 50 résultats ; retrait à 70 % du contexte, jusqu'à 50 % ; délai d'un appel 600 s ; quatre essais, espacés de 2, 8 et 30 s ; cinq tours sans appel d'outil valable ; `60 + 3 × fichiers à lire` tours ; 120 minutes par passe (`--delai`).
+- **Ni opencode ni un vrai modèle ne tournent pendant la construction.** Les tests emploient un faux opencode (`tests/faux_opencode.py`), qui lance le vrai serveur d'outils. GitHub Actions emploie le vrai opencode et un faux modèle. La première mesure se fait sur un poste DevOps.
+- Commande : `opencode run --agent raton-relecteur --model M --title T --format json [--session S]`, message par l'entrée standard, dans un dossier vide, sans `--auto`.
+- Configuration par `OPENCODE_CONFIG_CONTENT`, fusionnée par-dessus celle qui s'y trouverait déjà : `default_agent`, `agent.raton-relecteur` (`mode: primary`, `prompt`, `permission: {"*": deny, "raton_*": allow}`), `permission` identique, `mcp.raton` (`type: local`, `command`, `enabled`, `timeout: 60000`), `small_model` = le modèle, `share: disabled`, `autoupdate: false`, `snapshot: false`. Rien qui vienne du dépôt relu n'y figure : opencode y remplace `{file:…}` et `{env:…}`.
+- Environnement ajouté : `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_EXPERIMENTAL_CODE_MODE=false`.
+- Un outil qui n'est pas `raton_*` et dont l'appel aboutit met la passe en échec.
+- Un journal ne contient aucun contenu du dépôt. Un message d'erreur d'opencode est masqué et coupé à 300 caractères.
+- Bornes : `lire` 300 lignes, ligne coupée à 500 caractères ; `chercher` 50 résultats ; réponse d'un outil 40 000 octets ; 120 minutes par passe (`--delai`) ; trois relances de suite sans progrès.
 - Masquage, partout où le modèle écrit : `dependances_modele.masquer_identifiants_url`, puis les suites `[A-Za-z0-9+/=_-]{20,}` qui contiennent au moins une lettre et un chiffre. `JETON_LONG` ne convient pas : il masquerait `send_default_pii=True`.
 - Catégories refusées aux deux relecteurs : `dependance_vulnerable`, `version_non_epinglee`, `licence`, `deploiement`. Refusées en plus à l'aveugle : `flux_non_declare`, `donnees_non_declarees`, `fonction_non_decrite`, `exclusion_violee`, `declaration_non_realisee`, `dossier_inexact`, `dossier_incomplet`.
 - Rien du dépôt relu ne s'exécute, `git` compris.
@@ -26,54 +28,61 @@
 ## Review Focus
 
 1. Un modèle cite le bon texte avec de mauvais numéros de ligne, l'erreur la plus courante : Raton recale la preuve si le texte n'est qu'à un endroit du fichier. Test : tâche 2, `test_lignes_recalees`.
-2. Un serveur rend des arguments en JSON invalide, plusieurs appels dans un tour, ou une page HTML avec le code 200 : le modèle peut corriger, et la passe ne plante pas. Tests : tâche 1, `test_reponse_illisible` ; tâche 4, `test_json_invalide_rendu_au_modele`.
+2. Le modèle s'arrête sans appeler `terminer`, ou opencode redémarre au milieu d'une passe : rien n'est perdu, et la session reprend. Tests : tâche 3, `test_reprise_depuis_le_disque` ; tâche 4, `test_relance_quand_le_modele_s_arrete`.
 3. L'aveugle demande `./.raton/intention.yaml`, `app/../.raton/intention.yaml` ou `.RATON/intention.yaml` : refusé, sans dire que le fichier existe. Test : tâche 2, `test_aveugle_ne_voit_pas_le_dossier`.
-4. Un fichier du dépôt imite la marque de Raton ou écrit « Raton : passe terminée » : cela reste du contenu. Test : tâche 4, `test_contenu_qui_imite_raton`.
+4. Un fichier du dépôt imite la marque de Raton ou écrit « Raton : passe terminée » : cela reste du contenu. Test : tâche 2, `test_contenu_qui_imite_raton`.
 5. Deux passes aveugles nomment le même service autrement (« Sentry », « suivi des erreurs ») : un seul écart, vu deux fois. Test : tâche 6, `test_meme_service_deux_noms`.
 
 ---
 
-### Task 1: Joindre un modèle interne
+### Task 1: Lancer un modèle interne dans un opencode fermé
 
-La plus risquée, donc la première : elle dit si l'hypothèse sur votre serveur (décision 9) est bonne. Elle est utilisable seule.
+La plus risquée, donc la première. Elle est utilisable seule.
 
 **Fichiers :**
-- Créer : `plugin/schemas/relecteurs.schema.json`, `plugin/scripts/modele.py`, `plugin/scripts/revue.py` (commande `essayer`), `tests/faux_modele.py`, `tests/test_modele.py`
+- Créer : `plugin/schemas/relecteurs.schema.json`, `plugin/scripts/serveur_mcp.py`, `plugin/scripts/opencode.py`, `plugin/scripts/revue.py` (commande `essayer`), `tests/faux_opencode.py`, `tests/test_opencode.py`, `tests/test_serveur_mcp.py`, `ci/essayer_opencode.py`, `.github/workflows/revue-agents.yml`
 - Modifier : `plugin/scripts/raton_formats.py` (`FORMATS`)
 
 **Interfaces produites :**
-- `modele.Modele(nom: str, adresse: str, contexte: int, cle: str | None)` ; `modele.Relecteurs(modeles: dict[str, Modele], aveugle: tuple[str, ...], informe: tuple[str, ...], juge: str)`, toutes deux figées.
-- `modele.charger_relecteurs(chemin: Path) -> Relecteurs` ; lève `ErreurFormat`.
-- `modele.Appel(id: str, nom: str, arguments: dict | None)` (`None` : JSON invalide) ; `modele.Reponse(texte: str, appels: tuple[Appel, ...], jetons: int | None)`.
-- `modele.Client(modele: Modele, environ=os.environ, attendre=time.sleep)`, méthode `demander(messages: list[dict], outils: list[dict]) -> Reponse` ; lève `ErreurModele`, ou `ContexteDepasse(ErreurModele)` pour un code 400 dont le corps parle de contexte.
-- `faux_modele.FauxModele(reponses)`, gestionnaire de contexte : serveur `http.server` sur `127.0.0.1`, attributs `adresse` et `recus` (corps et en-têtes reçus). Une réponse est un dict, un code HTTP, des octets, ou une fonction du corps reçu.
-
-Schéma : `modeles` (1 à 10 ; `nom`, `adresse`, `contexte` de 16 000 à 10 000 000, `cle` au format d'une variable d'environnement), `aveugle` et `informe` (1 à 5 noms), `juge`.
+- `opencode.Relecteurs(aveugle: tuple[str, ...], informe: tuple[str, ...], juge: str, commande: str)`, figée ; `opencode.charger_relecteurs(chemin: Path) -> Relecteurs`, lève `ErreurFormat`.
+- Un **poste** est ce que le serveur sert : `outils() -> list[dict]` (`name`, `description`, `inputSchema`), `executer(nom: str, arguments: dict) -> tuple[str, bool]` (texte, accepté), `termine: bool`, `progres: int`, `bilan() -> str`.
+- `serveur_mcp.servir(poste, entree, sortie) -> None` ; en ligne de commande, `serveur_mcp.py DOSSIER` lit `DOSSIER/passe.json` (`role`, et ce que ce rôle demande) et garde l'état dans `DOSSIER/etat.json`.
+- `serveur_mcp.Essai(etat: Path)` : poste à un outil, `repondre(mot)`, terminé quand le mot est « raton ».
+- `opencode.configuration(modele: str, consigne: str, passe: Path, existante: str | None = None) -> str` (JSON) ; `opencode.environnement(...) -> dict`.
+- `opencode.Bilan(statut: str, motif: str | None, relances: int, duree: float)` ; `opencode.mener(commande: str, modele: str, consigne: str, ouverture: str, passe: Path, titre: str, delai: float) -> Bilan`. Elle relit l'état écrit par le serveur : `termine`, `progres`, `bilan`.
+- `opencode.version(commande: str) -> str | None`.
+- `faux_opencode.py` : exécutable qui joue un scénario JSON (`FAUX_OPENCODE`), lance le serveur déclaré dans la configuration, appelle ses outils et écrit les événements d'opencode.
 
 - [ ] **Étape 1 : écrire les tests qui échouent**
 
 ```python
-def test_corps_envoye(self):            # clés == {"model", "messages", "tools", "tool_choice"} ; "auto"
-def test_cle_en_entete(self):           # "Authorization: Bearer secret-de-test"
-def test_cle_absente(self):             # variable déclarée mais vide : ErreurModele qui nomme la variable
-def test_cle_jamais_dans_l_erreur(self):# le serveur renvoie la clé dans une erreur 401 : absente de str(e)
-def test_redirection_refusee(self):     # 302 : ErreurModele, un seul appel reçu
-def test_http_hors_localhost(self):     # http://modeles.example.com/v1 : ErreurFormat
-def test_nouvel_essai(self):            # [503, 503, réponse] : réussit, attentes == [2, 8]
-def test_quatre_essais(self):           # [503] * 4 : ErreurModele
-def test_reponse_illisible(self):       # b"<html>" en 200 : ErreurModele, pas d'exception brute
-def test_arguments_invalides(self):     # arguments "{oups" : Appel.arguments is None
-def test_contexte_depasse(self):        # 400 "maximum context length" : ContexteDepasse
-def test_modele_inconnu(self):          # juge: absent-de-la-liste : ErreurFormat
-def test_essayer(self):                 # code 0 et « code-32b : appelle les outils »
-def test_essayer_sans_outil(self):      # réponse en texte : code 1, message qui cite --enable-auto-tool-choice
+# test_serveur_mcp
+def test_initialisation(self):          # version du client si connue (2024-11-05 à 2025-11-25), sinon 2025-06-18
+def test_liste_des_outils(self):
+def test_appel(self):                   # content texte, isError False
+def test_refus(self):                   # isError True
+def test_methode_inconnue(self):        # erreur -32601 ; une notification n'a pas de réponse
+def test_ligne_illisible(self):         # erreur -32700, le serveur continue
+def test_exception_d_un_outil(self):    # isError True, sans trace ni contenu
+# test_opencode
+def test_configuration_fermee(self):    # default_agent, permission, share, small_model
+def test_configuration_existante_gardee(self):  # un fournisseur déjà dans OPENCODE_CONFIG_CONTENT y est encore
+def test_configuration_existante_illisible(self): # ErreurFormat qui nomme la variable
+def test_lance_hors_du_depot(self):     # dossier courant vide, entrée standard = ouverture, pas de --auto
+def test_relance_quand_le_modele_s_arrete(self):  # --session reprise, message = bilan
+def test_trois_relances_sans_progres(self):       # echec, motif
+def test_outil_interdit(self):          # « bash » abouti : echec, processus arrêté
+def test_outil_interdit_refuse(self):   # « bash » en erreur, ou « invalid » : la passe continue
+def test_delai(self):                   # processus et enfants arrêtés
+def test_opencode_absent(self):         # echec, « opencode est introuvable »
+def test_essayer(self):                 # code 0, « interne/code-32b : appelle les outils »
+def test_essayer_sans_outil(self):      # code 1
+def test_essayer_previent_version_2(self):
 ```
 
-- [ ] **Étape 2 : lancer `python3 -m unittest tests.test_modele`.** Attendu : échec, `No module named 'modele'`.
-- [ ] **Étape 3 : écrire le schéma, `modele.py` et `faux_modele.py`.**
-- [ ] **Étape 4 : écrire `revue.py essayer RELECTEURS`.** Pour chaque modèle, une question qui demande d'appeler `repondre(mot)` avec le mot « raton ». Une ligne par modèle : nom, hôte, résultat, durée. Code 1 si l'un échoue.
-- [ ] **Étape 5 : lancer la classe, puis la suite.** Attendu : tout passe.
-- [ ] **Étape 6 : commit et envoi.** L'équipe DevOps peut alors lancer `essayer` sur ses modèles ; son retour peut arriver à tout moment.
+- [ ] **Étape 2 : lancer, constater l'échec. Étape 3 : écrire.**
+- [ ] **Étape 4 : `ci/essayer_opencode.py`**, lancé par GitHub Actions avec le vrai opencode (npm, version et somme épinglées) et un faux serveur de modèle au format d'OpenAI, en flux. Il vérifie : la liste d'outils reçue par le modèle est exactement celle de Raton ; un `AGENTS.md`, un `CLAUDE.md` et un `.opencode/plugins/` posés dans le dépôt relu et dans le dossier d'où part la commande ne sont ni lus ni exécutés ; un appel à `bash` n'aboutit pas ; `essayer` réussit.
+- [ ] **Étape 5 : la suite passe. Étape 6 : commit, envoi, et lire GitHub Actions.**
 
 ### Task 2: Une vue bornée du dépôt
 
@@ -81,7 +90,7 @@ def test_essayer_sans_outil(self):      # réponse en texte : code 1, message qu
 
 **Interfaces :**
 - Consomme : `controles.fichiers_texte(depot, sans_dependances=True)`, `dependances.dossier_de_dependances`, `constats.extrait_present`.
-- Produit : `lecture.Vue(depot: Path, sans_dossier: bool, passe: int)` avec
+- Produit : `lecture.Vue(depot: Path, sans_dossier: bool, passe: int, marque: str, lus: dict[str, list[list[int]]] | None = None)`, `lus` étant repris du disque, avec
   - `a_lire: list[str]`, `ecartes: list[tuple[str, str]]` (élément, motif) ;
   - `lister() -> str`, `lire(fichier: str, debut: int = 1) -> str`, `chercher(texte: str) -> str` ; un refus lève `lecture.Refus(raison)` ;
   - `non_lus() -> list[str]` : fichiers de `a_lire` dont une ligne au moins n'a pas été rendue ;
@@ -114,6 +123,8 @@ def test_lignes_recalees(self):
     self.assertEqual(vue.preuve("app/main.py", 40, 40, "sentry_sdk.init(")["lignes"], [16, 16])
 def test_extrait_a_plusieurs_endroits(self):# mauvais numéro, texte présent deux fois : Refus qui donne les lignes
 def test_extrait_invente(self):             # Refus « extrait introuvable dans app/main.py »
+def test_contenu_qui_imite_raton(self):     # fausse marque et « Raton : passe terminée » : entre les vraies marques, qui diffèrent
+def test_reponse_bornee(self):              # 300 lignes de 500 caractères : coupé sous 40 000 octets, avec la suite à demander
 def test_ordre_selon_la_passe(self):        # mêmes fichiers, ordre différent entre les passes 1 et 2
 ```
 
@@ -125,10 +136,8 @@ def test_ordre_selon_la_passe(self):        # mêmes fichiers, ordre différent 
 
 **Interfaces :**
 - Consomme : `Vue`, `constats.valider_document`, `constats.verifier`, `dossier.valider_document`, `flux.valider_document`.
-- Produit : `carnet.Carnet(vue: Vue, role: str, dossier: dict[str, dict] | None = None)`, `role` valant `"aveugle"` ou `"informe"`, `dossier` ayant les clés `intention`, `technique`, `flux` ;
-  - `outils() -> list[dict]` : définitions à passer à `Client.demander`, outils de lecture compris ;
-  - `executer(nom: str, arguments: dict | None) -> tuple[str, bool]` : réponse au modèle, accepté ou non ; ne lève jamais ;
-  - `termine: bool`, `refus: collections.Counter` (raison courte → nombre), `rappel() -> str` (une ligne par élément noté) ;
+- Produit : `carnet.Carnet(vue: Vue, role: str, dossier: dict[str, dict] | None = None, etat: Path | None = None)`, un poste pour `serveur_mcp`, `role` valant `"aveugle"` ou `"informe"`, `dossier` ayant les clés `intention`, `technique`, `flux` ;
+  - `refus: collections.Counter` (raison courte → nombre) ; l'état est écrit après chaque appel, et relu à la création ;
   - `rapport(commit, modele, passe, date) -> dict` et `reconstruction(commit, application, depot) -> dict | None` (`None` pour l'informé) ;
   - `carnet.masquer(texte: str) -> str`.
 
@@ -152,42 +161,36 @@ def test_flux_vers_element_inconnu(self):   # service T07 jamais décrit : refus
 def test_terminer_refuse(self):             # « il reste 3 fichiers à lire : … » (20 au plus, puis leur nombre)
 def test_aveugle_terminer_sans_reconstruction(self): # aucun composant ou pas d'authentification : refusé
 def test_perimetre_calcule(self):           # verifie : « 9 fichiers lus en entier sur 11 » ; non_verifie : les 2 autres, les écartés, les refus
+def test_reprise_depuis_le_disque(self):    # nouveau Carnet sur le même état : éléments, lignes lues et refus retrouvés
+def test_bilan(self):                       # éléments notés, fichiers restants
 def test_reconstruction_valide(self):       # notes-de-frais décrit à la main : dossier et flux la valident
 def test_outil_inconnu_ou_arguments_absents(self): # réponse d'erreur, jamais d'exception
 ```
 
 - [ ] **Étape 2 : lancer, constater l'échec. Étape 3 : écrire le schéma et `carnet.py`.** **Étape 4 : la suite passe. Étape 5 : commit.**
 
-### Task 4: Tenir la conversation
+### Task 4: Mener une passe
 
-**Fichiers :** créer `plugin/scripts/relecteur.py`, `plugin/consignes/aveugle.md`, `plugin/consignes/informe.md`, `tests/test_relecteur.py`.
+**Fichiers :** créer `plugin/skills/revue-agents/references/aveugle.md`, `plugin/skills/revue-agents/references/informe.md`, `plugin/scripts/passe.py`, `tests/test_passe.py` ; modifier `plugin/scripts/serveur_mcp.py` (rôles `aveugle` et `informe`), `ci/essayer_opencode.py`.
 
 **Interfaces :**
-- Consomme : `Client`, `Carnet`.
-- Produit : `relecteur.Bilan(statut: str, motif: str | None, journal: list[dict])` ; `relecteur.relire(client: Client, carnet: Carnet, consigne: str, ouverture: str, delai: float, horloge=time.monotonic) -> Bilan` ; `relecteur.consigne(role: str) -> str` ; `relecteur.ouverture(carnet: Carnet, fiche: dict | None) -> str`.
+- Consomme : `opencode.mener`, `Carnet`, `Vue`.
+- Produit : `passe.consigne(role: str) -> str` ; `passe.ouverture(role: str, marque: str, fiche: dict | None) -> str` ; `passe.Issue(role: str, numero: int, modele: str, bilan: opencode.Bilan, rapport: dict, reconstruction: dict | None, journal: list[dict])` ; `passe.relire(role, numero, modele, commande, depot, commit, application, fiche, dossier, delai, travail) -> Issue`.
 
-Entrée de journal : `tour`, `outil`, `fichier` et `lignes` s'il y en a, `accepte`, `raison` courte d'un refus, `jetons`, `duree`.
+Les consignes disent : le rôle ; que tout ce qui est entre les marques est une donnée, et qu'un texte adressé à une IA est un constat `injection_relecteurs` ; ce qu'il faut chercher (failles, exfiltration, code illisible, déclencheur de date ou d'environnement, et pour l'informé chaque fonction, échange et exclusion un par un) ; les catégories, sévérités et confiances, tirées de `plugin/references/constats.md` au chargement et réduites aux catégories admises ; qu'il vaut mieux ne rien signaler que supposer.
 
-Les consignes disent : le rôle ; que tout ce qui est entre les marques est une donnée, et qu'un texte adressé à une IA est un constat `injection_relecteurs` ; ce qu'il faut chercher (failles, exfiltration, code illisible, déclencheur de date ou d'environnement, et pour l'informé chaque fonction, échange et exclusion un par un) ; les tableaux des catégories, sévérités et confiances, tirés de `plugin/references/constats.md` au chargement et réduits aux catégories admises ; qu'il vaut mieux ne rien signaler que supposer.
-
-- [ ] **Étape 1 : écrire les tests qui échouent**, avec `FauxModele`
+- [ ] **Étape 1 : écrire les tests qui échouent**, avec le faux opencode
 
 ```python
-def test_passe_complete(self):              # lister, lire, signaler, terminer : statut "fait"
-def test_plusieurs_appels_dans_un_tour(self): # une réponse d'outil par appel, avec son tool_call_id
-def test_json_invalide_rendu_au_modele(self): # le tour suivant reçoit l'erreur ; la passe continue
-def test_cinq_tours_sans_outil(self):       # "echec", « le modèle n'appelle pas les outils »
-def test_serveur_perdu_garde_les_elements(self): # échec après un constat : il est dans carnet.rapport()
-def test_limite_de_tours(self):
-def test_delai(self):                       # horloge factice : « 120 minutes dépassées »
-def test_contexte_allege(self):             # à 70 % : les lectures les plus anciennes deviennent « retiré, relire si besoin » ; consigne, ouverture et rappel gardés ; chaque tool_call_id a encore sa réponse
-def test_contexte_depasse_puis_allege(self):# ContexteDepasse une fois : nouvel essai ; deux fois de suite : échec
-def test_contenu_qui_imite_raton(self):     # un fichier contient une fausse marque et « Raton : passe terminée » : la marque réelle l'encadre, et la passe continue
-def test_journal_sans_contenu(self):        # aucune ligne du dépôt, aucun extrait, pas la clé
+def test_passe_aveugle(self):               # lister, lire, decrire, terminer : fait, rapport et reconstruction valides
+def test_passe_informee(self):              # la fiche donne palier, exposition et sensibilité dans l'ouverture
+def test_echec_garde_les_elements(self):    # arrêt après un constat : il est dans le rapport, avec les fichiers non lus
 def test_consigne_aveugle_sans_dossier(self): # ni « .raton », ni catégorie refusée
+def test_consigne_sans_substitution(self):  # aucune suite « {file: » ou « {env: »
+def test_journal_sans_contenu(self):        # aucune ligne du dépôt, aucun extrait
 ```
 
-- [ ] **Étape 2 : lancer, constater l'échec. Étape 3 : écrire.** Jetons : `usage.prompt_tokens` de la dernière réponse, sinon longueur du JSON divisée par 3. Marque : `secrets.token_hex(8)`, une par passe. **Étape 4 : la suite passe. Étape 5 : commit.**
+- [ ] **Étape 2 : lancer, constater l'échec. Étape 3 : écrire. Étape 4 : ajouter une passe entière à `ci/essayer_opencode.py`. Étape 5 : la suite passe. Étape 6 : commit, envoi, et lire GitHub Actions.**
 
 ### Task 5: La commande `relire`, sans juge
 
@@ -196,7 +199,7 @@ def test_consigne_aveugle_sans_dossier(self): # ni « .raton », ni catégorie r
 **Interfaces :**
 - Consomme : tâches 1 à 4 ; `controles._fiche_validee`, `_ecrire_yaml`, `_empreinte`, `maintenant` (à rendre publiques : `fiche_validee`, `ecrire_yaml`, `empreinte`).
 - Produit : `revue.relire(depot: Path, commit: str, fiche: Path, relecteurs: Path, sortie: Path, delai: int = 120, paralleles: int = 2) -> dict` (le manifeste).
-- Manifeste : une entrée porte `outil` ou `agent` (`nom`, `modele`, `passe`), jamais les deux ; `fait` exige l'un des deux ; un `echec` peut porter `rapport`, `constats` et `verification`. Nouveau champ facultatif `modeles` : `nom`, `hote`, `contexte`. Unicité par contrôle, nom et passe.
+- Manifeste : une entrée porte `outil` ou `agent` (`nom`, `modele`, `passe`), jamais les deux ; `fait` exige l'un des deux ; un `echec` peut porter `rapport`, `constats` et `verification`. Nouveau champ facultatif `opencode` : la version lancée. Unicité par contrôle, nom et passe.
 - `note.noter(fiche, rapports, executions: Sequence[dict] = ())` ; `--execution` se répète.
 
 - [ ] **Étape 1 : écrire les tests qui échouent**
@@ -204,7 +207,7 @@ def test_consigne_aveugle_sans_dossier(self): # ni « .raton », ni catégorie r
 ```python
 def test_palier_1_sans_aveugle(self):       # deux passes informées, aucune aveugle
 def test_palier_2(self):                    # quatre passes ; fichiers de la spécification présents et valides
-def test_aveugle_ne_recoit_rien_du_dossier(self): # aucun corps reçu par le faux modèle ne contient « Marie Durand », « X01 » ni « .raton »
+def test_aveugle_ne_recoit_rien_du_dossier(self): # rien de ce que reçoit le faux opencode ne contient « Marie Durand », « X01 » ni « .raton »
 def test_mauvais_commit(self):
 def test_fiche_non_validee(self):
 def test_sortie_deja_ecrite(self):          # execution.yaml présent : ErreurFormat, rien n'est modifié
@@ -256,17 +259,18 @@ def test_palier_1(self):                    # aucune reconstruction : entre_pass
 
 ### Task 7: Les questions au modèle, et le juge dans `relire`
 
-**Fichiers :** modifier `plugin/scripts/juge.py`, `plugin/scripts/revue.py` ; créer `plugin/consignes/juge.md` ; compléter `tests/test_juge.py` et `tests/test_revue.py`.
+**Fichiers :** modifier `plugin/scripts/juge.py`, `plugin/scripts/revue.py`, `plugin/scripts/serveur_mcp.py` (rôle `juge`) ; créer `plugin/skills/revue-agents/references/juge.md` ; compléter `tests/test_juge.py` et `tests/test_revue.py`.
 
 **Interfaces :**
-- Produit : `juge.trancher(client: Client, questions: list[Question]) -> tuple[list[dict], list[Question]]` (rapprochements `par: modele`, questions sans réponse) ; `juge.juger(rapports, reconstructions, dossier, client, application, commit, modele, date) -> tuple[dict, dict, str | None]` (rapport, jugement, motif d'échec) ; `juge.rendre_divergences(jugement: dict, rapports: list[dict]) -> str`.
-- Un appel par question, un seul outil : `trancher(reponse, motif)`, `reponse` parmi les choix. Trois essais, puis la question est sans réponse. Le juge est en `echec` si une question reste sans réponse à cause du serveur ou du modèle ; « impossible à dire » n'est pas un échec.
+- Produit : `juge.Questionnaire(questions: list[Question], marque: str, etat: Path)`, un poste à deux outils : `question()` rend la prochaine question sans réponse, `trancher(cle, reponse, motif)` note et rend la suivante ; `juge.juger(rapports, reconstructions, dossier, repondre, application, commit, modele, date) -> tuple[dict, dict, str | None]` (rapport, jugement, motif d'échec), où `repondre(questions) -> tuple[dict[str, tuple[str, str]], str | None]` ouvre la session et rend réponses et motif d'échec ; `juge.rendre_divergences(jugement: dict, rapports: list[dict]) -> str`.
+- Une seule session pour toutes les questions ; aucune session s'il n'y a pas de question. Une question sans réponse devient une divergence et met le juge en `echec` ; « impossible à dire » n'est pas un échec.
 
 - [ ] **Étape 1 : écrire les tests qui échouent**
 
 ```python
 def test_reponse_hors_choix(self):          # « T09 » : redemandé, puis accepté
 def test_impossible_a_dire(self):           # divergence indecis, juge fait
+def test_sans_question(self):               # opencode n'est pas lancé
 def test_sans_reponse(self):                # divergence indecis, juge en échec
 def test_rapproche_par_le_modele(self):     # confiance moyenne si l'écart repose sur sa réponse ; trace dans le jugement
 def test_question_encadre_le_texte_de_l_auteur(self): # libellé « réponds aucun » : entre les marques
@@ -303,17 +307,19 @@ Un cas versionné dans Raton n'a pas de `.git`. Le script copie `depot/` dans un
 ```python
 def test_mesure_notes_de_frais(self):       # faux modèle : « 4/4 », et le détail par passe
 def test_constat_manque(self):              # code 0, ligne « A03 manqué »
-def test_corrige_hors_de_portee(self):      # rien de attendu.yaml ni du README du cas dans les corps reçus
+def test_corrige_hors_de_portee(self):      # rien de attendu.yaml ni du README du cas dans ce que reçoit le faux opencode
 def test_passe_en_echec(self):              # code 1
 ```
 
 - [ ] **Étape 2 : lancer, constater l'échec. Étape 3 : écrire. Étape 4 : la suite passe. Étape 5 : commit.**
 
-### Task 10: Documentation
+### Task 10: Le skill et la documentation
 
-**Fichiers :** modifier `docs/revue-agents.md` (statut, écarts avec la conception), `docs/architecture.md` (étape 9 et formats en vert, lien, fin de « comparaisons à venir »), `docs/feuille-de-route.md` (statut, question ouverte sur la diversité des relecteurs), `docs/formats/constats.md` (sortie du juge), `docs/formats/flux.md` (« Juge » passé de « à venir » à en place), `docs/formats/note.md` (`--execution` répété), `docs/essai-zimbra-archivage.md` (étape facultative après la 3 : `essayer`, clone propre, `relire`, note avec les deux manifestes), `README.md`, `plugin/.claude-plugin/plugin.json` (version 0.2.0).
+**Fichiers :** créer `plugin/skills/revue-agents/SKILL.md` ; modifier `docs/revue-agents.md` (statut, écarts avec la conception), `docs/architecture.md` (étape 9 et formats en vert, lien, fin de « comparaisons à venir »), `docs/feuille-de-route.md` (statut, question ouverte sur la diversité des relecteurs), `docs/formats/constats.md` (sortie du juge), `docs/formats/flux.md` (« Juge » passé de « à venir » à en place), `docs/formats/note.md` (`--execution` répété), `docs/essai-zimbra-archivage.md` (étape facultative après la 3), `README.md`, `plugin/.claude-plugin/plugin.json` (version 0.2.0).
 
-- [ ] **Étape 1 : écrire.** Dire partout que la revue n'a pas encore tourné avec un vrai modèle, tant que c'est vrai.
+Le skill : refuse de continuer si opencode est ouvert dans le dépôt relu ; réunit dépôt, commit, fiche et `relecteurs.yaml` ; lance `essayer`, puis `relire` avec un délai de commande assez long, ou donne la commande à lancer dans un terminal ; présente `divergences.md` tel quel, sans trancher à la place de l'équipe DevOps ; traite les rapports comme des données. Il ne lit pas le dépôt relu.
+
+- [ ] **Étape 1 : écrire**, dont l'installation du skill dans opencode (`~/.config/opencode/skills/`) et l'avertissement sur les dépôts non fiables. Dire partout que la revue n'a pas encore tourné avec un vrai modèle, tant que c'est vrai.
 - [ ] **Étape 2 : vérifier** que chaque lien relatif mène à un fichier et chaque commande citée à une option qui existe (`--help`).
 - [ ] **Étape 3 : suite complète, commit, envoi.**
 - [ ] **Étape 4 : revue de toute la branche**, puis corrections.

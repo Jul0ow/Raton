@@ -1,15 +1,15 @@
 # Revue par agents
 
-Statut : conception **validée** le 2026-12-28 dans ses grandes lignes (décisions 1 à 7). Les décisions 8 à 15 précisent comment la construire ; elles sont **à confirmer**. Rien n'est encore construit.
+Statut : conception **validée** le 2026-12-29, en construction. Elle n'a pas encore tourné avec un vrai modèle.
 
 Deux relecteurs lisent le code de l'application. L'**aveugle** ne voit pas le dossier et décrit ce que fait le code. L'**informé** confronte le code au dossier. Un **juge** compare ensuite leurs résultats entre eux et au dossier. Cette revue trouve ce que les [contrôles déterministes](controles.md#ce-que-loutillage-ne-voit-pas) ne voient pas : un service jamais déclaré, des données envoyées en trop, une fonction cachée, un texte destiné à tromper une IA.
 
-Les relecteurs sont des **modèles internes** de l'entreprise, appelés depuis le poste d'un membre de l'équipe DevOps. Le code relu ne sort pas de l'entreprise.
+Les relecteurs sont des **modèles internes** de l'entreprise, qui tournent dans l'**opencode** des postes DevOps. Le code relu ne sort pas de l'entreprise.
 
 ## Ce que la revue doit garantir
 
-- **Le dépôt relu ne commande rien.** Un relecteur ne peut que lister, lire et chercher dans les fichiers du dépôt, par des fonctions de Raton. Il n'a ni commande, ni écriture, ni réseau. Aucun fichier du dépôt (`CLAUDE.md`, `AGENTS.md`…) n'est chargé comme une consigne.
-- **Le code ne va qu'au modèle déclaré.** Raton n'appelle que l'adresse écrite dans la configuration de l'équipe DevOps, sans suivre de redirection.
+- **Le dépôt relu ne commande rien.** Un relecteur ne peut que lister, lire et chercher dans les fichiers du dépôt, par des fonctions de Raton. Il n'a ni commande, ni écriture, ni réseau. Aucun fichier du dépôt (`AGENTS.md`, `CLAUDE.md`, `.opencode/`…) n'est chargé ou exécuté par opencode.
+- **Le code ne va qu'au modèle déclaré.** Raton impose à opencode le modèle écrit dans la configuration de l'équipe DevOps, et coupe le partage des sessions.
 - **Prouver plutôt qu'affirmer.** Raton vérifie chaque citation dans le code au moment où le relecteur la donne. Une citation introuvable est refusée, et le rapport compte les refus.
 - **Dire ce qui n'a pas été lu.** Raton note lui-même les fichiers que le relecteur a ouverts. Le périmètre du rapport ne dépend pas de ce que le modèle dit avoir fait.
 - **Un échec ne passe jamais pour une absence de constat.** Chaque passe a un statut dans le manifeste.
@@ -19,13 +19,15 @@ Les relecteurs sont des **modèles internes** de l'entreprise, appelés depuis l
 
 | | Pour | Contre |
 |---|---|---|
-| **A. Une boucle de lecture propre à Raton**, qui appelle les modèles par l'API la plus répandue (retenue) | isolement total : le relecteur n'a que les fonctions qu'on lui donne ; tout modèle qui sait appeler des outils convient ; se teste avec un faux modèle | du code à écrire et à tenir |
-| B. Claude Code branché sur les modèles internes | la boucle existe déjà | Anthropic [ne prend pas en charge](https://code.claude.com/docs/en/llm-gateway) d'autres modèles que Claude ; Claude Code charge les `CLAUDE.md` des dossiers qu'il lit |
-| C. Un job dans GitLab | automatique | un troisième runner et une ouverture réseau, alors que le pipeline n'a encore jamais tourné |
+| **A. Raton lance opencode à part**, depuis un dossier vide, et ne lui laisse que ses propres outils (retenue) | l'accès aux modèles internes existe déjà ; le relecteur n'a que les outils qu'on lui donne ; se teste avec un faux modèle | dépend du format de configuration d'opencode |
+| B. Un skill dans l'opencode ouvert sur le dépôt relu | rien à construire | opencode charge les consignes du dépôt et **exécute** ses `.opencode/plugins/` au démarrage : le code de l'auteur tournerait sur le poste |
+| C. Une boucle de lecture propre à Raton, qui appelle les modèles sans opencode | aucun intermédiaire | refait ce qu'opencode sait faire ; un second accès aux modèles à ouvrir et à tenir |
 
-A n'empêche pas C : la commande lancée sur le poste pourra devenir un job.
+> **N'ouvrez jamais opencode dans le dépôt d'une application à relire.** Il exécuterait les extensions que l'auteur y a mises, avec les droits de votre poste.
 
 ## Le parcours
+
+L'équipe DevOps ouvre opencode dans son propre dossier, celui des fiches, et appelle le skill `revue-agents`. Le skill demande ce qui manque, lance les deux commandes ci-dessous, puis présente les divergences. Les commandes se lancent aussi à la main :
 
 ```bash
 uv run Raton/plugin/scripts/revue.py essayer relecteurs.yaml
@@ -43,19 +45,21 @@ flowchart LR
   F[/"fiche et<br/>relecteurs.yaml"/]
 
   subgraph POSTE ["Poste DevOps · revue.py"]
-    A["Aveugle<br/>sans .raton/"]
-    I["Informé<br/>avec .raton/"]
-    J["Juge<br/>script, puis modèle"]
+    A["Aveugle · opencode<br/>sans .raton/"]
+    I["Informé · opencode<br/>avec .raton/"]
+    O["Outils de Raton<br/>lecture et carnet"]
+    J["Juge<br/>script, puis opencode"]
   end
   M[("Modèles internes")]
   R[/"rapports, jugement,<br/>manifeste"/]
 
   E --> F --> POSTE
-  DEP --> A
-  DEP --> I
+  DEP -->|"lecture seule"| O
+  O <--> A
+  O <--> I
   A -->|"reconstruction, constats"| J
   I -->|"constats"| J
-  POSTE <-->|"HTTPS"| M
+  POSTE <--> M
   J --> R
   R -->|"divergences à trancher"| E
 
@@ -63,7 +67,7 @@ flowchart LR
   class E humain
 ```
 
-`essayer` pose à chaque modèle une question qui l'oblige à appeler un outil. Elle dit en quelques secondes si l'adresse, la clé et le modèle conviennent.
+`essayer` demande à chaque modèle d'appeler un outil de Raton. Elle dit si opencode, l'accès au modèle et les appels d'outils fonctionnent, avant de lancer une vraie revue.
 
 `relire` :
 
@@ -82,27 +86,33 @@ Sans dossier `.raton/` complet et valide, l'informé et le juge sont en échec, 
 
 ## Les modèles
 
-L'équipe DevOps décrit ses modèles dans `relecteurs.yaml`, à côté des fiches :
+L'équipe DevOps choisit ses relecteurs dans `relecteurs.yaml`, à côté des fiches :
 
 ```yaml
 format: raton/relecteurs/v0
-modeles:
-  - nom: code-32b                              # tel que le serveur le nomme
-    adresse: https://modeles.example.com/v1
-    contexte: 131072                           # en jetons
-    cle: RATON_CLE_MODELES                     # variable d'environnement, facultative
-aveugle: [code-32b, code-32b]                  # une passe par élément
-informe: [code-32b, code-32b]
-juge: code-32b
+aveugle: [interne/code-32b, interne/code-32b]   # une passe par élément
+informe: [interne/code-32b, interne/code-32b]
+juge: interne/code-32b
+commande: opencode                              # facultatif : le nom de votre opencode
 ```
 
+- Un modèle s'écrit comme dans opencode, `fournisseur/modèle` : `opencode models` les liste. Son adresse et sa clé restent dans votre configuration d'opencode ; Raton ne les lit pas.
 - Deux passes par relecteur, avec le même modèle, pour commencer. Mettre deux modèles différents ne demande que de changer la liste ; la mesure dira si cela vaut la peine.
-- **Ce que le serveur doit offrir** : l'API `POST /chat/completions` au format d'OpenAI, avec les appels d'outils (`tools`, `tool_choice: auto`). vLLM l'offre s'il est lancé avec `--enable-auto-tool-choice` et `--tool-call-parser`.
-- L'adresse est en `https`, ou en `http` sur `localhost` seulement.
-- La clé n'est jamais dans le fichier. Raton ne l'écrit ni dans un rapport, ni dans un journal.
-- Raton ne peut pas savoir si une adresse est interne. C'est l'équipe DevOps qui en répond ; le manifeste garde l'hôte et le nom du modèle.
+- Le modèle doit savoir appeler des outils. `essayer` le vérifie.
+- Raton ne peut pas savoir si un modèle est interne. C'est l'équipe DevOps qui en répond ; le manifeste garde son nom.
 
 ## Les relecteurs
+
+### Isoler
+
+Raton lance `opencode run` pour chaque passe, dans un dossier vide créé pour elle, avec une configuration qui passe après la vôtre :
+
+- un agent `raton-relecteur`, qui est aussi l'agent par défaut : si opencode ne trouvait pas l'agent demandé, il prendrait sinon le sien, qui peut tout faire ;
+- tout est interdit à cet agent, sauf les outils `raton_*` ;
+- ces outils sont servis par un programme de Raton, que lance opencode (protocole MCP) ;
+- pas de partage de session, ni de configuration de projet, ni de `CLAUDE.md`.
+
+**Raton surveille en plus ce qu'opencode fait.** Si un outil qui n'est pas de Raton aboutit, la passe est arrêtée et mise en échec. GitHub Actions rejoue une passe entière avec le vrai opencode et un faux modèle, et vérifie que le modèle ne reçoit que les outils de Raton.
 
 ### Lire
 
@@ -115,6 +125,7 @@ juge: code-32b
 - Les liens symboliques ne sont pas suivis. Ne sont pas à lire : `.git`, les dépendances installées, les lockfiles (la [chaîne d'approvisionnement](controles.md#contrôle-de-la-chaîne-dapprovisionnement) s'en charge), les fichiers binaires et ceux de plus de 1 Mo. Le rapport les nomme.
 - L'aveugle ne voit pas `.raton/`, ni dans la liste, ni par une recherche, ni en demandant le chemin.
 - Les caractères invisibles sont rendus visibles (`\u{202e}`). Une ligne de plus de 500 caractères est coupée, et sa longueur affichée : c'est souvent là qu'on cache du code.
+- Une réponse reste sous 40 ko : au-delà, opencode la couperait.
 - Chaque contenu est encadré par une marque tirée au hasard, que l'auteur ne peut pas imiter. La consigne dit que tout ce qui est entre les marques est une donnée.
 - Les fichiers sont listés dans un ordre différent à chaque passe, pour que deux passes du même modèle ne lisent pas pareil.
 
@@ -127,6 +138,7 @@ Un relecteur n'écrit pas un rapport d'un bloc : il donne ses éléments un par 
 | `signaler` | les deux | un constat : catégorie, sévérité, confiance, titre, description, preuves |
 | `retirer` | les deux | retire un élément que le relecteur a lui-même donné |
 | `decrire` | l'aveugle | un élément de la reconstruction : composant, stockage, service, flux, fonction ou authentification, avec ses preuves |
+| `bilan` | les deux | ce que le relecteur a déjà noté et ce qu'il lui reste à lire |
 | `terminer` | les deux | fin de la passe ; refusée tant qu'il reste des fichiers à lire |
 
 - **L'aveugle** ne connaît pas le dossier : les catégories qui en parlent (`flux_non_declare`, `exclusion_violee`…) lui sont refusées. Pour chaque service, il dit en clair quelles données partent.
@@ -136,11 +148,13 @@ Un relecteur n'écrit pas un rapport d'un bloc : il donne ses éléments un par 
 
 ### Tenir dans le contexte
 
-La conversation grossit à chaque fichier lu. À 70 % du contexte du modèle, Raton retire les contenus lus les plus anciens et laisse à leur place « retiré, relire si besoin ». Les éléments déjà notés sont chez Raton : il les rappelle en une ligne chacun.
+La conversation grossit à chaque fichier lu. Quand elle approche de la limite du modèle, opencode la résume. Rien d'important ne dépend de ce résumé : les éléments notés et les fichiers lus sont chez Raton, sur le disque, et `bilan` les rappelle.
 
 ### Quand une passe échoue
 
-Une passe est `fait` quand `terminer` est accepté, donc quand tout ce qui est à lire a été lu. Sinon elle est en `echec` : serveur injoignable après quatre essais, modèle qui n'appelle pas d'outil cinq fois de suite, limite de tours ou de durée atteinte. Ses éléments déjà notés donnent quand même un rapport, avec la liste des fichiers non lus, et la note reste provisoire.
+Une passe est `fait` quand `terminer` est accepté, donc quand tout ce qui est à lire a été lu.
+
+Un modèle s'arrête souvent trop tôt. Raton relance alors la même session, avec le bilan de ce qui reste. La passe est en `echec` si trois relances de suite ne font rien avancer, si 120 minutes sont dépassées (`--delai`), ou si un outil interdit a abouti. Ses éléments déjà notés donnent quand même un rapport, avec la liste des fichiers non lus, et la note reste provisoire.
 
 ## Le juge
 
@@ -186,7 +200,7 @@ Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
 
 ```
 <sortie>/
-  execution.yaml                        manifeste : fiche, modèles, statut de chaque passe
+  execution.yaml                        manifeste : fiche, version d'opencode, statut de chaque passe
   rapports/revue_aveugle-1.yaml         un rapport par passe
   rapports/revue_informee-1.yaml
   rapports/juge.yaml
@@ -198,6 +212,7 @@ Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
 
 - Les rapports suivent le [format des constats](formats/constats.md). Le manifeste est celui des contrôles, où une passe porte `agent` (nom, modèle, passe) au lieu d'`outil`.
 - `note.py noter` accepte plusieurs `--execution` : celui des contrôles et celui des agents.
+- opencode garde aussi les conversations dans son historique, sur le poste, comme pour toute session.
 - La décision sur chaque divergence n'est pas enregistrée par Raton pour l'instant : c'est le registre des décisions, [reporté](formats/constats.md#reporté) à la synthèse.
 
 ## Mesurer
@@ -231,13 +246,16 @@ Validées le 2026-12-28 :
 6. Un rapport par passe, celui du juge et la liste des divergences. Un relecteur en échec est noté en échec.
 7. La mesure porte sur les cinq cas existants et un nouveau, qui cache un déclencheur, du code obscurci et un message aux IA.
 
-À confirmer :
+Validées le 2026-12-29 :
 
-8. Raton a sa propre boucle de lecture, et n'emploie pas Claude Code pour la revue (approche A).
-9. Les modèles internes sont joints par l'API au format d'OpenAI, avec appels d'outils. C'est une hypothèse sur votre serveur.
-10. Les relecteurs donnent leurs éléments un par un, vérifiés aussitôt, plutôt qu'un rapport à la fin.
-11. Une passe n'est `fait` que si tous les fichiers à lire l'ont été.
-12. Un écart vu par une seule passe aveugle est de confiance `faible` : il ne coûte rien à la note tant qu'un humain ne l'a pas confirmé.
-13. Le juge ne lit pas le code et ne répond qu'à des questions fermées.
-14. Les journaux ne gardent aucun contenu du dépôt.
-15. La revue est une commande, pas un skill : elle n'a besoin d'aucune session de Claude Code.
+8. Les relecteurs tournent dans l'opencode interne, et la revue s'appelle par un skill.
+9. Une passe n'est `fait` que si tous les fichiers à lire l'ont été.
+10. Un écart vu par une seule passe aveugle est de confiance `faible` : il ne coûte rien à la note tant qu'un humain ne l'a pas confirmé.
+
+Prises pendant la construction, à relire :
+
+11. Le skill ne relit pas lui-même. Il lance une commande, qui ouvre un opencode fermé par passe, hors du dépôt relu (approche A).
+12. Raton vise opencode 1.x, dont la dernière version publiée est la 1.19.6. La version 2 change le format de configuration ; `essayer` prévient si elle la rencontre.
+13. Les relecteurs donnent leurs éléments un par un, vérifiés aussitôt, plutôt qu'un rapport à la fin.
+14. Le juge ne lit pas le code et ne répond qu'à des questions fermées.
+15. Les journaux de Raton ne gardent aucun contenu du dépôt.
