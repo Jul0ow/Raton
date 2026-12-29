@@ -77,9 +77,11 @@ def confronter(fiche, technique, matrice):
         cites = [f for f in tous if i["id"] in f.get("interconnexions", [])]
         siens = [t for t in services if i["id"] in t["interconnexions"]]
         stockages = [s for s in technique["stockages"] if any(_bout(f, "stockage", s["id"]) for f in cites)]
-        siens_flux = [f for f in cites if _systeme(f) or any(_bout(f, "stockage", s["id"]) for s in stockages)]
-        for t in siens:  # à défaut d'un flux qui cite l'interconnexion, tous ceux du service
-            siens_flux += [f for f in cites if _joint(f, t)] or [f for f in tous if _joint(f, t)]
+        siens_flux = [f for f in cites if _systeme(f)]
+        for nature, elements in (("service", siens), ("stockage", stockages)):
+            for e in elements:  # sauf les flux qui ne citent que d'autres interconnexions, s'il en reste
+                joints = [f for f in tous if _bout(f, nature, e["id"])]
+                siens_flux += [f for f in joints if f in cites or not f.get("interconnexions")] or joints
         lignes.append(Ligne(i["systeme"], i, siens, stockages, siens_flux))
         if stockages or any("systeme" in f["de"] for f in cites):  # un système qui appelle l'application n'est pas un service
             sans_service.add(i["id"])

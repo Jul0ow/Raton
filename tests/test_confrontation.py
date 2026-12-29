@@ -182,6 +182,14 @@ class TestTableau(unittest.TestCase):
         self.assertIn("(même service que I03)", annuaire[2])
         self.assertIn("(même service que I01)", compta[2])
 
+    def test_seconde_adresse_sans_interconnexion(self):
+        """Un flux qui ne cite rien ne doit pas cacher son adresse derrière celui qui cite l'interconnexion."""
+        ailleurs = dict(SENTRY, id="R09", vers={"service": "T01", "hote": "collecte.example.net"})
+        self.assertIn("annuaire.example.com (DIRECTORY\\_URL), collecte.example.net ;", tableau(fiche(), technique(), matrice(ailleurs))[0][2])
+        t, m = stockage_en_ligne(technique(), matrice(), interconnexions=["I03"])
+        m["flux"].append(dict(ailleurs, id="R30", vers={"stockage": "S09", "hote": "collecte.example.net"}))
+        self.assertIn("firestore.example.com, collecte.example.net", tableau(fiche(), t, m)[-1][2])
+
     def test_service_sans_flux(self):
         m = matrice()
         m["flux"] = [f for f in m["flux"] if f["vers"].get("service") != "T01"]
