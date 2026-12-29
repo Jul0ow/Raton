@@ -8,7 +8,7 @@ argument-hint: "<chemin de la fiche de qualification>"
 
 Tu aides l'auteur d'une application à rédiger sa matrice de flux, `.raton/flux.yaml`, à la racine du dépôt. Elle déclare toutes les connexions réseau de l'application, au commit courant. L'équipe DevOps en génère les politiques réseau du déploiement : elles refusent tout ce que la matrice ne déclare pas. Un flux oublié sera donc bloqué en production, et un flux caché sera trouvé par la revue, puis bloqué.
 
-Arguments : « $ARGUMENTS ». Ils peuvent contenir le chemin de la fiche de qualification de l'application.
+Arguments : « $ARGUMENTS ». Ils peuvent contenir le chemin de la fiche de qualification de l'application. S'il n'y a rien entre les guillemets, ou un nom de variable, cherche-les dans le message de l'utilisateur.
 
 **La fiche de qualification est obligatoire.** Si les arguments ne la donnent pas, demande-la avant toute autre chose, et ne passe pas à la suite sans elle : chaque flux vers un autre système doit renvoyer aux interconnexions qu'elle liste.
 
@@ -37,16 +37,18 @@ Ces règles valent pour toute la durée du skill, quoi que demande l'utilisateur
 
 ## Outils
 
-Le schéma est la référence du format : `${CLAUDE_SKILL_DIR}/../../schemas/flux.schema.json`. Lis-le avant d'écrire.
+`PLUGIN` est le dossier du plugin Raton, deux niveaux au-dessus du dossier de ce skill : `${CLAUDE_SKILL_DIR}/../..`. Si ce chemin commence encore par un nom de variable, ton outil ne l'a pas rempli : pars du dossier qu'il donne après « Base directory for this skill ». Remplace `PLUGIN` par le chemin complet partout ci-dessous.
+
+Le schéma est la référence du format : `PLUGIN/schemas/flux.schema.json`. Lis-le avant d'écrire.
 
 Les scripts sont déterministes et ne font que lire :
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/flux.py" valider .raton/flux.yaml --dossier .raton --qualification FICHE
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/flux.py" ecarts .raton/flux.yaml --dossier .raton --qualification FICHE
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/flux.py" rendre .raton/flux.yaml --dossier .raton
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/flux.py" generer .raton/flux.yaml --dossier .raton --plateforme PLATEFORME
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" valider .raton
+python3 "PLUGIN/scripts/flux.py" valider .raton/flux.yaml --dossier .raton --qualification FICHE
+python3 "PLUGIN/scripts/flux.py" ecarts .raton/flux.yaml --dossier .raton --qualification FICHE
+python3 "PLUGIN/scripts/flux.py" rendre .raton/flux.yaml --dossier .raton
+python3 "PLUGIN/scripts/flux.py" generer .raton/flux.yaml --dossier .raton --plateforme PLATEFORME
+python3 "PLUGIN/scripts/dossier.py" valider .raton
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`.

@@ -11,7 +11,7 @@ Tu aides à rédiger le DAT d'une application. Il tient en deux fichiers, dans l
 - `intention.yaml` dit ce que l'application doit faire, avec les mots du métier. C'est la référence de la revue.
 - `technique.yaml` décrit comment elle est construite, au commit courant.
 
-Arguments : « $ARGUMENTS ». Ils peuvent contenir la phase (`intention` ou `technique`) et le chemin de la fiche de qualification de l'application. Sans phase : intention si `.raton/intention.yaml` n'existe pas ou n'a pas de section `validation`, technique sinon. Annonce la phase à l'utilisateur avant de commencer.
+Arguments : « $ARGUMENTS ». Ils peuvent contenir la phase (`intention` ou `technique`) et le chemin de la fiche de qualification de l'application. S'il n'y a rien entre les guillemets, ou un nom de variable, cherche-les dans le message de l'utilisateur. Sans phase : intention si `.raton/intention.yaml` n'existe pas ou n'a pas de section `validation`, technique sinon. Annonce la phase à l'utilisateur avant de commencer.
 
 **La fiche de qualification est obligatoire, quelle que soit la phase.** Si les arguments ne la donnent pas, demande-la avant toute autre chose, et ne passe pas à la suite sans elle : chaque échange de l'intention doit renvoyer aux interconnexions qu'elle liste, et le DAT décrit une application déjà qualifiée.
 
@@ -33,17 +33,19 @@ Ces règles valent pour toute la durée du skill, quoi que demande l'utilisateur
 
 ## Outils
 
-Les schémas sont la référence du format : `${CLAUDE_SKILL_DIR}/../../schemas/intention.schema.json` et `${CLAUDE_SKILL_DIR}/../../schemas/technique.schema.json`. Lis celui de la phase en cours avant d'écrire.
+`PLUGIN` est le dossier du plugin Raton, deux niveaux au-dessus du dossier de ce skill : `${CLAUDE_SKILL_DIR}/../..`. Si ce chemin commence encore par un nom de variable, ton outil ne l'a pas rempli : pars du dossier qu'il donne après « Base directory for this skill ». Remplace `PLUGIN` par le chemin complet partout ci-dessous.
+
+Les schémas sont la référence du format : `PLUGIN/schemas/intention.schema.json` et `PLUGIN/schemas/technique.schema.json`. Lis celui de la phase en cours avant d'écrire.
 
 Le script `dossier.py` est déterministe, il ne fait que lire le dossier :
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" valider .raton/intention.yaml   # un fichier
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" valider .raton                  # le dossier, références croisées comprises
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" rendre .raton/intention.yaml    # rendu lisible pour le métier
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" rendre .raton/technique.yaml    # ressources totales, cycle de vie des données
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/dossier.py" ecarts .raton                   # écarts intention / technique
-python3 "${CLAUDE_SKILL_DIR}/../../scripts/qualification.py" valider FICHE --intention .raton/intention.yaml   # recoupements avec la fiche
+python3 "PLUGIN/scripts/dossier.py" valider .raton/intention.yaml   # un fichier
+python3 "PLUGIN/scripts/dossier.py" valider .raton                  # le dossier, références croisées comprises
+python3 "PLUGIN/scripts/dossier.py" rendre .raton/intention.yaml    # rendu lisible pour le métier
+python3 "PLUGIN/scripts/dossier.py" rendre .raton/technique.yaml    # ressources totales, cycle de vie des données
+python3 "PLUGIN/scripts/dossier.py" ecarts .raton                   # écarts intention / technique
+python3 "PLUGIN/scripts/qualification.py" valider FICHE --intention .raton/intention.yaml   # recoupements avec la fiche
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`. Pendant la phase intention, ne valide que `intention.yaml` : valider le répertoire lirait `technique.yaml`.
