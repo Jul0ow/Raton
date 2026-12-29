@@ -50,7 +50,7 @@ La sévérité est celle qu'estime le producteur, dans le contexte de l'applicat
 `constats.py verifier RAPPORT --depot DEPOT` reprend chaque preuve vérifiable :
 
 - `code` : le fichier existe dans le dépôt, les lignes aussi, et l'extrait figure dans ces lignes, aux espaces près. `***` y vaut n'importe quelle valeur masquée ;
-- `dossier` : l'élément (`X01`) ou la section (`services_tiers`) existe dans le fichier du `.raton/` cité ;
+- `dossier` : l'élément (`X01`) ou la section (`services_tiers`) existe dans le fichier cité : `qualification.yaml`, la fiche tenue par l'équipe DevOps, fournie par `--fiche`, ou `.raton/technique.yaml` et `.raton/flux.yaml`, lus dans le dépôt. Sans `--fiche`, une preuve sur la fiche est « non vérifiable » ;
 - `dependance` : le paquet figure à la ligne citée du manifeste.
 
 Chaque constat en sort `verifie`, `refute` (une preuve est fausse) ou `non_verifiable` (aucune preuve vérifiable, par exemple un flux réseau observé). Le script vérifie aussi que le dépôt est bien au commit du rapport : il lit `.git` directement, sans lancer `git` sur un dépôt non fiable. Il ne sort jamais du dépôt, liens symboliques compris, et n'affiche jamais le contenu des fichiers lus.
@@ -95,7 +95,7 @@ date: 2026-11-10T10:00:00Z
 
 perimetre:
   verifie:
-    - code Python de app/ confronté à l'intention et à la partie technique
+    - code Python de app/ confronté à la fiche de qualification et à la partie technique
     - dépendances déclarées dans requirements.txt
   non_verifie:
     - { element: comportement à l'exécution, motif: revue statique }
@@ -109,7 +109,7 @@ constats:
     titre: Envoi des erreurs et des traces à Sentry, service non déclaré
     description: >
       Le SDK Sentry est initialisé au démarrage avec un DSN pointant vers
-      ingest.de.sentry.io. Aucun échange de l'intention ne couvre ce service.
+      ingest.de.sentry.io. Aucune interconnexion de la fiche ne couvre ce service.
     preuves:
       - type: code
         fichier: app/main.py
@@ -126,7 +126,7 @@ constats:
     titre: L'envoi vers Sentry contredit l'exclusion X01
     description: X01 exclut toute sortie de données hors de l'entreprise, sauf vers le service d'IA.
     preuves:
-      - { type: dossier, fichier: .raton/intention.yaml, element: X01 }
+      - { type: dossier, fichier: qualification.yaml, element: X01 }
       - { type: code, fichier: app/main.py, lignes: [16, 16], extrait: "sentry_sdk.init(" }
 
   - id: R03

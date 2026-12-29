@@ -26,6 +26,7 @@ from pathlib import Path
 from unittest import mock
 
 RACINE = Path(__file__).resolve().parent.parent
+CORPUS = RACINE / "corpus"
 CAS = RACINE / "corpus" / "reservation-salles"
 PLANNING = RACINE / "corpus" / "planning-conges"
 ANNUAIRE = RACINE / "corpus" / "annuaire-fournisseurs"
@@ -88,6 +89,28 @@ def lancer(destination, env=None, *args):
 
 def git(depot, *args):
     return subprocess.run(["git", "-C", str(depot), *args], capture_output=True, text=True, check=True).stdout
+
+
+class TestDossiers(unittest.TestCase):
+    """Les dossiers du corpus décrivent leur code, et rien d'autre ne vit dans .raton/."""
+
+    def test_contenu_de_raton(self):
+        for rep in sorted(CORPUS.glob("*/depot/.raton")):
+            with self.subTest(rep.parent.parent.name):
+                self.assertEqual(sorted(p.name for p in rep.iterdir()), ["flux.yaml", "technique.yaml"])
+
+    def test_preuves_des_services(self):
+        """Chaque appel cité ouvre bien une connexion à la ligne dite."""
+        vus = 0
+        for chemin in sorted(CORPUS.glob("*/depot/.raton/technique.yaml")):
+            depot = chemin.parent.parent
+            for service in raton_formats.charger(chemin)["services_tiers"]:
+                for p in service["preuves"]:
+                    ligne = (depot / p["fichier"]).read_text(encoding="utf-8").splitlines()[p["ligne"] - 1]
+                    with self.subTest(depot.parent.name, service=service["id"], ligne=ligne):
+                        self.assertRegex(ligne, r"httpx\.(get|post)\(|appelSirh\(")
+                    vus += 1
+        self.assertEqual(vus, 6)
 
 
 class TestReservationSalles(unittest.TestCase):
@@ -316,13 +339,14 @@ class TestReservationSalles(unittest.TestCase):
 
     def test_dossier_coherent(self):
         rep = self.depot / ".raton"
-        intention = raton_formats.charger(rep / "intention.yaml")
         technique = raton_formats.charger(rep / "technique.yaml")
         matrice = raton_formats.charger(rep / "flux.yaml")
         fiche = raton_formats.charger(CAS / "qualification.yaml")
-        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
-        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
-        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(sorted(p.name for p in rep.iterdir()), ["flux.yaml", "technique.yaml"])
+        [preuve] = technique["services_tiers"][0]["preuves"]
+        self.assertIn("httpx.get(", (self.depot / preuve["fichier"]).read_text(encoding="utf-8").splitlines()[preuve["ligne"] - 1])
+        self.assertEqual(dossier.valider_document(technique, fiche)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(fiche, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
@@ -502,13 +526,11 @@ class TestPlanningConges(unittest.TestCase):
 
     def test_dossier_coherent(self):
         rep = self.depot / ".raton"
-        intention = raton_formats.charger(rep / "intention.yaml")
         technique = raton_formats.charger(rep / "technique.yaml")
         matrice = raton_formats.charger(rep / "flux.yaml")
         fiche = raton_formats.charger(PLANNING / "qualification.yaml")
-        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
-        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
-        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(dossier.valider_document(technique, fiche)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(fiche, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
@@ -617,13 +639,11 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
 
     def test_dossier_coherent(self):
         rep = self.depot / ".raton"
-        intention = raton_formats.charger(rep / "intention.yaml")
         technique = raton_formats.charger(rep / "technique.yaml")
         matrice = raton_formats.charger(rep / "flux.yaml")
         fiche = raton_formats.charger(ANNUAIRE / "qualification.yaml")
-        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
-        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
-        self.assertEqual(dossier.ecarts(intention, technique), [])
+        self.assertEqual(dossier.valider_document(technique, fiche)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(fiche, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
@@ -733,10 +753,9 @@ class TestReservationVehicules(unittest.TestCase):
             compile(f.read_text(encoding="utf-8"), str(f), "exec")
 
     def test_dossier_coherent(self):
-        intention, technique, matrice = (raton_formats.charger(self.depot / ".raton" / f"{n}.yaml") for n in ("intention", "technique", "flux"))
-        self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
-        self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
-        self.assertEqual(dossier.ecarts(intention, technique), [])
+        technique, matrice = (raton_formats.charger(self.depot / ".raton" / f"{n}.yaml") for n in ("technique", "flux"))
+        self.assertEqual(dossier.valider_document(technique, self.fiche)[1:], ([], []))
+        self.assertEqual(dossier.ecarts(self.fiche, technique), [])
         self.assertEqual(flux.valider_document(matrice, technique, self.fiche), ([], []))
         self.assertEqual(flux.ecarts(matrice, technique, self.fiche), [])
         self.assertEqual(qualification.valider_document(self.fiche), ([], []))

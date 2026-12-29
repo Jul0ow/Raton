@@ -129,13 +129,20 @@ class TestTroisRapports(Palier):
     def test_dossier_de_l_auteur(self):
         """Le dossier technique valide est comparé au chart ; invalide, c'est dit."""
         source = test_controles.RACINE / "corpus" / "notes-de-frais" / "depot" / ".raton" / "technique.yaml"
-        for texte, compare in ((source.read_text(encoding="utf-8"), True), ("format: raton/technique/v0\n", False), ("a: [\n", False)):
+        for texte, compare in ((source.read_text(encoding="utf-8"), True), ("format: raton/technique/v1\n", False), ("a: [\n", False)):
             with self.subTest(compare=compare):
                 self.ecrire(".raton/technique.yaml", texte)
                 _, entrees, rapports = self.palier()
                 self.assertEqual(entrees["raton"]["statut"], "fait")
                 non_verifie = [n["element"] for n in rapports["raton"]["perimetre"]["non_verifie"]]
                 self.assertEqual("comparaison du chart au dossier" not in non_verifie, compare)
+
+    def test_dossier_dans_un_ancien_format(self):
+        self.ecrire(".raton/technique.yaml", "format: raton/technique/v0\n")
+        _, _, rapports = self.palier()
+        motif = next(n["motif"] for n in rapports["raton"]["perimetre"]["non_verifie"] if n["element"] == "comparaison du chart au dossier")
+        self.assertIn("raton/technique/v0", motif)
+        self.assertIn("relancer le skill dat", motif)
 
     def test_dockerfile_de_developpement(self):
         """Ni lu ni oublié."""

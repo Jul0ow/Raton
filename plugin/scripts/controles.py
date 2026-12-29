@@ -68,7 +68,7 @@ import qualification
 import raton_formats
 import rendu_helm
 from dependances_modele import JETON_LONG, Inventaire
-from raton_formats import ErreurFormat, charger, erreurs_schema, non_conforme
+from raton_formats import ErreurFormat, ancien_format, charger, erreurs_schema, non_conforme
 
 FORMAT = "raton/execution/v0"
 MASQUE = constats.MASQUE
@@ -1429,16 +1429,19 @@ def _plateforme(chemin):
 
 
 def _technique(depot):
-    """Dossier technique de l'auteur ; None s'il manque ou n'est pas valide."""
+    """(partie technique de l'auteur, motif) ; elle vaut None si elle manque ou n'est pas valide."""
+    refus = "manque ou n'est pas valide"
     chemin, erreur = constats._fichier_du_depot(Path(depot), deploiement.TECHNIQUE)
     if erreur:
-        return None
+        return None, refus
     try:
         technique = charger(chemin)
         format_, erreurs, _ = dossier.valider_document(technique)
     except (ErreurFormat, OSError, ValueError):
-        return None
-    return technique if format_ == "raton/technique/v0" and not erreurs else None
+        return None, refus
+    if ancien := ancien_format(technique):
+        return None, f"n'est pas lu, {ancien}"
+    return (technique, refus) if format_ == dossier.FORMAT_TECHNIQUE and not erreurs else (None, refus)
 
 
 def palier_raton(depot, commit, travail, contexte):
@@ -1450,9 +1453,10 @@ def palier_raton(depot, commit, travail, contexte):
         return Resultat("palier_kubernetes", "echec", d.echec, outil)
     try:
         plateforme = _plateforme(contexte.get("plateforme"))
+        technique, refus = _technique(depot)
         entree = deploiement.Entree(
-            Path(depot), contexte["application"], _lire_dockerfiles(dockerfiles.lire, depot, d.dockerfiles), d.ecartes, d.rendu, _technique(depot),
-            plateforme.get("etiquette_composant"), tuple(contexte["registres"]), tuple(convertisseur_opengrep.secrets_connus(contexte.get("secrets_connus", ()))))
+            Path(depot), contexte["application"], _lire_dockerfiles(dockerfiles.lire, depot, d.dockerfiles), d.ecartes, d.rendu, technique,
+            plateforme.get("etiquette_composant"), tuple(contexte["registres"]), tuple(convertisseur_opengrep.secrets_connus(contexte.get("secrets_connus", ()))), refus)
         rapport = deploiement.rapport_raton(entree, commit)
     except Exception as e:  # noqa: BLE001 — un échec de Raton ne doit pas passer pour une absence de constat
         return Resultat("palier_kubernetes", "echec", f"règles de Raton : {d.sans_secret(str(e))}"[:300], outil)

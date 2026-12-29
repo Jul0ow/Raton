@@ -246,7 +246,7 @@ def _decisions_coherentes(fiche):
         else:
             contraires = [c for c in ("zone", "acces") if i[c] not in ("a_verifier", d[c])]
             if contraires and "motif" not in d:
-                erreurs += [f"décision {id_} : {c} « {_valeur(d[c])} », alors que le métier dit « {_valeur(i[c])} » ; un motif est obligatoire" for c in contraires]
+                erreurs += [f"décision {id_} : {c} « {valeur(d[c])} », alors que le métier dit « {valeur(i[c])} » ; un motif est obligatoire" for c in contraires]
         if i["sens"] != "recoit" and retenu["acces"] == "lecture":
             erreurs.append(f"interconnexion {id_} ({i['systeme']}) : l'application y envoie des données, alors que l'accès retenu est la lecture seule")
     return erreurs, avert
@@ -332,6 +332,17 @@ def valider_document(fiche):
     return coherence(fiche)
 
 
+def charger_fiche(chemin):
+    """Fiche conforme au schéma ; None sans chemin. Un ancien format dit quoi relancer."""
+    if chemin is None:
+        return None
+    fiche = charger(Path(chemin))
+    _, erreurs = erreurs_schema(fiche, (FORMAT,))
+    if erreurs:
+        raise non_conforme(chemin, fiche, "non conforme au schéma, lancer d'abord « qualification.py valider »")
+    return fiche
+
+
 # --- Rendu lisible -----------------------------------------------------------
 
 
@@ -343,7 +354,7 @@ _SENS = {"recoit": "reçoit", "envoie": "envoie", "les_deux": "envoie et reçoit
 _VALEURS = {"a_verifier": "à trancher", "ecriture": "écriture"}
 
 
-def _valeur(v):
+def valeur(v):
     return _VALEURS.get(v, v)
 
 
@@ -406,14 +417,14 @@ def _rendre_interconnexions(fiche, noms):
         retenu, d = retenue(fiche, i), decisions(fiche).get(i["id"], {})
 
         def cellule(champ):
-            texte = _valeur(retenu[champ])
+            texte = valeur(retenu[champ])
             dit = i.get(champ, "a_verifier")
-            return texte if dit in ("a_verifier", retenu[champ]) else f"{texte} (le métier dit : {_valeur(dit)})"
+            return texte if dit in ("a_verifier", retenu[champ]) else f"{texte} (le métier dit : {valeur(dit)})"
 
         zone = cellule("zone") + (" : un palier de plus" if zone_externe(retenu) else "")
         lignes.append(
             f"| {md_inerte(i['systeme'])} ({i['id']}) | {md_inerte(i['usage'])} | {_SENS[i['sens']]} : {noms(i['donnees'])} "
-            f"| {zone} | {cellule('acces')} | {_valeur(retenu['sensible'])} | {palier_interconnexion(retenu)} |"
+            f"| {zone} | {cellule('acces')} | {valeur(retenu['sensible'])} | {palier_interconnexion(retenu)} |"
         )
         if "motif" in d:
             motifs.append(f"- {i['id']} : {md_inerte(d['motif'])}")
@@ -503,14 +514,6 @@ def rendre(fiche):
 # --- Ligne de commande -------------------------------------------------------
 
 
-def _charger_conforme(chemin):
-    fiche = charger(chemin)
-    _, erreurs = erreurs_schema(fiche, (FORMAT,))
-    if erreurs:
-        raise non_conforme(chemin, fiche, "non conforme au schéma, lancer d'abord « qualification.py valider »")
-    return fiche
-
-
 def _cmd_valider(args):
     erreurs, avert = valider_document(charger(Path(args.fiche)))
     print(f"{'✗' if erreurs else '✓'} {args.fiche}")
@@ -522,7 +525,7 @@ def _cmd_valider(args):
 
 
 def _cmd_calculer(args):
-    calc = calculer(_charger_conforme(Path(args.fiche)))
+    calc = calculer(charger_fiche(args.fiche))
     for critere, reponse, palier in calc.criteres:
         print(f"{critere} : {reponse} → palier {palier}")
     if calc.externe:
@@ -538,7 +541,7 @@ def _cmd_calculer(args):
 
 
 def _cmd_rendre(args):
-    sys.stdout.write(rendre(_charger_conforme(Path(args.fiche))))
+    sys.stdout.write(rendre(charger_fiche(args.fiche)))
     return 0
 
 

@@ -1,4 +1,4 @@
-format: raton/technique/v0
+format: raton/technique/v1
 
 source:
   depot: https://git.example.com/finance/notes-de-frais
@@ -21,9 +21,29 @@ stockages:
   - { id: S02, type: stockage_objet, technologie: s3, donnees: [D02], capacite: { initiale: 1Gi, par_an: 25Gi } }
 
 services_tiers:
-  - { id: T01, libelle: Annuaire de l'entreprise, usage: liste des salariés d'un manager, echanges: [E01] }
-  - { id: T02, libelle: API du fournisseur d'IA, usage: lecture des justificatifs, donnees_transmises: [D02], echanges: [E02] }
-  - { id: T03, libelle: API du logiciel de comptabilité, usage: import des notes validées, donnees_transmises: [D01], echanges: [E03] }
+  - id: T01
+    libelle: Annuaire de l'entreprise
+    usage: liste des salariés d'un manager
+    nature: api
+    acces: lecture
+    preuves: [{ fichier: app/directory.py, ligne: 10 }]
+    interconnexions: [I01]
+  - id: T02
+    libelle: API du fournisseur d'IA
+    usage: lecture des justificatifs
+    nature: api
+    acces: ecriture
+    preuves: [{ fichier: app/ai.py, ligne: 15 }]
+    donnees_transmises: [D02]
+    interconnexions: [I02]
+  - id: T03
+    libelle: API du logiciel de comptabilité
+    usage: import des notes validées
+    nature: api
+    acces: ecriture
+    preuves: [{ fichier: app/export.py, ligne: 7 }]
+    donnees_transmises: [D01]
+    interconnexions: [I03]
 
 authentification:
   mecanisme: sso_entreprise

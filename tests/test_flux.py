@@ -68,7 +68,7 @@ def technique_etendue():
 
 def technique_exacte():
     """Partie technique exacte du format du DAT, qui liste le SDK Sentry (T04)."""
-    return next(b for b in blocs(DOC_DAT) if isinstance(b, dict) and b.get("format") == "raton/technique/v0")
+    return next(b for b in blocs(DOC_DAT) if isinstance(b, dict) and b.get("format") == dossier.FORMAT_TECHNIQUE)
 
 
 def avec_flux(doc, *nouveaux):
@@ -134,19 +134,19 @@ class TestCorpusEtDoc(unittest.TestCase):
         self.assertEqual(matrice()["commit"], technique()["source"]["commit"])
 
     def test_dossier_valide_la_matrice(self):
-        resultats = dossier.valider_chemin(RATON)
+        resultats = dossier.valider_chemin(RATON, fiche())
         par_nom = {f.name: (e, a) for f, e, a in resultats}
         self.assertEqual(par_nom["flux.yaml"], ([], []))
 
     def test_dossier_signale_une_reference_inconnue(self):
         with tempfile.TemporaryDirectory() as rep:
-            for nom in ("intention.yaml", "technique.yaml"):
-                (Path(rep) / nom).write_text((RATON / nom).read_text(encoding="utf-8"), encoding="utf-8")
-            doc = avec_flux(matrice(), un_flux(vers={"service": "T09", "hote": "x.example.com"}))
+            (Path(rep) / "technique.yaml").write_text((RATON / "technique.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+            doc = avec_flux(matrice(), un_flux(vers={"service": "T09", "hote": "x.example.com"}, interconnexions=["I09"]))
             (Path(rep) / "flux.yaml").write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
-            resultats = dossier.valider_chemin(Path(rep))
+            resultats = dossier.valider_chemin(Path(rep), fiche())
         erreurs = {f.name: e for f, e, _ in resultats}["flux.yaml"]
-        self.assertEqual(erreurs, ["flux R09 : T09 absent de la partie technique"])
+        self.assertEqual(erreurs, ["flux R09 : T09 absent de la partie technique",
+                                   "flux R09 : interconnexion I09 absente de la fiche de qualification"])
 
 
 class TestSchema(unittest.TestCase):

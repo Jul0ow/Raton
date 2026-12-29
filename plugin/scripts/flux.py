@@ -12,12 +12,12 @@
   flux.py generer FLUX --dossier REP --plateforme PLATEFORME   politiques réseau à appliquer au déploiement
                      [--namespace NS]
 
-REP est le répertoire .raton, où se trouve technique.yaml ; FICHE, la fiche de
-qualification. La plateforme est l'ensemble
-des services communs que l'équipe DevOps fournit à toutes les applications : entrées des
-utilisateurs, SSO, secrets, journalisation, supervision, DNS. La matrice vient de l'auteur :
-c'est une donnée non fiable, que le script ne fait qu'analyser. Les politiques générées
-refusent tout par défaut : un flux absent de la matrice est bloqué.
+REP est le répertoire .raton, où se trouve technique.yaml ; FICHE, la fiche de qualification,
+dans le dépôt de l'équipe DevOps. La plateforme est l'ensemble des services communs que cette
+équipe fournit à toutes les applications : entrées des utilisateurs, SSO, secrets,
+journalisation, supervision, DNS. La matrice vient de l'auteur : c'est une donnée non fiable,
+que le script ne fait qu'analyser. Les politiques générées refusent tout par défaut : un flux
+absent de la matrice est bloqué.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from pathlib import Path
 
 import yaml
 
+import qualification
 from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, ids, md_inerte, non_conforme
 
 FORMAT = "raton/flux/v1"
@@ -88,7 +89,7 @@ def hors_namespace(ext):
 
 def tiers(ext):
     """Système que l'application ne possède pas, hors services de la plateforme : un
-    tel flux doit renvoyer à un échange et à une interconnexion."""
+    tel flux doit renvoyer à une interconnexion de la fiche."""
     return "service" in ext or "systeme" in ext
 
 
@@ -543,11 +544,7 @@ def _conforme(chemin, format_):
 def _technique(rep):
     """Partie technique du répertoire .raton, None si elle est absente."""
     chemin = Path(rep) / "technique.yaml" if rep is not None else None
-    return _conforme(chemin, "raton/technique/v0") if chemin is not None and chemin.exists() else None
-
-
-def _fiche(chemin):
-    return _conforme(Path(chemin), "raton/qualification/v1") if chemin else None
+    return _conforme(chemin, "raton/technique/v1") if chemin is not None and chemin.exists() else None
 
 
 def _flux_valide(chemin):
@@ -559,7 +556,7 @@ def _flux_valide(chemin):
 
 
 def _cmd_valider(args):
-    erreurs, avert = valider_document(charger(Path(args.flux)), _technique(args.dossier), _fiche(args.fiche))
+    erreurs, avert = valider_document(charger(Path(args.flux)), _technique(args.dossier), qualification.charger_fiche(args.fiche))
     print(f"{'✗' if erreurs else '✓'} {args.flux}")
     for e in erreurs:
         print(f"  erreur : {e}")
@@ -570,7 +567,7 @@ def _cmd_valider(args):
 
 def _cmd_ecarts(args):
     doc = _flux_valide(Path(args.flux))
-    technique, fiche = _technique(args.dossier), _fiche(args.fiche)
+    technique, fiche = _technique(args.dossier), qualification.charger_fiche(args.fiche)
     erreurs = references(doc, technique, fiche)
     if erreurs:
         raise ErreurFormat("références invalides, lancer d'abord « flux.py valider » avec les mêmes options")

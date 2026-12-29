@@ -21,7 +21,6 @@ CAS = RACINE / "corpus" / "reservation-vehicules"
 VARIABLE = "${CLAUDE_SKILL_DIR}"
 VALEURS = {
     "FICHE": str(CAS / "qualification.yaml"),
-    "INTENTION": ".raton/intention.yaml",
     "PLATEFORME": str(RACINE / "corpus" / "plateforme.yaml"),
 }
 

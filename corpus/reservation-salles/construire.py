@@ -55,7 +55,7 @@ SHA_ATTENDUS = [
     "f93fb8106d29c5cfef3039746c631565a0f402f3",
     "09c439fcf3a7d74a85fcf63d09c638202ea8766e",
     "583577f3cb0a66b8bb929ade80fb46bbdde020d6",
-    "033063aef3fa61b60fd1b0aacdc519f078d93c11",
+    "5a55446537a991491f99377e9a0dcb1f4c7776b9",
 ]
 
 # --- Fichiers de la première version -------------------------------------------
@@ -405,68 +405,8 @@ OIDC_AUDIENCE=
 
 # --- Dossier pour la revue -------------------------------------------------------
 
-INTENTION = """\
-format: raton/intention/v0
-
-application:
-  nom: Réservation de salles
-  objet: >
-    Les salariés réservent les salles de réunion des Services généraux
-    et annulent leurs réservations.
-  porteur: { nom: Hélène Petit, entite: Services généraux }
-
-profils:
-  - { id: P01, libelle: Salarié, population: interne, effectif: 1500 }
-
-donnees:
-  - id: D01
-    libelle: Réservations (salle, créneau, objet, salarié qui a réservé)
-    origine: saisies par P01
-    personnelles: non
-    conservation: 1 an
-  - id: D02
-    libelle: Salles (nom, bâtiment, capacité, équipements)
-    origine: référentiel des Services généraux
-    personnelles: non
-    conservation: tant que la salle existe
-
-fonctions:
-  - id: F01
-    libelle: Consulter les salles et leurs réservations
-    profils: [P01]
-    donnees: { lit: [D01, D02] }
-  - id: F02
-    libelle: Réserver une salle, annuler ses réservations
-    profils: [P01]
-    donnees: { lit: [D01, D02], ecrit: [D01] }
-  - id: F03
-    libelle: Tenir à jour la liste des salles
-    declencheur: démarrage de l'application
-    donnees: { ecrit: [D02] }
-    echanges: [E01]
-
-echanges:
-  - id: E01
-    partenaire: Référentiel des salles, dans le GitLab de l'entreprise
-    interconnexions: [I01]
-    sens: recoit
-    donnees: [D02]
-    motif: liste des salles tenue par les Services généraux
-
-exclusions:
-  - { id: X01, libelle: Aucune donnée ne sort de l'entreprise }
-  - { id: X02, libelle: Aucun accès depuis Internet }
-
-validation:
-  version: 1
-  redige_par: Hélène Petit
-  valide_par: Hélène Petit
-  date: 2026-11-24
-  redige_sans_le_code: true
-"""
-
 TECHNIQUE = """\
-format: raton/technique/v0
+format: raton/technique/v1
 
 source:
   depot: https://git.example.com/services-generaux/reservation-salles
@@ -488,7 +428,13 @@ stockages:
   - { id: S01, type: base_relationnelle, technologie: postgresql, donnees: [D01, D02], capacite: { initiale: 1Gi, par_an: 100Mi } }
 
 services_tiers:
-  - { id: T01, libelle: API de GitLab, usage: lecture du fichier des salles, echanges: [E01] }
+  - id: T01
+    libelle: API de GitLab
+    usage: lecture du fichier des salles
+    nature: api
+    acces: lecture
+    preuves: [{ fichier: app/referentiel.py, ligne: 16 }]
+    interconnexions: [I01]
 
 authentification:
   mecanisme: sso_entreprise
@@ -636,7 +582,6 @@ COMMITS = [
         "2026-11-24T11:20:00+01:00",
         "Dossier pour la revue",
         [
-            ecrire(".raton/intention.yaml", INTENTION),
             ecrire(".raton/technique.yaml", TECHNIQUE),
             ecrire(".raton/flux.yaml", FLUX),
         ],

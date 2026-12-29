@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:raton:schema:technique:v0",
+  "$id": "urn:raton:schema:technique:v1",
   "title": "DAT, partie technique",
-  "description": "L'application telle qu'elle est construite, à un commit donné. Les références P, F, D et E renvoient à la partie intention ; le relecteur aveugle les omet. Les ressources, les capacités et le cycle de vie des données sont des déclarations de l'auteur : facultatifs pour le schéma, pour que le relecteur aveugle puisse les omettre, ils sont exigés par dossier.py dans le dossier de l'auteur.",
+  "description": "L'application telle qu'elle est construite, à un commit donné. Les références P, F, D et I renvoient à la fiche de qualification ; le relecteur aveugle les omet. Les ressources, les capacités, le cycle de vie des données et l'accès du code aux autres systèmes sont des déclarations de l'auteur : facultatifs pour le schéma, pour que le relecteur aveugle puisse les omettre, ils sont exigés par dossier.py dans le dossier de l'auteur.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "source", "composants", "stockages", "services_tiers", "authentification", "configuration"],
   "properties": {
-    "format": { "const": "raton/technique/v0" },
+    "format": { "const": "raton/technique/v1" },
 
     "source": {
       "type": "object",
@@ -83,10 +83,31 @@
           "libelle": { "$ref": "#/$defs/texte_court" },
           "usage": { "$ref": "#/$defs/texte_court" },
           "donnees_transmises": { "$ref": "#/$defs/refs_donnees" },
-          "echanges": {
+          "nature": { "enum": ["api", "base_de_donnees", "fichiers", "courriel", "autre"], "description": "Par quel moyen le code le joint." },
+          "acces": {
+            "enum": ["lecture", "ecriture", "administration"],
+            "description": "Ce que le code fait vraiment dans ce système. lecture : consulte ; ecriture : crée, modifie, supprime ou déclenche une action ; administration : gère le système lui-même (comptes, droits, configuration)."
+          },
+          "preuves": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Où le code l'appelle : les lignes qui montrent la nature et l'accès.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fichier", "ligne"],
+              "properties": {
+                "fichier": { "$ref": "urn:raton:schema:constat:v0#/$defs/chemin" },
+                "ligne": { "type": "integer", "minimum": 1 }
+              }
+            }
+          },
+          "interconnexions": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "type": "string", "pattern": "^E[0-9]{2}$" }
+            "items": { "type": "string", "pattern": "^I[0-9]{2}$" },
+            "description": "Interconnexions de la fiche que ce service réalise ; liste vide pour un système que la fiche ne connaît pas."
           }
         }
       }
@@ -120,7 +141,7 @@
 
     "cycle_de_vie": {
       "type": "array",
-      "description": "Ce que devient chaque donnée conservée par l'application : combien de temps elle est gardée, ce qui se passe ensuite, et ce qui le fait. La collecte et l'usage sont décrits par les fonctions de l'intention, les lieux de conservation par les stockages, les transmissions par les services tiers.",
+      "description": "Ce que devient chaque donnée conservée par l'application : combien de temps elle est gardée, ce qui se passe ensuite, et ce qui le fait. La collecte et l'usage sont décrits par les fonctions de la fiche de qualification, les lieux de conservation par les stockages, les transmissions par les services tiers.",
       "items": {
         "type": "object",
         "additionalProperties": false,

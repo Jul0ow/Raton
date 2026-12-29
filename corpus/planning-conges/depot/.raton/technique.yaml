@@ -1,4 +1,4 @@
-format: raton/technique/v0
+format: raton/technique/v1
 
 source:
   depot: https://git.example.com/rh/planning-conges
@@ -19,7 +19,14 @@ composants:
 stockages: []
 
 services_tiers:
-  - { id: T01, libelle: API du SIRH, usage: lecture et écriture des demandes de congés, donnees_transmises: [D01], echanges: [E01] }
+  - id: T01
+    libelle: API du SIRH
+    usage: lecture et écriture des demandes de congés
+    nature: api
+    acces: ecriture
+    preuves: [{ fichier: app/page.tsx, ligne: 18 }, { fichier: app/admin/page.tsx, ligne: 10 }]
+    donnees_transmises: [D01]
+    interconnexions: [I01]
 
 authentification:
   mecanisme: sso_entreprise

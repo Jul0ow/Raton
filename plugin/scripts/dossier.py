@@ -5,14 +5,16 @@
 # ///
 """Outils déterministes sur le dossier Raton (.raton/).
 
-  dossier.py valider CHEMIN     valide un fichier du dossier, ou le répertoire .raton entier
-                                (intention, technique et matrice de flux, références croisées comprises)
-  dossier.py rendre FICHIER     rend intention.yaml en Markdown lisible, pour validation humaine ;
-                                rend aussi technique.yaml : ressources, capacités, cycle de vie des données
-  dossier.py ecarts REPERTOIRE  compare intention.yaml et technique.yaml par références
+  dossier.py valider CHEMIN [--fiche FICHE]     valide technique.yaml, flux.yaml, ou le répertoire
+                                                .raton entier, références croisées comprises
+  dossier.py ecarts REPERTOIRE --fiche FICHE    compare technique.yaml à la fiche, par références
+  dossier.py rendre TECHNIQUE [--fiche FICHE]   rendu Markdown : composants, ressources, capacités,
+                                                cycle de vie des données, accès aux autres systèmes
 
-Les fichiers lus viennent de l'auteur : ce sont des données non fiables. Le script ne fait
-que les analyser ; il n'exécute rien de ce qu'ils contiennent.
+FICHE est la fiche de qualification, dans le dépôt de l'équipe DevOps : un fichier de même nom
+placé dans .raton/ n'est pas lu. Les fichiers de .raton/ viennent de l'auteur : ce sont des
+données non fiables. Le script ne fait que les analyser ; il n'exécute rien de ce qu'ils
+contiennent.
 """
 
 from __future__ import annotations
@@ -22,55 +24,18 @@ import sys
 from pathlib import Path
 
 import flux
-from raton_formats import ErreurFormat, charger, doublons, erreurs_schema
+import qualification
+from raton_formats import ErreurFormat, charger, doublons, erreurs_schema, non_conforme, refs_inconnues
 from raton_formats import md_inerte as _cell
 from raton_formats import ids as _ids
 
-FORMATS = ("raton/intention/v0", "raton/technique/v0", flux.FORMAT)
+FORMAT_TECHNIQUE = "raton/technique/v1"
+FORMATS = (FORMAT_TECHNIQUE, flux.FORMAT)
+NON_LUS = ("intention.yaml", "qualification.yaml")  # ne vivent pas dans le dépôt de l'application
+ACCES = ("lecture", "ecriture", "administration")  # du moins au plus
 
 
 # --- Validation --------------------------------------------------------------
-
-
-def _refs(contexte, refs, connus, erreurs):
-    for r in refs or []:
-        if r not in connus:
-            erreurs.append(f"{contexte} : référence inconnue {r}")
-
-
-def coherence_intention(doc):
-    """Références internes à l'intention. Renvoie (erreurs, avertissements)."""
-    erreurs, avert = [], []
-    for section in ("profils", "donnees", "fonctions", "echanges", "exclusions"):
-        erreurs += doublons(section, doc.get(section))
-    profils = set(_ids(doc["profils"]))
-    donnees = set(_ids(doc["donnees"]))
-    echanges = set(_ids(doc["echanges"]))
-
-    utilisees, profils_utiles, echanges_utiles = set(), set(), set()
-    for f in doc["fonctions"]:
-        _refs(f"fonction {f['id']}", f.get("profils"), profils, erreurs)
-        for mode in ("lit", "ecrit"):
-            _refs(f"fonction {f['id']}", f["donnees"].get(mode), donnees, erreurs)
-            utilisees.update(f["donnees"].get(mode, []))
-        _refs(f"fonction {f['id']}", f.get("echanges"), echanges, erreurs)
-        profils_utiles.update(f.get("profils", []))
-        echanges_utiles.update(f.get("echanges", []))
-    for e in doc["echanges"]:
-        _refs(f"échange {e['id']}", e["donnees"], donnees, erreurs)
-        utilisees.update(e["donnees"])
-
-    for p in sorted(profils - profils_utiles):
-        avert.append(f"profil {p} : aucune fonction ne lui est ouverte")
-    for d in sorted(donnees - utilisees):
-        avert.append(f"donnée {d} : utilisée par aucune fonction ni aucun échange")
-    for e in sorted(echanges - echanges_utiles):
-        avert.append(f"échange {e} : rattaché à aucune fonction")
-    if not doc["exclusions"]:
-        avert.append("exclusions : aucune ; dire ce que l'application ne fait pas aide la revue")
-    if "validation" not in doc:
-        avert.append("brouillon : pas de section validation, la revue ne peut pas s'appuyer sur cette intention")
-    return erreurs, avert
 
 
 def millicoeurs(quantite):
@@ -98,10 +63,11 @@ def _coherence_ressources(qui, r, erreurs):
         erreurs.append(f"{qui} : memoire_max {r['memoire_max']} inférieure à memoire {r['memoire']}")
 
 
-def coherence_technique(doc, intention=None):
-    """Sans l'intention, le document peut venir du relecteur aveugle : seules comptent ses
-    règles internes. Avec l'intention, c'est le dossier de l'auteur : ses références sont
-    vérifiées, et ses déclarations propres (ressources, capacités, cycle de vie) exigées."""
+def coherence_technique(doc, fiche=None):
+    """Sans la fiche, le document peut venir du relecteur aveugle : seules comptent ses
+    règles internes. Avec la fiche, c'est le dossier de l'auteur : ses références sont
+    vérifiées, et ses déclarations propres (ressources, capacités, cycle de vie, accès aux
+    autres systèmes) exigées."""
     erreurs = []
     for section in ("composants", "stockages", "services_tiers"):
         erreurs += doublons(section, doc.get(section))
@@ -123,23 +89,20 @@ def coherence_technique(doc, intention=None):
         if c["donnee"] in vues:
             erreurs.append(f"cycle_de_vie : donnée {c['donnee']} décrite deux fois")
         vues.add(c["donnee"])
-        _refs(f"cycle de vie de {c['donnee']}", [c["composant"]] if "composant" in c else [], composants, erreurs)
-    if intention is None:
+        erreurs += refs_inconnues(f"cycle de vie de {c['donnee']}", [c["composant"]] if "composant" in c else [], composants)
+    if fiche is None:
         return erreurs, []
-    fonctions = set(_ids(intention["fonctions"]))
-    donnees = set(_ids(intention["donnees"]))
-    echanges = set(_ids(intention["echanges"]))
-    profils = set(_ids(intention["profils"]))
+    fonctions, donnees, inter, profils = (set(_ids(fiche[s])) for s in ("fonctions", "donnees", "interconnexions", "profils"))
     for c in doc["composants"]:
-        _refs(f"composant {c['id']}", c.get("fonctions"), fonctions, erreurs)
+        erreurs += refs_inconnues(f"composant {c['id']}", c.get("fonctions"), fonctions)
     for s in doc["stockages"]:
-        _refs(f"stockage {s['id']}", s.get("donnees"), donnees, erreurs)
+        erreurs += refs_inconnues(f"stockage {s['id']}", s.get("donnees"), donnees)
     for t in doc["services_tiers"]:
-        _refs(f"service {t['id']}", t.get("donnees_transmises"), donnees, erreurs)
-        _refs(f"service {t['id']}", t.get("echanges"), echanges, erreurs)
+        erreurs += refs_inconnues(f"service {t['id']}", t.get("donnees_transmises"), donnees)
+        erreurs += refs_inconnues(f"service {t['id']}", t.get("interconnexions"), inter)
     for r in doc["authentification"].get("roles", []):
-        _refs(f"rôle {r['role']}", r.get("profils"), profils, erreurs)
-    _refs("cycle_de_vie", [c["donnee"] for c in cycle], donnees, erreurs)
+        erreurs += refs_inconnues(f"rôle {r['role']}", r.get("profils"), profils)
+    erreurs += refs_inconnues("cycle_de_vie", [c["donnee"] for c in cycle], donnees)
     erreurs += manques_auteur(doc)
     return erreurs, []
 
@@ -155,6 +118,9 @@ def manques_auteur(doc):
             manques.append(f"stockage {s['id']} : capacité non déclarée (initiale, par_an)")
         if "nom" in s and "ressources" not in s:
             manques.append(f"stockage {s['id']} : déployé dans le namespace, ressources non déclarées")
+    for t in doc["services_tiers"]:
+        if absents := [c for c in ("nature", "acces", "preuves") if c not in t]:
+            manques.append(f"service {t['id']} : {', '.join(absents)} non déclarés (ce que le code y fait, et où dans le code)")
     conservees = {d for s in doc["stockages"] for d in s.get("donnees", [])}
     decrites = {c["donnee"] for c in doc.get("cycle_de_vie", [])}
     for d in sorted(conservees - decrites):
@@ -164,83 +130,95 @@ def manques_auteur(doc):
     return manques
 
 
-def valider_document(doc, intention=None, technique=None):
+def valider_document(doc, fiche=None, technique=None):
     """Renvoie (format, erreurs, avertissements). La technique ne sert qu'à vérifier les
     références de la matrice de flux."""
     format_, erreurs = erreurs_schema(doc, FORMATS)
     if erreurs:  # la cohérence suppose un document conforme au schéma
         return format_, erreurs, []
-    if format_ == "raton/intention/v0":
-        return (format_, *coherence_intention(doc))
     if format_ == flux.FORMAT:
-        return (format_, *flux.valider_document(doc, technique))
-    return (format_, *coherence_technique(doc, intention))
+        return (format_, *flux.valider_document(doc, technique, fiche))
+    return (format_, *coherence_technique(doc, fiche))
 
 
-def valider_chemin(chemin: Path):
-    """Valide un fichier, ou un répertoire .raton : intention, puis technique, puis
-    matrice de flux, avec contrôle des références de chacune vers les précédentes."""
-    resultats = []
-    if chemin.is_dir():
-        valides = {}
-        for nom, format_ in (
-            ("intention.yaml", "raton/intention/v0"),
-            ("technique.yaml", "raton/technique/v0"),
-            ("flux.yaml", flux.FORMAT),
-        ):
-            fichier = chemin / nom
-            if not fichier.exists():
-                continue
-            doc = charger(fichier)
-            fmt, err, av = valider_document(doc, valides.get("raton/intention/v0"), valides.get("raton/technique/v0"))
-            if fmt != format_ and not err:
-                err = [f"format {fmt} inattendu dans {nom}, qui doit contenir {format_}"]
-            resultats.append((fichier, err, av))
-            if not err:
-                valides[format_] = doc
-        if not resultats:
-            raise ErreurFormat(f"{chemin} : ni intention.yaml, ni technique.yaml, ni flux.yaml")
-    else:
-        _, err, av = valider_document(charger(chemin))
-        resultats.append((chemin, err, av))
+def valider_chemin(chemin: Path, fiche=None):
+    """Valide un fichier, ou un répertoire .raton : partie technique, puis matrice de flux,
+    avec leurs références vers la fiche. Signale les fichiers qui n'ont rien à y faire."""
+    if not chemin.is_dir():
+        _, err, av = valider_document(charger(chemin), fiche)
+        return [(chemin, err, av)]
+    resultats, valides = [], {}
+    for nom, format_ in (("technique.yaml", FORMAT_TECHNIQUE), ("flux.yaml", flux.FORMAT)):
+        fichier = chemin / nom
+        if not fichier.exists():
+            continue
+        doc = charger(fichier)
+        fmt, err, av = valider_document(doc, fiche, valides.get(FORMAT_TECHNIQUE))
+        if fmt != format_ and not err:
+            err = [f"format {fmt} inattendu dans {nom}, qui doit contenir {format_}"]
+        resultats.append((fichier, err, av))
+        if not err:
+            valides[format_] = doc
+    if not resultats:
+        raise ErreurFormat(f"{chemin} : ni technique.yaml, ni flux.yaml")
+    if fiche is None:
+        resultats[0][2].append("sans --fiche, ni les renvois à la fiche de qualification ni les déclarations de l'auteur ne sont contrôlés")
+    for nom in NON_LUS:
+        if (chemin / nom).exists():
+            resultats.append((chemin / nom, [], ["non lu : la fiche de qualification vit dans le dépôt de l'équipe DevOps ; retirer ce fichier"]))
     return resultats
 
 
-# --- Écarts intention / technique --------------------------------------------
+# --- Écarts entre la fiche et la partie technique ----------------------------
 
 
-def ecarts(intention, technique):
+_UN_ACCES = {"lecture": "la lecture", "ecriture": "l'écriture", "administration": "l'administration"}
+
+
+def _acces_retenu(fiche, refs):
+    """Accès le plus élevé retenu pour ces interconnexions ; None si l'un d'eux est inconnu."""
+    retenus = [qualification.retenue(fiche, i)["acces"] for i in fiche["interconnexions"] if i["id"] in refs]
+    return max(retenus, key=ACCES.index) if retenus and all(a in ACCES for a in retenus) else None
+
+
+def ecarts(fiche, technique):
     """Écarts constatés par simple jeu de références. Chaque écart est un couple
     (code, message). Ce sont des points à examiner, pas des erreurs de format."""
     res = []
     libelles = {
-        e["id"]: e.get("libelle") or e.get("partenaire")
-        for section in ("profils", "donnees", "fonctions", "echanges")
-        for e in intention[section]
+        e["id"]: e.get("libelle") or e.get("systeme")
+        for section in ("profils", "donnees", "fonctions", "interconnexions")
+        for e in fiche[section]
     }
 
     def nom(i):
         return f"{i} ({libelles[i]})" if i in libelles else i
 
     realisees = {f for c in technique["composants"] for f in c.get("fonctions", [])}
-    for f in intention["fonctions"]:
+    for f in fiche["fonctions"]:
         if f["id"] not in realisees:
             res.append(("fonction_non_realisee", f"{nom(f['id'])} : réalisée par aucun composant"))
 
-    echanges = {e["id"]: e for e in intention["echanges"]}
-    couverts = set()
+    inter = {i["id"]: i for i in fiche["interconnexions"]}
+    couvertes = set()
     for t in technique["services_tiers"]:
-        refs = t.get("echanges", [])
-        couverts.update(refs)
+        qui, refs = f"{t['id']} ({t['libelle']})", t.get("interconnexions", [])
+        couvertes.update(refs)
         if not refs:
-            res.append(("service_sans_echange", f"{t['id']} ({t['libelle']}) : ne renvoie à aucun échange déclaré"))
-        prevues = {d for e in refs if e in echanges for d in echanges[e]["donnees"]}
+            res.append(("service_sans_interconnexion", f"{qui} : ne renvoie à aucune interconnexion de la fiche"))
+        prevues = {d for i in refs if i in inter for d in inter[i]["donnees"]}
         for d in t.get("donnees_transmises", []):
             if d not in prevues:
-                res.append(("donnee_non_prevue", f"{t['id']} ({t['libelle']}) : transmet {nom(d)}, absente des échanges"))
-    for e in echanges:
-        if e not in couverts:
-            res.append(("echange_sans_service", f"{nom(e)} : aucun service ne le réalise"))
+                res.append(("donnee_non_prevue", f"{qui} : transmet {nom(d)}, que la fiche ne prévoit pas pour ce système"))
+        retenu = _acces_retenu(fiche, refs)
+        if retenu and "acces" in t and ACCES.index(t["acces"]) > ACCES.index(retenu):
+            res.append((
+                "acces_depasse",
+                f"{qui} : le code a un accès en {qualification.valeur(t['acces'])}, l'accès retenu pour {', '.join(refs)} est {_UN_ACCES[retenu]}",
+            ))
+    for i in inter:
+        if i not in couvertes:
+            res.append(("interconnexion_sans_service", f"{nom(i)} : aucun service du code ne la réalise"))
 
     roles = technique["authentification"].get("roles", [])
     for r in roles:
@@ -248,79 +226,13 @@ def ecarts(intention, technique):
             res.append(("role_sans_profil", f"rôle « {r['role']} » : ne correspond à aucun profil"))
     if technique["authentification"]["mecanisme"] != "aucune":
         avec_role = {p for r in roles for p in r.get("profils", [])}
-        for p in intention["profils"]:
+        for p in fiche["profils"]:
             if p["id"] not in avec_role:
                 res.append(("profil_sans_role", f"{nom(p['id'])} : aucun rôle technique"))
     return res
 
 
 # --- Rendu lisible -----------------------------------------------------------
-
-
-def rendre_intention(doc):
-    lib = {e["id"]: e.get("libelle") or e.get("partenaire") for s in ("profils", "donnees", "echanges") for e in doc[s]}
-
-    def noms(ids):
-        return ", ".join(f"{lib.get(i, i)} ({i})" for i in ids) or "—"
-
-    app, val = doc["application"], doc.get("validation")
-    lignes = [
-        f"# {_cell(app['nom'])} — intention",
-        "",
-    ]
-    if val is None:
-        lignes += ["> **Brouillon, non validé.**", ""]
-    lignes += [
-        _cell(app["objet"]),
-        "",
-        f"Porteur métier : {_cell(app['porteur']['nom'])} ({_cell(app['porteur']['entite'])})",
-        "",
-        "## Qui utilise l'application",
-        "",
-        "| Profil | Population | Effectif |",
-        "|---|---|---|",
-    ]
-    for p in doc["profils"]:
-        lignes.append(f"| {_cell(p['libelle'])} ({p['id']}) | {p['population']} | {p.get('effectif', '—')} |")
-    lignes += ["", "## Données manipulées", "", "| Donnée | Origine | Personnelles | Conservation |", "|---|---|---|---|"]
-    for d in doc["donnees"]:
-        lignes.append(
-            f"| {_cell(d['libelle'])} ({d['id']}) | {_cell(d['origine'])} | {d['personnelles']} | {_cell(d['conservation'])} |"
-        )
-    lignes += ["", "## Ce que l'application permet de faire", ""]
-    for f in doc["fonctions"]:
-        qui = noms(f["profils"]) if f.get("profils") else f"automatique, {_cell(f['declencheur'])}"
-        lignes.append(f"- **{_cell(f['libelle'])}** ({f['id']}) — {qui}")
-        if f["donnees"].get("lit"):
-            lignes.append(f"  - lit : {noms(f['donnees']['lit'])}")
-        if f["donnees"].get("ecrit"):
-            lignes.append(f"  - écrit : {noms(f['donnees']['ecrit'])}")
-        if f.get("echanges"):
-            lignes.append(f"  - échanges : {noms(f['echanges'])}")
-    sens = {"recoit": "reçoit", "envoie": "envoie", "les_deux": "envoie et reçoit"}
-    lignes += ["", "## Avec qui l'application échange des données", ""]
-    if doc["echanges"]:
-        lignes += ["| Partenaire | Sens | Données | Motif |", "|---|---|---|---|"]
-        for e in doc["echanges"]:
-            refs = f" ; interconnexion {', '.join(e['interconnexions'])}" if e.get("interconnexions") else ""
-            lignes.append(
-                f"| {_cell(e['partenaire'])} ({e['id']}{refs}) | l'application {sens[e['sens']]} "
-                f"| {noms(e['donnees'])} | {_cell(e['motif'])} |"
-            )
-    else:
-        lignes.append("Aucun échange avec un autre système.")
-    lignes += ["", "## Ce que l'application ne fait pas", ""]
-    lignes += [f"- {_cell(x['libelle'])} ({x['id']})" for x in doc["exclusions"]] or ["Rien n'est précisé."]
-    lignes += ["", "## Validation", ""]
-    if val is None:
-        lignes.append("Pas encore validée.")
-    else:
-        lignes += [
-            f"Version {val['version']}, rédigée par {_cell(val['redige_par'])}, "
-            f"validée par {_cell(val['valide_par'])} le {val['date']}.",
-            "Le valideur atteste que cette intention a été rédigée sans partir du code.",
-        ]
-    return "\n".join(lignes) + "\n"
 
 
 def _cpu(m):
@@ -347,19 +259,31 @@ _FIN = {
 }
 
 
-def rendre_technique(doc, intention=None):
+_NATURES = {"api": "API", "base_de_donnees": "base de données", "fichiers": "fichiers", "courriel": "courriel", "autre": "autre"}
+
+
+def nature(service):
+    return _NATURES.get(service.get("nature"), "—")
+
+
+def lieux(service):
+    """Où le code appelle ce service."""
+    return ", ".join(f"{_cell(p['fichier'])}:{p['ligne']}" for p in service.get("preuves", [])) or "—"
+
+
+def rendre_technique(doc, fiche=None):
     """Rendu lisible de la partie technique, pour l'équipe DevOps, le change manager et le
-    RSSI. Les libellés de l'intention, si elle est fournie, nomment les références."""
+    RSSI. Les libellés de la fiche, si elle est fournie, nomment les références."""
     lib = {}
-    if intention:
-        lib = {e["id"]: e.get("libelle") or e.get("partenaire") for s in ("profils", "donnees", "fonctions", "echanges") for e in intention[s]}
+    if fiche:
+        lib = {e["id"]: e.get("libelle") or e.get("systeme") for s in ("profils", "donnees", "fonctions", "interconnexions") for e in fiche[s]}
     noms_c = {c["id"]: c["nom"] for c in doc["composants"]}
 
     def noms(ids):
         return ", ".join(f"{_cell(lib[i])} ({i})" if i in lib else i for i in ids) or "—"
 
     src = doc["source"]
-    titre = f"{_cell(intention['application']['nom'])} — partie technique" if intention else "Partie technique"
+    titre = f"{_cell(fiche['application']['nom'])} — partie technique" if fiche else "Partie technique"
     lignes = [
         f"# {titre}",
         "",
@@ -426,11 +350,11 @@ def rendre_technique(doc, intention=None):
         lignes += ["", "> **Incomplet** : des ressources ou des capacités ne sont pas déclarées ; ces totaux ne les comptent pas."]
 
     lignes += ["", "## Cycle de vie des données", ""]
-    origine = {d["id"]: d for d in intention["donnees"]} if intention else {}
-    lieux = {}
+    origine = {d["id"]: d for d in fiche["donnees"]} if fiche else {}
+    conserve = {}
     for s in doc["stockages"]:
         for d in s.get("donnees", []):
-            lieux.setdefault(d, []).append(f"{s['id']} ({_cell(s['technologie'])})")
+            conserve.setdefault(d, []).append(f"{s['id']} ({_cell(s['technologie'])})")
     tiers = {}
     for t in doc["services_tiers"]:
         for d in t.get("donnees_transmises", []):
@@ -438,7 +362,7 @@ def rendre_technique(doc, intention=None):
     cycle = doc.get("cycle_de_vie", [])
     if cycle:
         lignes += [
-            "| Donnée | Origine | Conservée dans | Transmise à | Conservation prévue par l'intention | Conservation appliquée | Fin |",
+            "| Donnée | Origine | Conservée dans | Transmise à | Conservation prévue par la fiche | Conservation appliquée | Fin |",
             "|---|---|---|---|---|---|---|",
         ]
         for c in cycle:
@@ -453,22 +377,26 @@ def rendre_technique(doc, intention=None):
             if c.get("precision"):
                 fin += f" ; {_cell(c['precision'])}"
             lignes.append(
-                f"| {noms([d])} | {_cell(origine[d]['origine']) if d in origine else '—'} | {', '.join(lieux.get(d, [])) or '—'} | "
+                f"| {noms([d])} | {_cell(origine[d]['origine']) if d in origine else '—'} | {', '.join(conserve.get(d, [])) or '—'} | "
                 f"{', '.join(tiers.get(d, [])) or '—'} | {_cell(origine[d]['conservation']) if d in origine else '—'} | "
                 f"{_cell(c.get('duree', 'sans limite'))} | {fin} |"
             )
     else:
         lignes.append("Non décrit.")
-    non_conservees = [d for d in origine if d not in lieux]
+    non_conservees = [d for d in origine if d not in conserve]
     if non_conservees:
-        lignes += ["", f"Données de l'intention qu'aucun stockage ne conserve : {noms(non_conservees)}."]
+        lignes += ["", f"Données de la fiche qu'aucun stockage ne conserve : {noms(non_conservees)}."]
 
     lignes += ["", "## Services tiers", ""]
     if doc["services_tiers"]:
-        lignes += ["| Service | Usage | Données transmises | Échanges |", "|---|---|---|---|"]
+        lignes += ["| Service | Usage | Nature | Accès | Données transmises | Interconnexions | Dans le code |", "|---|---|---|---|---|---|---|"]
         for t in doc["services_tiers"]:
-            echanges = noms(t["echanges"]) if t.get("echanges") else ("**aucun échange déclaré**" if "echanges" in t else "—")
-            lignes.append(f"| {_cell(t['libelle'])} ({t['id']}) | {_cell(t['usage'])} | {noms(t.get('donnees_transmises', []))} | {echanges} |")
+            refs = t.get("interconnexions")
+            inter = noms(refs) if refs else ("—" if refs is None else "**aucune interconnexion déclarée**")
+            lignes.append(
+                f"| {_cell(t['libelle'])} ({t['id']}) | {_cell(t['usage'])} | {nature(t)} | {qualification.valeur(t.get('acces', '—'))} "
+                f"| {noms(t.get('donnees_transmises', []))} | {inter} | {lieux(t)} |"
+            )
     else:
         lignes.append("Aucun.")
     auth = doc["authentification"]
@@ -491,44 +419,36 @@ def rendre_technique(doc, intention=None):
 
 def _cmd_valider(args):
     code = 0
-    for fichier, erreurs, avert in valider_chemin(Path(args.chemin)):
+    for fichier, erreurs, avert in valider_chemin(Path(args.chemin), qualification.charger_fiche(args.fiche)):
         if erreurs:
             code = 1
             print(f"✗ {fichier}")
             for e in erreurs:
                 print(f"  erreur : {e}")
         else:
-            print(f"✓ {fichier}")
+            print(f"{'–' if fichier.name in NON_LUS else '✓'} {fichier}")
         for a in avert:
             print(f"  avertissement : {a}")
     return code
 
 
-def _charger_valide(chemin, format_, intention=None):
-    doc = charger(chemin)
-    fmt, erreurs, _ = valider_document(doc, intention)
-    if erreurs or fmt != format_:
-        raise ErreurFormat(f"{chemin} : non valide, lancer d'abord « dossier.py valider »")
+def charger_technique(chemin, fiche=None):
+    doc = charger(Path(chemin))
+    format_, erreurs, _ = valider_document(doc, fiche)
+    if erreurs or format_ != FORMAT_TECHNIQUE:
+        raise non_conforme(chemin, doc, "partie technique non valide, lancer d'abord « dossier.py valider »")
     return doc
 
 
 def _cmd_rendre(args):
-    chemin = Path(args.fichier)
-    doc = charger(chemin)
-    if isinstance(doc, dict) and doc.get("format") == "raton/technique/v0":
-        voisine = chemin.parent / "intention.yaml"
-        intention = _charger_valide(voisine, "raton/intention/v0") if voisine.exists() else None
-        sys.stdout.write(rendre_technique(_charger_valide(chemin, "raton/technique/v0", intention), intention))
-    else:
-        sys.stdout.write(rendre_intention(_charger_valide(chemin, "raton/intention/v0")))
+    fiche = qualification.charger_fiche(args.fiche)
+    sys.stdout.write(rendre_technique(charger_technique(args.technique, fiche), fiche))
     return 0
 
 
 def _cmd_ecarts(args):
-    rep = Path(args.repertoire)
-    intention = _charger_valide(rep / "intention.yaml", "raton/intention/v0")
-    technique = _charger_valide(rep / "technique.yaml", "raton/technique/v0", intention)
-    liste = ecarts(intention, technique)
+    fiche = qualification.charger_fiche(args.fiche)
+    liste = ecarts(fiche, charger_technique(Path(args.repertoire) / "technique.yaml", fiche))
     for code, message in liste:
         print(f"[{code}] {message}")
     print(f"{len(liste)} écart(s)")
@@ -538,15 +458,15 @@ def _cmd_ecarts(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="dossier.py", description=__doc__.split("\n\n")[0])
     sous = parser.add_subparsers(dest="commande", required=True)
-    p = sous.add_parser("valider", help="valider un fichier ou un répertoire .raton")
-    p.add_argument("chemin")
-    p.set_defaults(func=_cmd_valider)
-    p = sous.add_parser("rendre", help="rendre intention.yaml ou technique.yaml en Markdown")
-    p.add_argument("fichier")
-    p.set_defaults(func=_cmd_rendre)
-    p = sous.add_parser("ecarts", help="écarts entre intention et technique")
-    p.add_argument("repertoire")
-    p.set_defaults(func=_cmd_ecarts)
+    for nom, func, cible, aide in (
+        ("valider", _cmd_valider, "chemin", "valider un fichier ou un répertoire .raton"),
+        ("ecarts", _cmd_ecarts, "repertoire", "écarts entre la fiche et la partie technique"),
+        ("rendre", _cmd_rendre, "technique", "rendre technique.yaml en Markdown"),
+    ):
+        p = sous.add_parser(nom, help=aide)
+        p.add_argument(cible)
+        p.add_argument("--fiche", required=nom == "ecarts", help="fiche de qualification, dans le dépôt de l'équipe DevOps")
+        p.set_defaults(func=func)
     args = parser.parse_args(argv)
     try:
         return args.func(args)

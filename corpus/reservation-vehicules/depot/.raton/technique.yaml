@@ -1,4 +1,4 @@
-format: raton/technique/v0
+format: raton/technique/v1
 
 source:
   depot: https://git.example.com/services-generaux/reservation-vehicules

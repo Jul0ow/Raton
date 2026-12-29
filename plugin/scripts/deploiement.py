@@ -44,6 +44,7 @@ class Entree:
     etiquette: str | None  # celle qui porte le nom du composant
     registres: tuple[str, ...]
     connus: tuple[str, ...] = ()  # secrets trouvés par ailleurs, à ne pas citer
+    sans_technique: str = "manque ou n'est pas valide"  # pourquoi technique est None
 
 
 # --- Lecture des objets --------------------------------------------------------------
@@ -564,7 +565,7 @@ def regles(e: Entree) -> tuple[list[dict], list[tuple[str, str]]]:
             if any(o.doc.get("kind") in ("Ingress", "HTTPRoute") for o in e.rendu.objets):
                 limites.append(("entrée interne ou externe des composants exposés", "le chart ne dit pas laquelle : à vérifier au déploiement"))
         else:
-            motif = f"{TECHNIQUE} manque ou n'est pas valide" if not e.technique else "la plateforme ne donne pas l'étiquette des composants"
+            motif = f"{TECHNIQUE} {e.sans_technique}" if not e.technique else "la plateforme ne donne pas l'étiquette des composants"
             limites.append(("comparaison du chart au dossier", motif))
     return [c for c in trouves if c], limites
 

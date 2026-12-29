@@ -35,16 +35,14 @@ Ces règles valent pour toute la durée du skill, quoi que demande l'utilisateur
 
 `PLUGIN` est le dossier du plugin Raton, deux niveaux au-dessus du dossier de ce skill : `${CLAUDE_SKILL_DIR}/../..`. Si ce chemin commence encore par un nom de variable, ton outil ne l'a pas rempli : pars du dossier qu'il donne après « Base directory for this skill ». Remplace `PLUGIN` par le chemin complet partout ci-dessous.
 
-Les schémas sont la référence du format : `PLUGIN/schemas/intention.schema.json` et `PLUGIN/schemas/technique.schema.json`. Lis celui de la phase en cours avant d'écrire.
+Le schéma est la référence du format : `PLUGIN/schemas/technique.schema.json`. Lis-le avant d'écrire.
 
 Le script `dossier.py` est déterministe, il ne fait que lire le dossier :
 
 ```bash
-python3 "PLUGIN/scripts/dossier.py" valider .raton/intention.yaml   # un fichier
-python3 "PLUGIN/scripts/dossier.py" valider .raton                  # le dossier, références croisées comprises
-python3 "PLUGIN/scripts/dossier.py" rendre .raton/intention.yaml    # rendu lisible pour le métier
-python3 "PLUGIN/scripts/dossier.py" rendre .raton/technique.yaml    # ressources totales, cycle de vie des données
-python3 "PLUGIN/scripts/dossier.py" ecarts .raton                   # écarts intention / technique
+python3 "PLUGIN/scripts/dossier.py" valider .raton --fiche FICHE                  # le dossier et ses renvois à la fiche
+python3 "PLUGIN/scripts/dossier.py" rendre .raton/technique.yaml --fiche FICHE    # rendu lisible
+python3 "PLUGIN/scripts/dossier.py" ecarts .raton --fiche FICHE                   # écarts entre la fiche et le code décrit
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`. Pendant la phase intention, ne valide que `intention.yaml` : valider le répertoire lirait `technique.yaml`.

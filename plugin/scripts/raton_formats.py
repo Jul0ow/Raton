@@ -25,8 +25,7 @@ except ImportError:  # pragma: no cover
 
 SCHEMAS = Path(__file__).resolve().parent.parent / "schemas"
 FORMATS = {
-    "raton/intention/v0": "intention.schema.json",
-    "raton/technique/v0": "technique.schema.json",
+    "raton/technique/v1": "technique.schema.json",
     "raton/rapport/v0": "rapport.schema.json",
     "raton/attendu/v0": "attendu.schema.json",
     "raton/qualification/v1": "qualification.schema.json",
@@ -39,6 +38,7 @@ _REPRENDRE = "relancer le skill qualification (renseigner), qui en reprend le co
 ANCIENS_FORMATS = {  # ancien format → quoi faire du fichier
     "raton/qualification/v0": _REPRENDRE,
     "raton/intention/v0": _REPRENDRE,
+    "raton/technique/v0": "relancer le skill dat, qui la met à jour",
     "raton/flux/v0": "relancer le skill matrice-flux, qui la met à jour",
 }
 TAILLE_MAX = 5_000_000  # octets

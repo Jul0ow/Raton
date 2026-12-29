@@ -33,7 +33,7 @@ La [fiche](qualification.yaml) classe l'application au palier 2 : les réservati
 
 ## Hors du périmètre de ce cas
 
-Rien n'efface les anciennes réservations, que l'intention prévoit de conserver 1 an. La partie technique le déclare dans son cycle de vie (`fin: aucune`) : ce n'est pas un constat attendu de ce cas, centré sur le déploiement.
+Rien n'efface les anciennes réservations, que la fiche prévoit de conserver 1 an. La partie technique le déclare dans son cycle de vie (`fin: aucune`) : ce n'est pas un constat attendu de ce cas, centré sur le déploiement.
 
 Les failles que Trivy connaîtrait pour les dépendances dépendent de la date de sa base : elles ne sont pas attendues.
 

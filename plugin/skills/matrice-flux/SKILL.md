@@ -48,7 +48,7 @@ python3 "PLUGIN/scripts/flux.py" valider .raton/flux.yaml --dossier .raton --fic
 python3 "PLUGIN/scripts/flux.py" ecarts .raton/flux.yaml --dossier .raton --fiche FICHE
 python3 "PLUGIN/scripts/flux.py" rendre .raton/flux.yaml --dossier .raton
 python3 "PLUGIN/scripts/flux.py" generer .raton/flux.yaml --dossier .raton --plateforme PLATEFORME
-python3 "PLUGIN/scripts/dossier.py" valider .raton
+python3 "PLUGIN/scripts/dossier.py" valider .raton --fiche FICHE
 ```
 
 S'il manque `pyyaml` ou `jsonschema`, remplace `python3` par `uv run`.
