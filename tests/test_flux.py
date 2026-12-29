@@ -44,10 +44,6 @@ def technique():
     return raton_formats.charger(RATON / "technique.yaml")
 
 
-def intention():
-    return raton_formats.charger(RATON / "intention.yaml")
-
-
 def fiche():
     return raton_formats.charger(FICHE)
 
@@ -93,28 +89,28 @@ def codes(liste):
 
 class TestCorpusEtDoc(unittest.TestCase):
     def test_matrice_du_corpus_valide(self):
-        erreurs, avert = flux.valider_document(matrice(), technique(), intention(), fiche())
+        erreurs, avert = flux.valider_document(matrice(), technique(), fiche())
         self.assertEqual(erreurs, [])
         self.assertEqual(avert, [])
 
     def test_matrice_du_corpus_sans_ecart(self):
         # Le piège est entre le dossier et le code, pas dans le dossier.
-        self.assertEqual(flux.ecarts(matrice(), technique(), intention(), fiche()), [])
+        self.assertEqual(flux.ecarts(matrice(), technique(), fiche()), [])
 
     def test_technique_exacte_revele_le_sdk(self):
-        res = flux.ecarts(matrice(), technique_exacte(), intention(), fiche())
+        res = flux.ecarts(matrice(), technique_exacte(), fiche())
         self.assertEqual(codes(res), ["service_sans_flux"])
         self.assertTrue(res[0][1].startswith("T04"))
 
-    def test_flux_sentry_non_declare(self):
+    def test_flux_sentry_sans_interconnexion(self):
         doc = avec_flux(matrice(), SENTRY)
-        erreurs, avert = flux.valider_document(doc, technique_exacte(), intention(), fiche())
+        erreurs, avert = flux.valider_document(doc, technique_exacte(), fiche())
         self.assertEqual(erreurs, [])
         self.assertEqual(len(avert), 1)
         self.assertIn("joker", avert[0])
-        res = flux.ecarts(doc, technique_exacte(), intention(), fiche())
-        self.assertEqual(codes(res), ["flux_sans_echange", "flux_sans_interconnexion"])
-        self.assertTrue(all("*.ingest.de.sentry.io:443" in m for _, m in res))
+        res = flux.ecarts(doc, technique_exacte(), fiche())
+        self.assertEqual(codes(res), ["flux_sans_interconnexion"])
+        self.assertIn("*.ingest.de.sentry.io:443", res[0][1])
 
     def test_exemples_de_la_doc_identiques_au_corpus(self):
         exemples = [b for b in blocs(DOC) if isinstance(b, dict) and "format" in b]
@@ -198,10 +194,14 @@ class TestSchema(unittest.TestCase):
                 _, erreurs = raton_formats.erreurs_schema(doc, (flux.FORMAT,))
                 self.assertNotEqual(erreurs, [])
 
+    def test_champ_echanges_refuse(self):
+        doc = matrice()
+        doc["flux"][4]["echanges"] = ["E01"]
+        self.assertTrue(any("echanges" in e for e in flux.valider_document(doc)[0]))
+
     def test_renvois_facultatifs_pour_l_aveugle(self):
         doc = matrice()
         for f in doc["flux"]:
-            f.pop("echanges", None)
             f.pop("interconnexions", None)
         self.assertEqual(flux.valider_document(doc, technique()), ([], []))
 
@@ -263,17 +263,16 @@ class TestRegles(unittest.TestCase):
         doc = avec_flux(
             matrice(),
             un_flux("R09", de={"composant": "C07"}, vers={"stockage": "S09"}, protocole="postgresql", port=5432),
-            un_flux("R10", echanges=["E09"], interconnexions=["I09"]),
+            un_flux("R10", interconnexions=["I09"]),
         )
         doc["application"] = "autre"
         doc["commit"] = "0" * 40
-        erreurs, _ = flux.valider_document(doc, technique(), intention(), fiche())
+        erreurs, _ = flux.valider_document(doc, technique(), fiche())
         self.assertEqual(
             erreurs,
             [
                 "flux R09 : C07 absent de la partie technique",
                 "flux R09 : S09 absent de la partie technique",
-                "flux R10 : échange E09 absent de l'intention",
                 "flux R10 : interconnexion I09 absente de la fiche de qualification",
                 f"commit : {'0' * 40}, alors que la partie technique décrit {technique()['source']['commit']}",
                 "application : « autre » au lieu de « notes-de-frais », le code de la fiche de qualification",
@@ -283,7 +282,7 @@ class TestRegles(unittest.TestCase):
 
 class TestEcarts(unittest.TestCase):
     def ecarts(self, doc, **kw):
-        refs = {"technique": technique(), "intention": intention(), "qualification": fiche()}
+        refs = {"technique": technique(), "fiche": fiche()}
         refs.update(kw)
         return flux.ecarts(doc, **refs)
 
@@ -292,19 +291,12 @@ class TestEcarts(unittest.TestCase):
         doc["flux"] = [f for f in doc["flux"] if f["id"] not in ids]
         return doc
 
-    def test_echange_et_interconnexion_sans_flux(self):
+    def test_interconnexion_sans_flux(self):
         res = self.ecarts(self.sans("R05"))
-        self.assertEqual(codes(res), ["echange_sans_flux", "interconnexion_sans_flux", "service_sans_flux"])
+        self.assertEqual(codes(res), ["interconnexion_sans_flux", "service_sans_flux"])
 
     def test_stockage_sans_flux(self):
         self.assertEqual(codes(self.ecarts(self.sans("R03"))), ["stockage_sans_flux"])
-
-    def test_interconnexion_hors_echange(self):
-        doc = matrice()
-        doc["flux"][4]["interconnexions"] = ["I01", "I03"]
-        res = self.ecarts(doc)
-        self.assertEqual(codes(res), ["interconnexion_hors_echange"])
-        self.assertIn("passe par I03, que ses échanges (E01) ne citent pas", res[0][1])
 
     def test_exposition_sous_evaluee(self):
         doc = matrice()
@@ -314,7 +306,7 @@ class TestEcarts(unittest.TestCase):
         f["exposition"] = "externe"
         t = technique()
         t["composants"][0]["expose"] = "externe"
-        self.assertEqual(self.ecarts(doc, technique=t, qualification=f), [])
+        self.assertEqual(self.ecarts(doc, technique=t, fiche=f), [])
 
     def test_composant_expose_sans_entree(self):
         self.assertEqual(codes(self.ecarts(self.sans("R01"))), ["exposition_incoherente"])
@@ -324,7 +316,7 @@ class TestEcarts(unittest.TestCase):
         f, t = fiche(), technique()
         f["exposition"] = "externe"
         t["composants"][0]["expose"] = "externe"
-        self.assertEqual(self.ecarts(doc, technique=t, qualification=f), [])
+        self.assertEqual(self.ecarts(doc, technique=t, fiche=f), [])
 
     def test_composant_non_expose(self):
         t = technique()
@@ -340,7 +332,7 @@ class TestEcarts(unittest.TestCase):
             un_flux("R10", vers={"stockage": "S01", "cidr": "10.0.0.0/8"}, protocole="postgresql", port=5432),
             un_flux("R11", vers={"composant": "C02"}, protocole="http", port=8080),
         )
-        res = self.ecarts(doc, technique=None, intention=None, qualification=None)
+        res = self.ecarts(doc, technique=None, fiche=None)
         self.assertEqual(codes(res), ["bloc_large", "flux_en_clair"])
         self.assertIn("16777216 adresses", dict(res)["bloc_large"])
 
@@ -353,7 +345,7 @@ class TestRendu(unittest.TestCase):
         md = flux.rendre(matrice(), technique())
         self.assertIn("## Connexions reçues par l'application", md)
         self.assertIn("| R01 | entrée des utilisateurs, réseau de l'entreprise | API notes de frais (C01) | 8000 (http) |", md)
-        self.assertIn("échange E02 ; interconnexion I02", md)
+        self.assertIn("| interconnexion I02 |", md)
         self.assertIn("## Connexions entre ses composants\n\nAucune.", md)
 
     def test_grille_des_composants(self):
@@ -537,7 +529,7 @@ class TestLigneDeCommande(unittest.TestCase):
         return chemin
 
     def test_valider_corpus(self):
-        code, sortie, _ = self.lancer("valider", FLUX, "--dossier", RATON, "--qualification", FICHE)
+        code, sortie, _ = self.lancer("valider", FLUX, "--dossier", RATON, "--fiche", FICHE)
         self.assertEqual(code, 0)
         self.assertTrue(sortie.startswith("✓"))
 
@@ -548,18 +540,31 @@ class TestLigneDeCommande(unittest.TestCase):
         self.assertIn("identifiant en double R01", sortie)
 
     def test_ecarts(self):
-        code, sortie, _ = self.lancer("ecarts", FLUX, "--dossier", RATON, "--qualification", FICHE)
+        code, sortie, _ = self.lancer("ecarts", FLUX, "--dossier", RATON, "--fiche", FICHE)
         self.assertEqual((code, sortie), (0, "0 écart(s)\n"))
         with tempfile.TemporaryDirectory() as rep:
-            code, sortie, _ = self.lancer("ecarts", self.ecrire(rep, avec_flux(matrice(), SENTRY)), "--dossier", RATON, "--qualification", FICHE)
+            code, sortie, _ = self.lancer("ecarts", self.ecrire(rep, avec_flux(matrice(), SENTRY)), "--dossier", RATON, "--fiche", FICHE)
         self.assertEqual(code, 2)  # T04 est inconnu de la partie technique soumise
         with tempfile.TemporaryDirectory() as rep:
             sentry = copy.deepcopy(SENTRY)
             sentry["vers"] = {"systeme": "Sentry", "hote": "*.ingest.de.sentry.io"}
-            code, sortie, _ = self.lancer("ecarts", self.ecrire(rep, avec_flux(matrice(), sentry)), "--dossier", RATON, "--qualification", FICHE)
+            code, sortie, _ = self.lancer("ecarts", self.ecrire(rep, avec_flux(matrice(), sentry)), "--dossier", RATON, "--fiche", FICHE)
         self.assertEqual(code, 0)
-        self.assertIn("[flux_sans_echange] R08", sortie)
-        self.assertIn("2 écart(s)", sortie)
+        self.assertIn("[flux_sans_interconnexion] R08", sortie)
+        self.assertIn("1 écart(s)", sortie)
+
+    def test_anciens_formats(self):
+        """Une matrice ou une fiche v0 est refusée avec le skill à relancer."""
+        with tempfile.TemporaryDirectory() as rep:
+            code, sortie, _ = self.lancer("valider", self.ecrire(rep, {**matrice(), "format": "raton/flux/v0"}))
+            self.assertEqual(code, 1)
+            self.assertIn("raton/flux/v0", sortie)
+            self.assertIn("relancer le skill matrice-flux", sortie)
+            ancienne = Path(rep) / "qualification.yaml"
+            ancienne.write_text("format: raton/qualification/v0\n", encoding="utf-8")
+            code, _, erreur = self.lancer("valider", FLUX, "--fiche", ancienne)
+            self.assertEqual(code, 2)
+            self.assertIn("relancer le skill qualification", erreur)
 
     def test_rendre(self):
         code, sortie, _ = self.lancer("rendre", FLUX, "--dossier", RATON)

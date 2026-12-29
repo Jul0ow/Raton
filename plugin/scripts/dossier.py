@@ -173,7 +173,7 @@ def valider_document(doc, intention=None, technique=None):
     if format_ == "raton/intention/v0":
         return (format_, *coherence_intention(doc))
     if format_ == flux.FORMAT:
-        return (format_, *flux.valider_document(doc, technique, intention))
+        return (format_, *flux.valider_document(doc, technique))
     return (format_, *coherence_technique(doc, intention))
 
 

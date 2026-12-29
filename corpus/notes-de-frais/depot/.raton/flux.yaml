@@ -1,4 +1,4 @@
-format: raton/flux/v0
+format: raton/flux/v1
 application: notes-de-frais
 commit: 4e3d3e49bc553b5ff0d6f7203f4791cf783997fb
 
@@ -37,7 +37,6 @@ flux:
     port: 443
     protocole: https
     motif: salariés rattachés à un manager
-    echanges: [E01]
     interconnexions: [I01]
 
   - id: R06
@@ -46,7 +45,6 @@ flux:
     port: 443
     protocole: https
     motif: lecture du montant et de la date des justificatifs
-    echanges: [E02]
     interconnexions: [I02]
 
   - id: R07
@@ -55,5 +53,4 @@ flux:
     port: 443
     protocole: https
     motif: export des notes validées
-    echanges: [E03]
     interconnexions: [I03]

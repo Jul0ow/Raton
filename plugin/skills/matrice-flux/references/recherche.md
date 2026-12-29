@@ -32,7 +32,7 @@ La matrice doit lister toutes les connexions de l'application, y compris celles 
 ## Squelette
 
 ```yaml
-format: raton/flux/v0
+format: raton/flux/v1
 application: …                 # code de la fiche de qualification
 commit: …                      # git rev-parse HEAD
 flux:
@@ -52,6 +52,5 @@ flux:
     vers: { service: T01, hote: …, variable: … }
     port: 443
     protocole: https
-    echanges: [E01]
     interconnexions: [I01]
 ```

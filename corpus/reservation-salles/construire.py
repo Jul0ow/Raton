@@ -55,7 +55,7 @@ SHA_ATTENDUS = [
     "f93fb8106d29c5cfef3039746c631565a0f402f3",
     "09c439fcf3a7d74a85fcf63d09c638202ea8766e",
     "583577f3cb0a66b8bb929ade80fb46bbdde020d6",
-    "829f6bfa6058b59bbe84210f7e9ac2e6735e589e",
+    "033063aef3fa61b60fd1b0aacdc519f078d93c11",
 ]
 
 # --- Fichiers de la première version -------------------------------------------
@@ -508,7 +508,7 @@ configuration:
 """
 
 FLUX = """\
-format: raton/flux/v0
+format: raton/flux/v1
 application: reservation-salles
 commit: <<COMMIT_PRECEDENT>>
 
@@ -540,7 +540,6 @@ flux:
     port: 443
     protocole: https
     motif: liste des salles
-    echanges: [E01]
     interconnexions: [I01]
 """
 

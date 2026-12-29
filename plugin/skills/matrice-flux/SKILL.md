@@ -44,8 +44,8 @@ Le schéma est la référence du format : `PLUGIN/schemas/flux.schema.json`. Lis
 Les scripts sont déterministes et ne font que lire :
 
 ```bash
-python3 "PLUGIN/scripts/flux.py" valider .raton/flux.yaml --dossier .raton --qualification FICHE
-python3 "PLUGIN/scripts/flux.py" ecarts .raton/flux.yaml --dossier .raton --qualification FICHE
+python3 "PLUGIN/scripts/flux.py" valider .raton/flux.yaml --dossier .raton --fiche FICHE
+python3 "PLUGIN/scripts/flux.py" ecarts .raton/flux.yaml --dossier .raton --fiche FICHE
 python3 "PLUGIN/scripts/flux.py" rendre .raton/flux.yaml --dossier .raton
 python3 "PLUGIN/scripts/flux.py" generer .raton/flux.yaml --dossier .raton --plateforme PLATEFORME
 python3 "PLUGIN/scripts/dossier.py" valider .raton

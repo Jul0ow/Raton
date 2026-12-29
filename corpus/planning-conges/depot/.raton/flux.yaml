@@ -1,4 +1,4 @@
-format: raton/flux/v0
+format: raton/flux/v1
 application: planning-conges
 commit: 5619737ea644f02affe77c7fc47e1be3b7ee9cfa
 
@@ -23,5 +23,4 @@ flux:
     port: 443
     protocole: https
     motif: demandes de congés et décisions
-    echanges: [E01]
     interconnexions: [I01]

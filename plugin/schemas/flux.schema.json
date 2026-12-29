@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:raton:schema:flux:v0",
+  "$id": "urn:raton:schema:flux:v1",
   "title": "Matrice de flux",
-  "description": "Toutes les connexions réseau que l'application ouvre ou reçoit, à un commit donné, dans le sens des connexions : « de » ouvre la connexion vers « vers ». Les politiques réseau générées bloquent tout ce qui n'y figure pas. Les renvois aux échanges (E) et aux interconnexions (I) sont facultatifs dans le schéma : le relecteur aveugle les omet.",
+  "description": "Toutes les connexions réseau que l'application ouvre ou reçoit, à un commit donné, dans le sens des connexions : « de » ouvre la connexion vers « vers ». Les politiques réseau générées bloquent tout ce qui n'y figure pas. Les renvois aux interconnexions (I) de la fiche de qualification sont facultatifs dans le schéma : le relecteur aveugle les omet.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "application", "commit", "flux"],
   "properties": {
-    "format": { "const": "raton/flux/v0" },
+    "format": { "const": "raton/flux/v1" },
     "application": {
       "type": "string",
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
@@ -32,13 +32,6 @@
             "description": "Protocole applicatif ; udp seul passe par UDP, tous les autres par TCP."
           },
           "motif": { "$ref": "#/$defs/texte_court", "description": "Pourquoi ce flux existe." },
-          "echanges": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": { "type": "string", "pattern": "^E[0-9]{2}$" },
-            "description": "Échanges de l'intention que ce flux réalise."
-          },
           "interconnexions": {
             "type": "array",
             "minItems": 1,

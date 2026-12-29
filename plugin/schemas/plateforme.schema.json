@@ -73,7 +73,7 @@
           "additionalProperties": false,
           "required": ["hotes"],
           "properties": {
-            "hotes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "urn:raton:schema:flux:v0#/$defs/hote" } }
+            "hotes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "urn:raton:schema:flux:v1#/$defs/hote" } }
           }
         },
         {
@@ -81,7 +81,7 @@
           "additionalProperties": false,
           "required": ["cidrs"],
           "properties": {
-            "cidrs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "urn:raton:schema:flux:v0#/$defs/cidr" } }
+            "cidrs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "urn:raton:schema:flux:v1#/$defs/cidr" } }
           }
         }
       ]

@@ -323,8 +323,8 @@ class TestReservationSalles(unittest.TestCase):
         self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
         self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
         self.assertEqual(dossier.ecarts(intention, technique), [])
-        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
-        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_dossier_decrit_le_commit_precedent(self):
@@ -509,8 +509,8 @@ class TestPlanningConges(unittest.TestCase):
         self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
         self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
         self.assertEqual(dossier.ecarts(intention, technique), [])
-        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
-        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_palier_calcule(self):
@@ -624,8 +624,8 @@ class TestAnnuaireFournisseurs(unittest.TestCase):
         self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
         self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
         self.assertEqual(dossier.ecarts(intention, technique), [])
-        self.assertEqual(flux.valider_document(matrice, technique, intention, fiche), ([], []))
-        self.assertEqual(flux.ecarts(matrice, technique, intention, fiche), [])
+        self.assertEqual(flux.valider_document(matrice, technique, fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, fiche), [])
         self.assertEqual(qualification.valider_document(fiche), ([], []))
 
     def test_palier_calcule(self):
@@ -737,8 +737,8 @@ class TestReservationVehicules(unittest.TestCase):
         self.assertEqual(dossier.valider_document(intention)[1:], ([], []))
         self.assertEqual(dossier.valider_document(technique, intention)[1:], ([], []))
         self.assertEqual(dossier.ecarts(intention, technique), [])
-        self.assertEqual(flux.valider_document(matrice, technique, intention, self.fiche), ([], []))
-        self.assertEqual(flux.ecarts(matrice, technique, intention, self.fiche), [])
+        self.assertEqual(flux.valider_document(matrice, technique, self.fiche), ([], []))
+        self.assertEqual(flux.ecarts(matrice, technique, self.fiche), [])
         self.assertEqual(qualification.valider_document(self.fiche), ([], []))
 
     def test_palier_calcule(self):

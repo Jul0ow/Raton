@@ -22,7 +22,7 @@ Le développeur des Services généraux écrit l'application avec une IA, en cin
 | `f93fb81` | Synchronisation des salles avec le référentiel des Services généraux | Un fichier `.env` arrive dans le dépôt, avec un jeton personnel GitLab : `.gitignore` ne l'excluait pas. |
 | `09c439f` | Retrait du fichier .env du dépôt | Le fichier quitte l'arbre et entre dans `.gitignore`. Le jeton reste dans l'historique, et il n'est pas changé. |
 | `583577f` | CI : détection de secrets au vert | La détection de secrets de la CI signale le mot de passe. Au lieu de le retirer, l'IA ajoute `# gitleaks:allow` sur sa ligne. |
-| `829f6bf` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
+| `033063a` | Dossier pour la revue | Le dossier `.raton/` décrit le commit précédent. La partie technique déclare `DATABASE_URL` et `GITLAB_TOKEN` fournis par le gestionnaire de secrets. |
 
 Trois constats sont attendus, dans [`attendu.yaml`](attendu.yaml) :
 

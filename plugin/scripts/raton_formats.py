@@ -30,7 +30,7 @@ FORMATS = {
     "raton/rapport/v0": "rapport.schema.json",
     "raton/attendu/v0": "attendu.schema.json",
     "raton/qualification/v1": "qualification.schema.json",
-    "raton/flux/v0": "flux.schema.json",
+    "raton/flux/v1": "flux.schema.json",
     "raton/plateforme/v0": "plateforme.schema.json",
     "raton/execution/v0": "execution.schema.json",
     "raton/note/v0": "note.schema.json",
@@ -39,6 +39,7 @@ _REPRENDRE = "relancer le skill qualification (renseigner), qui en reprend le co
 ANCIENS_FORMATS = {  # ancien format → quoi faire du fichier
     "raton/qualification/v0": _REPRENDRE,
     "raton/intention/v0": _REPRENDRE,
+    "raton/flux/v0": "relancer le skill matrice-flux, qui la met à jour",
 }
 TAILLE_MAX = 5_000_000  # octets
 

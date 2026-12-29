@@ -1,4 +1,4 @@
-format: raton/flux/v0
+format: raton/flux/v1
 application: annuaire-fournisseurs
 commit: 77d641427b1f075b80df592a3ca5e49f162462de
 
@@ -30,5 +30,4 @@ flux:
     port: 443
     protocole: https
     motif: logo choisi par un acheteur
-    echanges: [E01]
     interconnexions: [I01]
