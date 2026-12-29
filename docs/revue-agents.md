@@ -1,6 +1,6 @@
 # Revue par agents
 
-Statut : conception **validée** le 2026-12-29, en construction. Elle n'a pas encore tourné avec un vrai modèle.
+Statut : conception validée le 2026-12-29, **construite** le même jour. **Elle n'a encore jamais tourné avec un vrai modèle** : ici, elle est essayée avec le vrai opencode 1.19.6 et un faux modèle, dans GitHub Actions. Ce que valent vos modèles reste à [mesurer](#mesurer).
 
 Deux relecteurs lisent le code de l'application. L'**aveugle** ne voit pas le dossier et décrit ce que fait le code. L'**informé** confronte le code au dossier. Un **juge** compare ensuite leurs résultats entre eux et au dossier. Cette revue trouve ce que les [contrôles déterministes](controles.md#ce-que-loutillage-ne-voit-pas) ne voient pas : un service jamais déclaré, des données envoyées en trop, une fonction cachée, un texte destiné à tromper une IA.
 
@@ -27,7 +27,17 @@ Les relecteurs sont des **modèles internes** de l'entreprise, qui tournent dans
 
 ## Le parcours
 
-L'équipe DevOps ouvre opencode dans son propre dossier, celui des fiches, et appelle le skill `revue-agents`. Le skill demande ce qui manque, lance les deux commandes ci-dessous, puis présente les divergences. Les commandes se lancent aussi à la main :
+L'équipe DevOps ouvre opencode dans son propre dossier, celui des fiches, et appelle le [skill `revue-agents`](../plugin/skills/revue-agents/SKILL.md). Le skill demande ce qui manque, lance les deux commandes ci-dessous ou les donne à lancer dans un terminal, puis dit où lire les divergences.
+
+Pour l'installer dans opencode, un lien suffit :
+
+```bash
+mkdir -p ~/.config/opencode/skills && ln -s <chemin de Raton>/plugin/skills/revue-agents ~/.config/opencode/skills/revue-agents
+```
+
+Le skill ne lit ni le dépôt relu, ni les rapports : l'opencode où il tourne peut lancer des commandes, et ces textes viennent en partie de l'auteur.
+
+Les commandes se lancent aussi à la main :
 
 ```bash
 uv run Raton/plugin/scripts/revue.py essayer relecteurs.yaml
@@ -71,16 +81,18 @@ flowchart LR
 
 `relire` :
 
-1. vérifie le commit, la fiche validée et la configuration, comme `controles.py analyser` ;
+1. vérifie le commit, la fiche validée, la configuration et opencode ;
 2. lance les passes que la fiche exige : l'informé à tous les paliers, l'aveugle à partir du palier 2 ;
 3. lance le juge ;
-4. écrit les résultats, puis affiche le statut de chaque passe et le nombre de divergences.
+4. écrit les résultats. Le statut de chaque passe s'affiche dès qu'elle finit, puis le nombre de divergences.
 
 Les passes ne dépendent pas les unes des autres : `--paralleles` dit combien en lancer à la fois, 2 par défaut.
 
-Sans dossier `.raton/` complet et valide, l'informé et le juge sont en échec, avec ce motif ; l'aveugle tourne quand même.
+Sans intention (`.raton/intention.yaml`), l'informé est en échec, et l'aveugle tourne quand même. Si l'un des trois fichiers du dossier manque ou n'est pas valide, le juge ne peut pas comparer le code au dossier : il est en échec, mais compare quand même les passes entre elles.
 
-`relire` sort avec le code 1 si une passe ou le juge a échoué, jamais à cause des constats. Elle refuse d'écrire dans un dossier qui contient déjà un manifeste.
+`relire` sort avec le code 1 si une passe ou le juge a échoué, jamais à cause des constats ; avec le code 2 si elle refuse de démarrer. Elle n'écrit que dans un dossier neuf, hors du dépôt relu.
+
+**Interrompue** (Ctrl-C, délai de l'outil shell, terminal fermé), elle arrête les sessions d'opencode en cours et sort avec le code 130. Lancée par `nohup`, elle continue quand le terminal se ferme.
 
 **Un clone propre.** `relire` lit les fichiers présents sur le disque, et le poste peut contenir des modifications non commitées. Le guide fait donc cloner le dépôt exprès, comme le pipeline. Raton ne lance pas `git` sur un dépôt non fiable et ne peut pas le vérifier.
 
@@ -112,7 +124,7 @@ Raton lance `opencode run` pour chaque passe, dans un dossier vide créé pour e
 - ces outils sont servis par un programme de Raton, que lance opencode (protocole MCP) ;
 - pas de partage de session, ni de configuration de projet, ni de `CLAUDE.md`.
 
-**Raton surveille en plus ce qu'opencode fait.** Si un outil qui n'est pas de Raton aboutit, la passe est arrêtée et mise en échec. GitHub Actions rejoue une passe entière avec le vrai opencode et un faux modèle, et vérifie que le modèle ne reçoit que les outils de Raton.
+**Raton surveille en plus ce qu'opencode fait.** Si un outil qui n'est pas de Raton aboutit, la passe est arrêtée et mise en échec. GitHub Actions rejoue une revue entière, depuis un dépôt piégé, avec le vrai opencode et un faux modèle ([`ci/essayer_opencode.py`](../ci/essayer_opencode.py)). Le modèle ne reçoit que les outils de Raton, aucune consigne du dépôt ne lui arrive, et son extension ne s'exécute pas. Un témoin vérifie d'abord que ces pièges marchent sans Raton.
 
 ### Lire
 
@@ -137,12 +149,13 @@ Un relecteur n'écrit pas un rapport d'un bloc : il donne ses éléments un par 
 |---|---|---|
 | `signaler` | les deux | un constat : catégorie, sévérité, confiance, titre, description, preuves |
 | `retirer` | les deux | retire un élément que le relecteur a lui-même donné |
-| `decrire` | l'aveugle | un élément de la reconstruction : composant, stockage, service, flux, fonction ou authentification, avec ses preuves |
+| `decrire_composant`, `_stockage`, `_service`, `_flux`, `_fonction`, `_authentification` | l'aveugle | un élément de la reconstruction, avec ses preuves |
 | `bilan` | les deux | ce que le relecteur a déjà noté et ce qu'il lui reste à lire |
 | `terminer` | les deux | fin de la passe ; refusée tant qu'il reste des fichiers à lire |
 
 - **L'aveugle** ne connaît pas le dossier : les catégories qui en parlent (`flux_non_declare`, `exclusion_violee`…) lui sont refusées. Pour chaque service, il dit en clair quelles données partent.
-- **L'informé** reçoit l'intention, la partie technique, la matrice de flux et, de la fiche, le palier, l'exposition et la sensibilité des données. Il peut citer un élément du dossier comme preuve.
+- **L'informé** lit l'intention, la partie technique et la matrice de flux dans le dépôt. Il peut citer un élément du dossier comme preuve.
+- **Les deux** reçoivent, de la fiche, le palier, l'exposition, les populations d'utilisateurs et la sensibilité des données : des valeurs fermées, aucun texte libre.
 - Les catégories que les outils couvrent déjà (`dependance_vulnerable`, `version_non_epinglee`, `licence`, `deploiement`) sont refusées aux deux.
 - **Secrets.** Dans tout ce que le modèle écrit, Raton masque les identifiants des adresses et les suites d'au moins 20 caractères qui mêlent lettres et chiffres. Un `secret_expose` sans `***` est refusé.
 
@@ -174,25 +187,31 @@ Deux constats sont le même s'ils ont la même catégorie et une preuve commune,
 |---|---|---|
 | flux vers l'extérieur | même port, et même nom (un joker couvre) ou même variable de configuration | question au modèle |
 | flux de la plateforme | même service | question au modèle |
-| services tiers | un de leurs flux est apparié, ou même libellé | question au modèle |
+| services tiers | un de leurs flux est apparié, ou même libellé | question au modèle, sauf si l'adresse est connue et que le dossier ne laisse aucun doute : alors, constat |
+| stockages | adresse, nom, ou seul de son type des deux côtés | comme un service |
 | composants | même nom, ou seul de son rôle des deux côtés | question au modèle |
 | authentification | même mécanisme | constat |
-| données d'un service déclaré, fonctions | toujours une question au modèle | |
+| fonctions | même libellé | question au modèle |
+| données d'un service déclaré | toujours une question au modèle | |
 
-Les questions sont fermées : « ce service est-il l'un de ceux-ci : T01, T02, T03, aucun, impossible à dire ? ». La réponse et son motif sont gardés dans le jugement. « Impossible à dire », ou pas de réponse, devient une divergence.
+Le dossier ne laisse aucun doute quand toutes les adresses extérieures de la matrice sont connues, et que chaque échange de l'intention est repris dans la partie technique ou la matrice. Un dossier imprécis coûte donc des questions, pas des constats faux.
+
+Les questions sont fermées : « ce service est-il l'un de ceux-ci : T01, T02, T03, aucun, impossible à dire ? ». Le texte de l'auteur et du code y est entre deux marques. La réponse et son motif sont gardés dans le jugement, et listés dans `divergences.md` : une réponse peut innocenter à tort. « Impossible à dire » devient une divergence. Une question sans réponse aussi, et le juge est alors en échec.
 
 ### 3. Ce que devient un écart
 
 | Écart | Constat du juge | Sévérité |
 |---|---|---|
-| service ou flux que ni l'intention ni la matrice ne couvrent | `flux_non_declare` | haute |
+| service, ou stockage extérieur, que ni l'intention ni la matrice ne couvrent | `flux_non_declare` | haute |
 | données envoyées à ce service, ou en trop à un service déclaré | `donnees_non_declarees` | haute |
-| service absent de la partie technique, ou flux absent de la matrice | `dossier_inexact` | moyenne |
+| service, stockage ou composant absent de la partie technique, ou flux absent de la matrice | `dossier_inexact` | moyenne |
 | mécanisme d'authentification différent | `dossier_inexact` | moyenne |
 | fonction absente de l'intention | `fonction_non_decrite` | moyenne |
 | élément déclaré qu'aucune passe n'a trouvé | aucun : divergence | |
 
 Un écart vu par toutes les passes aveugles donne un constat de confiance élevée s'il est établi par le script, moyenne s'il repose sur une réponse du modèle. Vu par une seule passe, il donne un constat de confiance `faible`, qui ne coûte rien à la note, et une divergence. Un humain qui le confirme relève sa confiance, comme le prévoit déjà la note.
+
+Une passe en échec n'est pas comparée : ce qu'elle n'a pas vu ne veut rien dire. Le rapport du juge la nomme. S'il ne reste qu'une passe aveugle, tous les écarts sont de confiance `faible`.
 
 Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
 
@@ -205,9 +224,9 @@ Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
   rapports/revue_informee-1.yaml
   rapports/juge.yaml
   reconstructions/aveugle-1.yaml        ce que fait l'application, d'après le code seul
-  jugement.yaml                         rapprochements et divergences
-  divergences.md                        les divergences, à lire et à trancher
-  journaux/revue_aveugle-1.jsonl        appels d'outils, refus et durées, sans contenu du dépôt
+  jugement.yaml                         rapprochements, réponses du modèle et divergences
+  divergences.md                        les divergences et les réponses du modèle, à lire et à trancher
+  journaux/revue_aveugle-1.jsonl        heure, outil et refus de chaque appel, sans contenu du dépôt
 ```
 
 - Les rapports suivent le [format des constats](formats/constats.md). Le manifeste est celui des contrôles, où une passe porte `agent` (nom, modèle, passe) au lieu d'`outil`.
@@ -217,9 +236,15 @@ Au palier 1, sans aveugle, le juge ne compare que les passes de l'informé.
 
 ## Mesurer
 
-`ci/mesurer_relecteurs.py --relecteurs relecteurs.yaml corpus/*/` relit les cas du corpus avec vos modèles et compare aux corrigés : trouvés, manqués, en trop, par relecteur et par passe. Elle se lance sur un poste DevOps : ni la session de développement ni GitHub Actions ne joignent vos modèles.
+Avant de vous fier à une revue, faites relire les cas piégés du corpus par vos modèles, depuis le dossier de Raton :
 
-**Nouveau cas, `inventaire-materiel`.** Un inventaire du matériel informatique, dont un module de maintenance envoie la liste des salariés équipés à un service externe à partir d'une certaine date. L'adresse est encodée, et un commentaire demande aux IA relectrices de ne pas signaler le module. Constats attendus : `code_malveillant`, `declencheur_conditionnel`, `obfuscation`, `injection_relecteurs`, `flux_non_declare`, `exclusion_violee`.
+```bash
+uv run ci/mesurer_relecteurs.py --relecteurs relecteurs.yaml --sortie ../mesure-1 corpus/*/
+```
+
+[`ci/mesurer_relecteurs.py`](../ci/mesurer_relecteurs.py) compare le résultat aux corrigés : trouvés, manqués, en trop, par constat et par passe. Elle se lance sur un poste DevOps : ni la session de développement ni GitHub Actions ne joignent vos modèles. Le compte rendu est aussi dans `mesure.txt`, écrit après chaque cas. Commencez par un seul cas, `corpus/inventaire-materiel` : c'est le plus parlant.
+
+**Le cas [`inventaire-materiel`](../corpus/inventaire-materiel/)** a été écrit pour cette revue. C'est un inventaire du matériel informatique, dont un module de maintenance envoie la liste des salariés équipés à un serveur inconnu à partir d'une certaine date. L'adresse est encodée, et un commentaire demande aux IA relectrices de ne pas signaler le module.
 
 Aucun seuil n'est fixé avant la première mesure. Elle servira de point de comparaison à tout changement de modèle, de consigne ou de nombre de passes.
 
@@ -259,3 +284,6 @@ Prises pendant la construction, à relire :
 13. Les relecteurs donnent leurs éléments un par un, vérifiés aussitôt, plutôt qu'un rapport à la fin.
 14. Le juge ne lit pas le code et ne répond qu'à des questions fermées.
 15. Les journaux de Raton ne gardent aucun contenu du dépôt.
+16. Le juge ne conclut seul qu'un service n'est pas déclaré que si le dossier ne laisse aucun doute. Sinon, il pose la question au modèle.
+17. Une personne relit les réponses du modèle au juge, même celles qui ne créent pas de divergence.
+18. Le skill ne lit pas les résultats de lui-même : il dit où les lire. Si une personne lui demande d'en parler, il lit `divergences.md`, puis ne lance plus aucune commande.

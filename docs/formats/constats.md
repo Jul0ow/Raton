@@ -27,7 +27,7 @@ Les schémas font foi : [`rapport.schema.json`](../../plugin/schemas/rapport.sch
 | `perimetre` | `verifie` : ce qui a été couvert ; `non_verifie` : ce qui ne l'a pas été, avec le motif |
 | `constats` | la liste, éventuellement vide |
 
-Un rapport par exécution : deux passes d'un même agent font deux rapports, que le juge compare.
+Un rapport par exécution : deux passes d'un même agent font deux rapports, que le juge compare. Le juge a son propre rapport, pour les écarts entre le code et le dossier. Les divergences entre passes n'y sont pas : elles vont dans un document à part, le [jugement](../revue-agents.md#ce-qui-est-écrit).
 
 ## Constat
 
@@ -157,7 +157,6 @@ La clé publique du DSN est masquée par `***` : ce n'est pas obligatoire hors `
 
 - **Empreinte stable et décisions humaines.** Pour reporter d'une version à l'autre la décision prise sur un constat (accepté, corrigé, écarté), il faudra une empreinte indépendante des numéros de ligne et un registre des décisions séparé des rapports, qui restent des preuves brutes. À traiter avec la synthèse et la revue différentielle ; le format des rapports n'a pas à changer pour cela.
 - **Import SARIF.** Semgrep, CodeQL, Betterleaks, Trivy, Checkov et kubescape savent produire du SARIF. Un convertisseur par outil le traduit en rapport Raton ; le format Raton reste le pivot, parce que SARIF ne porte ni périmètre, ni preuves de dossier, ni flux observés. Mis en place avec les [contrôles déterministes](../controles.md) : le convertisseur lit le JSON de l'outil quand SARIF perd de l'information (décision 1, précisée le 2026-12-01).
-- **Sortie du juge.** Le rapport consolidé du juge (accord entre passes, divergences escaladées) sera défini avec le skill 9.
 
 ## Décisions
 

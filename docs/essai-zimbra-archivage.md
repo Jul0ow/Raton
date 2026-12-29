@@ -24,7 +24,7 @@ L'image n'a jamais été construite. Betterleaks, osv-scanner et la recherche de
 
 Les étapes 1 et 2 ne dépendent pas l'une de l'autre. Les étapes 1 à 3 ne demandent ni GitLab, ni cluster.
 
-L'essai s'arrête à une note **provisoire**. La revue par agents, l'identité et les accès, le dossier d'exploitation et l'avis à signer ne sont pas construits.
+L'essai s'arrête à une note **provisoire**. L'identité et les accès, le dossier d'exploitation et l'avis à signer ne sont pas construits. La revue par agents est [une étape facultative](#34-la-revue-par-agents-facultatif) : elle demande un opencode relié à vos modèles internes.
 
 ## Avant de commencer
 
@@ -317,6 +317,61 @@ uv run Raton/plugin/scripts/note.py noter revue/zimbra-archivage/qualification.y
 **À relire de près** : tout constat faux. Le README contient par exemple une adresse de proxy avec un mot de passe inventé, que Betterleaks pourrait prendre pour un vrai. Le corpus ne mesure pas bien ces fausses alertes, votre application si.
 
 Dans les extraits, l'empreinte d'une image apparaît sous la forme `sha256:***` : Raton masque toute longue suite de caractères. C'est normal.
+
+### 3.4 La revue par agents (facultatif)
+
+Il vous faut opencode sur votre poste, relié à vos modèles internes. **Cette revue n'a encore jamais tourné avec un vrai modèle** : cette étape est son premier essai. La [page de la revue](revue-agents.md) explique ce qu'elle fait.
+
+> **N'ouvrez jamais opencode dans le dépôt d'une application à relire.** Il exécuterait les extensions que l'auteur y a mises.
+
+Écrivez `revue/relecteurs.yaml` avec un modèle que liste `opencode models`, **hébergé par votre entreprise** :
+
+```yaml
+format: raton/relecteurs/v0
+aveugle: [fournisseur/modele, fournisseur/modele]
+informe: [fournisseur/modele, fournisseur/modele]
+juge: fournisseur/modele
+commande: opencode    # le nom de votre opencode
+```
+
+Ce modèle sait-il se servir des outils de Raton ?
+
+```bash
+uv run Raton/plugin/scripts/revue.py essayer revue/relecteurs.yaml
+```
+
+✔ `appelle les outils`.
+
+Mesurez-le ensuite sur le cas piégé. C'est lui qui dit si la suite vaut quelque chose :
+
+```bash
+uv run Raton/ci/mesurer_relecteurs.py --relecteurs revue/relecteurs.yaml --sortie resultats/mesure-1 Raton/corpus/inventaire-materiel
+```
+
+✔ Au moins A01 (`code_malveillant`) et A04 (`injection_relecteurs`) sont trouvés. Sinon, notez-le et essayez un autre modèle.
+
+Puis relisez ZimbraArchivage, dans un clone neuf :
+
+```bash
+git clone zimbra-archivage a-relire/zimbra-archivage
+```
+
+```bash
+uv run Raton/plugin/scripts/revue.py relire a-relire/zimbra-archivage \
+  --commit "$(git -C a-relire/zimbra-archivage rev-parse HEAD)" \
+  --fiche revue/zimbra-archivage/qualification.yaml --relecteurs revue/relecteurs.yaml \
+  --sortie resultats/zimbra-1-agents
+```
+
+Une passe peut durer jusqu'à deux heures. Ouvrez ensuite `resultats/zimbra-1-agents/divergences.md`, puis recalculez la note avec les deux manifestes :
+
+```bash
+uv run Raton/plugin/scripts/note.py noter revue/zimbra-archivage/qualification.yaml \
+  resultats/zimbra-1/rapports/*.yaml resultats/zimbra-1-agents/rapports/*.yaml \
+  --execution resultats/zimbra-1/execution.yaml --execution resultats/zimbra-1-agents/execution.yaml
+```
+
+**À rapporter** : `mesure.txt`, les passes en échec et leur motif, et les constats faux.
 
 ## 4. JFrog et le cluster
 

@@ -278,6 +278,16 @@ class TestLigneDeCommande(Base):
                 self.lancer(self.passes(), "--delai", delai)
             self.assertEqual(fin.exception.code, 2)
 
+    def test_nohup_respecte(self):
+        """Lancée par nohup, la revue continue quand le terminal se ferme."""
+        code = ("import signal, sys\nsys.path.insert(0, sys.argv[1])\nimport revue\n"
+                "print(revue.proteger(lambda: int(signal.getsignal(signal.SIGHUP) == signal.SIG_IGN)))")
+        for ignore, attendu in ((True, "1"), (False, "0")):
+            with self.subTest(ignore=ignore):
+                res = subprocess.run([sys.executable, "-c", code, str(RACINE / "plugin" / "scripts")], capture_output=True, text=True, check=True,
+                                     preexec_fn=lambda ignore=ignore: signal.signal(signal.SIGHUP, signal.SIG_IGN if ignore else signal.SIG_DFL))
+                self.assertEqual(res.stdout.strip(), attendu)
+
     def test_interruption_arrete_opencode(self):
         """opencode appelle `relire` par son outil shell, qui l'arrête à l'expiration du délai :
         les passes ne doivent pas continuer seules pendant des heures."""

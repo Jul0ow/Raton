@@ -236,8 +236,8 @@ flowchart LR
   classDef afaire fill:#f8f9fa,stroke:#868e96,color:#000,stroke-dasharray:4 3
   class E,C,S,M humain
   class QF,RAP,NOTE fait
-  class DET propose
-  class AG,DYN,SBOM,SYN,AVIS,DIFF afaire
+  class DET,AG propose
+  class DYN,SBOM,SYN,AVIS,DIFF afaire
 ```
 
 ### Qui voit quoi pendant la revue par agents
@@ -292,7 +292,7 @@ flowchart LR
 | 6 | Chaîne d'approvisionnement | outils | manifestes, lockfiles, images | SBOM, rapport | à faire |
 | 7 | Secrets | outils (Betterleaks), par le pipeline de l'équipe DevOps | code, historique git, fiche | rapport, manifeste d'exécution | proposé |
 | 8 | Identité et accès | outils, agent | code, partie technique | rapport | à faire |
-| 9 | Revue par agents | agents ; l'équipe DevOps tranche | code ; dossier pour l'informé et le juge | reconstruction, rapports | à faire |
+| 9 | [Revue par agents](revue-agents.md) | modèles internes, dans l'opencode d'un poste DevOps ; l'équipe DevOps tranche | code ; dossier pour l'informé et le juge ; fiche | reconstructions, rapports, jugement, divergences | construit, pas encore essayé avec un vrai modèle |
 | 10 | Analyse dynamique | outils, en bac à sable | application déployée, `flux.yaml` | rapport des flux observés | à faire |
 | 11 | Revue différentielle | agents ; équipe DevOps | avis précédent, motifs d'un refus, delta entre commits | rapports, nouvel avis et nouvelle note | à faire |
 | 12 | Synthèse et avis | agent ; équipe DevOps ; change manager (signe ou refuse) ; RSSI (accès) | rapports, qualification | avis Go, Go avec réserves ou No-Go ; note de l'application (`note.py`) | à faire |
@@ -316,6 +316,8 @@ Composants transverses :
 | Analyse statique du code : Opengrep, règles publiées et règles de Raton, testées dans GitHub Actions | validé, construit |
 | Palier Kubernetes : chart rendu par Helm, puis Trivy, hadolint et règles de Raton, essayés dans GitHub Actions | validé, construit |
 | Ressources, capacités et cycle de vie des données dans la partie technique du DAT | en place |
+| Revue par agents : script `revue.py`, opencode isolé, formats des relecteurs, de la reconstruction et du jugement, essayés dans GitHub Actions avec un faux modèle | validé, construit |
+| Mesure des relecteurs sur le corpus (`ci/mesurer_relecteurs.py`) | construit, à lancer avec vos modèles |
 | Notation de l'application : règle publique, script `note.py` | en place |
 | Corpus de test | six cas : `notes-de-frais`, `reservation-salles`, `planning-conges`, `annuaire-fournisseurs`, `reservation-vehicules`, `inventaire-materiel` |
 

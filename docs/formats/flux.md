@@ -351,16 +351,17 @@ Une NetworkPolicy standard ne connaît que des sélecteurs de pods et des blocs 
 
 Cilium filtre tous les protocoles sans que l'application ait à coopérer. **Décidé le 2026-11-13 : Cilium par défaut.** Le mode standard avec un proxy sortant reste disponible pour un cluster qui ne pourrait pas l'adopter : le format ne dépend pas de ce choix, et le générateur sait produire les deux.
 
-## Comparaisons à venir
+## Autres comparaisons
 
-Le format est prévu pour trois comparaisons, qui viendront avec leurs skills :
-
-- **Juge (skill 9).** Il apparie les flux de l'auteur et ceux de l'aveugle :
-  - un flux hors du namespace par son adresse et son port, un joker couvrant le nom observé ;
+- **Juge de la [revue par agents](../revue-agents.md#le-juge), en place.** Il apparie les flux de l'auteur et ceux de l'aveugle :
+  - un flux hors du namespace par son port, et par son adresse ou sa variable de configuration ; un joker couvre le nom observé ;
   - un flux de la plateforme par son service ;
   - un flux interne par l'appariement des composants.
 
-  Un flux présent d'un seul côté est une divergence.
+  Un flux que seul l'aveugle a vu donne un constat. Un flux que seul l'auteur déclare est une divergence, à trancher par une personne.
+
+Deux autres viendront avec leurs skills :
+
 - **Analyse dynamique (skill 10).** Chaque connexion observée (nom DNS ou adresse, et port) doit correspondre à un flux de la matrice. Sinon, c'est un constat `flux_non_declare`.
 - **Revue différentielle (skill 11).** La différence de `flux.yaml` entre deux commits montre les ouvertures nouvelles.
 

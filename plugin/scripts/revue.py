@@ -192,8 +192,9 @@ def proteger(action: Callable[[], int]) -> int:
     def interrompre(*_):
         raise KeyboardInterrupt
 
-    for nom in ("SIGTERM", "SIGHUP"):  # délai de l'outil shell, terminal fermé
-        signal.signal(getattr(signal, nom), interrompre)
+    for signal_ in (signal.SIGTERM, signal.SIGHUP):  # délai de l'outil shell, terminal fermé
+        if signal.getsignal(signal_) != signal.SIG_IGN:  # nohup demande de continuer
+            signal.signal(signal_, interrompre)
     try:
         return action()
     except KeyboardInterrupt:
